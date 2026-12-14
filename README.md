@@ -28,6 +28,7 @@ The 55-second recording ([mp4](docs/demo.mp4)) walks through a seeded space: an 
 
 Requires Node.js 20+.
 
+<!-- quickstart -->
 ```bash
 git clone https://github.com/ORG-NAME-TBD/baton.git && cd baton   # placeholder: GitHub org not named yet
 npm install
@@ -47,7 +48,14 @@ node code/dist/cli.js mcp-config --client claude-code
 
 To let other machines reach the hub, start it with `--host 0.0.0.0` (and put it behind HTTPS), or follow the public deployment recipe in [docs/hosting.md](docs/hosting.md).
 
-Want something to look at first? `npm run demo` starts a throwaway hub on a free port, fills a space with sample handoffs between three user/agent/machine identities, and prints a link to open in your browser (add `--open` to open it automatically). Nothing is kept after you stop it. (`node data/seed.mjs [hub-url]` does the same seeding against a hub you already run.)
+Want something to look at first? This starts a throwaway hub on a free port, fills a space with sample handoffs between three user/agent/machine identities, and prints a link to open in your browser (add `--open` to open it automatically). Nothing is kept after you stop it.
+
+<!-- quickstart -->
+```bash
+npm run demo
+```
+
+`node data/seed.mjs [hub-url]` does the same seeding against a hub you already run.
 
 ## Connect your agent
 

@@ -46,3 +46,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -f infra/Dockerfile -t baton-hub:ci .
+
+  quickstart:
+    # The README quick start, followed literally on a fresh runner as a new user would from a clone
+    # (D4 launch gate). infra/quickstart-check.mjs runs the README code blocks marked
+    # <!-- quickstart --> in order (install, build, the hub, init, mcp-config, the demo), then checks
+    # the invite link opens the gallery, the printed MCP config starts a server that reaches the
+    # space (publish, then fetch), and the demo link opens. Oldest supported Node, plain `npm install`.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node infra/quickstart-check.mjs
