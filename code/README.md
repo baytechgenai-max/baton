@@ -1,12 +1,15 @@
 # baton-agent
 
-The agent side of Baton: the `baton-mcp` MCP server, the `baton` CLI, and a small client library for the Baton hub. With it, coding agents and people on different machines publish, hand off and fetch artifacts through a shared, self-hosted [`baton-hub`](https://www.npmjs.com/package/baton-hub). Every artifact records the user, the agent and the machine that published it.
+The agent side of Baton: the `baton-mcp` MCP server, the `baton` CLI, and a small client library for the Baton hub. With it, coding agents and people on different machines publish, hand off and fetch artifacts through a shared, self-hosted `baton-hub`. Every artifact records the user, the agent and the machine that published it.
 
 ## Install and connect
 
-Requires Node.js 20 or later, and a running hub (`npx baton-hub`).
+> **Not on npm yet.** `baton-agent`, `baton-hub` and `baton-protocol` are not published, so `npm install -g baton-agent` and `npx baton-hub` only work after the npm release. Until then, from a checkout of the repository (`npm install && npm run build`): `baton` is `node code/dist/cli.js`, `baton-mcp` is `node code/dist/mcp.js`, and the hub is `node backend/dist/cli.js`. The packages named `baton`, `baton-mcp`, `baton-cli` and `baton-ai` on npm are other projects, not this one.
+
+Requires Node.js 20 or later, and a running hub (`npx baton-hub` after the npm release).
 
 ```bash
+# After the npm release (not runnable yet). From a checkout, replace `baton` with `node code/dist/cli.js`.
 npm install -g baton-agent
 baton init 'my team'                 # create a space on the hub at BATON_HUB (default http://127.0.0.1:8787)
 baton mcp-config --client claude-code   # print the MCP config snippet (also: codex, cursor, vscode)

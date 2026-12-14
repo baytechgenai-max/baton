@@ -2,6 +2,8 @@
 
 The wire types of the Baton hub: artifacts, identities, spaces, request bodies, response envelopes and live events. Types only; the package contains no JavaScript.
 
+Not on npm yet: `import ... from 'baton-protocol'` works inside the repository's workspaces now, and for other projects after the npm release.
+
 ```ts
 import type { ArtifactSummary, ListResponse } from 'baton-protocol';
 ```
