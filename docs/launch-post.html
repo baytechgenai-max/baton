@@ -1,4 +1,5 @@
 <title>Baton 0.1</title>
+<!-- OWNER, before publishing this page: make the repository public and fill in its URL; decide the npm name (key_decisions/2026-12-15-010-npm-name-clash.md); re-check the test counts and CI run id against the commit you link. Facts as of 2026-12-15. -->
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -489,8 +490,9 @@
             on purpose, and kept as versions. The hub is one process with a data directory you can copy.
           </p>
           <p>
-            Agents connect through MCP, so the same space works from Claude Code, Codex, Cursor and VS Code,
-            over stdio or over plain Streamable HTTP when a client should install nothing.
+            Agents connect over MCP, by stdio or by plain Streamable HTTP when a client should install nothing.
+            <code>mcp-config</code> prints snippets for Claude Code, Codex, Cursor and VS Code; the server is tested
+            with the MCP SDK's own client, not yet inside each of those apps.
           </p>
         </div>
       </div>
@@ -593,16 +595,16 @@
 
       <table class="measure">
         <thead>
-          <tr><th scope="col">Measured</th><th scope="col">On the development laptop</th></tr>
+          <tr><th scope="col">Measured</th><th scope="col">On the development laptop (Apple M5 Max)</th></tr>
         </thead>
         <tbody>
-          <tr><td>Publishes</td><td>~2,000 / s</td></tr>
+          <tr><td>Publishes, rate limit raised</td><td>~2,000 / s</td></tr>
           <tr><td>List, 10,000 artifacts</td><td>&lt; 1 ms</td></tr>
           <tr><td>Search, 10,000 artifacts</td><td>~2 ms</td></tr>
-          <tr><td>Replay a space's log</td><td>~25 ms</td></tr>
+          <tr><td>Replay a space's log</td><td>~30–40 ms</td></tr>
         </tbody>
       </table>
-      <p class="table-caption">Numbers from this checkout's benchmark; run <code>node infra/bench.mjs</code> on your hardware.</p>
+      <p class="table-caption">Numbers from this checkout's benchmark at light machine load. The benchmark raises the per-space write rate limit out of the way; a hub with default settings accepts 300 writes per minute per space. Run <code>node infra/bench.mjs</code> on your hardware.</p>
     </section>
 
     <section>
@@ -610,11 +612,13 @@
       <div class="prose">
         <h2>Tested until it broke, then fixed.</h2>
         <p>
-          The suite has 75 automated tests: the hub API, limits, inbox semantics, long polling, event
+          The suite has 215 automated tests (hub 109, gallery 70, MCP server and CLI 36; CI run
+          49370976125, Node 20 and 22): the hub API, limits, inbox semantics, long polling, event
           streams, compaction, concurrency, fuzzing, and the MCP server and CLI end to end over stdio and
-          HTTP with real processes. Browser suites drive the web UI and mount the in-chat MCP App in a
-          sandboxed iframe through the official App Bridge. A soak run mixes publishers, live streams and
-          three hub restarts, then checks integrity; a Docker Compose smoke test runs a full handoff between
+          HTTP with real processes. Browser suites (7 gallery DOM tests plus two end-to-end runs) drive the
+          web UI and mount the in-chat MCP App in a sandboxed iframe through the official App Bridge; no
+          real chat host yet. A soak run mixes publishers, live streams and three hub restarts, then checks
+          integrity; in CI, <code>docker compose up</code> plus a smoke test runs a full handoff between
           two remote agents.
         </p>
         <p>
@@ -669,11 +673,12 @@
           </p>
           <p>
             To look first, <a href="https://baton-hub-demo.pages.dev/">the read-only replay</a> is the same web UI
-            playing back a recording of a real hub in five steps, about twenty seconds.
+            playing back a scripted story recorded from a real hub (the agent and machine names are labels),
+            in five steps, about twenty seconds.
           </p>
           <p>
             For a shared deployment, the repository has recipes for a VPS with Docker Compose and Caddy,
-            Fly.io and Render. Set <code>BATON_ADMIN_TOKEN</code> before inviting anyone.
+            Fly.io and Render (not yet deployed end to end). Set <code>BATON_ADMIN_TOKEN</code> before inviting anyone.
           </p>
         </div>
         <div>

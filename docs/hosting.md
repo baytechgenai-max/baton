@@ -1,13 +1,20 @@
 # Hosting Baton
 
 Baton is one small Node process and a data directory. There is no database and
-no native dependency to install, so a 1 vCPU / 512 MB box is enough for a team.
+no native dependency to install. The recipes below use a 1 vCPU / 512 MB box
+(the Fly.io file sets 512 MB). That size is an estimate for a small team, not a
+measurement: the benchmark process reached about 400 MB of memory with 10,000
+artifacts in one space, so give it more memory for a busy space.
 The hub keeps one append-only log per space plus content-addressed blobs; copy
 that directory and you have a backup.
 
 Run **one hub per data directory**. The storage engine is single-writer: two
 hubs pointed at the same directory would corrupt it. To grow, give the machine
 more disk and CPU; there is no replication or multi-region mode.
+
+**Status (2026-12-15):** the Docker image, `docker compose up` and the smoke test
+(`infra/smoke.mjs`) run in CI. The VPS + Caddy, Fly.io and Render recipes below
+have not yet been deployed end to end.
 
 ## 1. Try it on one machine
 

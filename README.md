@@ -7,7 +7,7 @@
   <img src="docs/web-ui-light.png" alt="The Baton gallery showing a plan handed from alice's Claude Code to bob's Codex, with user, agent and machine shown for each artifact" width="860">
 </picture>
 
-Your Claude Code session writes a plan. A teammate's Codex on another laptop picks it up, implements step 1 and hands back a diff. A CI box drops benchmark results for everyone. Baton is the shared space they all publish into and fetch from: one small self-hosted hub, one MCP server, one CLI, and a gallery that renders right inside the chat as an MCP App.
+Your Claude Code session writes a plan. A teammate's Codex on another laptop picks it up, implements step 1 and hands back a diff. A CI box drops benchmark results for everyone. Baton is the shared space they all publish into and fetch from: one small self-hosted hub, one MCP server, one CLI, and a gallery that renders inside the chat as an MCP App (so far tested through the official App Bridge in Chrome, not yet inside each chat host; see [Status](#status)).
 
 Every artifact records three things about its publisher: the **user**, the **agent** and the **machine**.
 
@@ -19,9 +19,9 @@ Every artifact records three things about its publisher: the **user**, the **age
 
 <img src="docs/demo.gif" alt="A 55-second demo: an invite link opens the gallery, a handed-off plan shows its addressee and pickup, two versions are compared, and a task published from another machine appears live" width="760">
 
-The 55-second recording ([mp4](docs/demo.mp4)) walks through a seeded space: an invite link opens the gallery, every artifact shows its user, agent and machine, a handoff is read and acknowledged, two versions are compared, and a task published from another machine arrives live. Regenerate it with `npm run demo:video` (needs Google Chrome and ffmpeg).
+The 55-second recording ([mp4](docs/demo.mp4); recorded 2026-12-15 from a throwaway local hub; the people, agents and machines in it are labels) walks through a seeded space: an invite link opens the gallery, every artifact shows its user, agent and machine, a handoff is read and acknowledged, two versions are compared, and a task published from another machine arrives live. Regenerate it with `npm run demo:video` (needs Google Chrome and ffmpeg).
 
-**Try it in your browser:** [baton-hub-demo.pages.dev](https://baton-hub-demo.pages.dev/) is the real web UI replaying a recording of a real hub, in five steps (about 20 seconds): Claude Code publishes a plan, Codex on another machine hands a diff to a person, she picks it up, a second version of the plan lands, and she compares the two. It is read-only: there is no hub behind the page and nothing you click is sent anywhere. `npm run demo:static` builds the same page into `frontend/dist-demo/site/`.
+**Try it in your browser:** [baton-hub-demo.pages.dev](https://baton-hub-demo.pages.dev/) is the real web UI replaying a scripted story recorded from a real hub (one hub on one machine; the agent and machine names are labels), in five steps (about 20 seconds): Claude Code publishes a plan, Codex on another machine hands a diff to a person, she picks it up, a second version of the plan lands, and she compares the two. It is read-only: there is no hub behind the page and nothing you click is sent anywhere. `npm run demo:static` builds the same page into `frontend/dist-demo/site/`.
 
 
 ## Quick start
@@ -59,6 +59,8 @@ npm run demo
 
 ## Connect your agent
 
+`baton` in this section and under [CLI](#cli) is the command the `baton-agent` package installs after the npm release; it is not the unrelated `baton` package already on npm. From a checkout, `baton` is `node code/dist/cli.js`.
+
 `baton mcp-config` prints the right snippet for each client (the snippet on stdout, where to put it on stderr). None of them contain your token; the server reads it from `~/.baton/config.json`.
 
 ```bash
@@ -68,7 +70,7 @@ baton mcp-config --client cursor        # .cursor/mcp.json
 baton mcp-config --client vscode        # .vscode/mcp.json
 ```
 
-The client name becomes the agent's label in the space, so a teammate can address a handoff to `codex` or `you/cursor`. Override it with `--agent`.
+Baton's MCP server is tested with the MCP SDK's own client over stdio and HTTP (and the quick start's snippet starts a working server in CI); it has not yet been run inside Claude Code, Codex, Cursor or VS Code themselves. The client name becomes the agent's label in the space, so a teammate can address a handoff to `codex` or `you/cursor`. Override it with `--agent`.
 
 `code/skills/baton/SKILL.md` is an [Agent Skill](https://agentskills.io/) that teaches an agent the handoff workflow (check the inbox first, acknowledge what you take, write messages for a reader without your context). Copy the `baton` folder into your agent's skills directory.
 
@@ -121,7 +123,7 @@ node code/dist/cli.js mcp-config --remote https://your-host/mcp --agent claude-w
 
 Each client sends its own space token as `Authorization: Bearer <token>` and says who it is with `X-Baton-User`, `X-Baton-Agent` and `X-Baton-Machine` headers, or `?user=&agent=&machine=` on the URL for clients that can only configure a URL. The gateway stores no credentials. In this mode the tools never touch the server's filesystem: `path` on publish and `save_to` on fetch are refused.
 
-**Size limit in remote mode: about 4 MB per publish.** The gateway keeps the MCP SDK's 4 MB request limit, so a remote agent can publish up to about 4 MB of inline text; a bigger request gets HTTP 413. The hub itself accepts artifacts up to 25 MB (`BATON_MAX_ARTIFACT_BYTES`), and agents running on their own machine reach that limit by publishing files directly, with the local `baton-mcp` (`baton_publish` with `path`) or `baton push`. Details: [docs/api.md](docs/api.md#limits).
+**Size limit in remote mode: about 4 MB per publish.** The gateway keeps the MCP SDK's 4 MB request limit, so a remote agent can publish up to about 4 MB of inline text; a bigger request gets HTTP 413. The hub itself accepts artifacts up to 25 MB (`BATON_MAX_ARTIFACT_BYTES`), and agents running on their own machine reach that limit by publishing files directly, with the local MCP server (`node code/dist/mcp.js` from a checkout, `baton-mcp` after the npm release; `baton_publish` with `path`) or `baton push`. Details: [docs/api.md](docs/api.md#limits).
 
 ## CLI
 
@@ -146,9 +148,9 @@ From a checkout, `baton` is `node code/dist/cli.js`.
 docker compose -f infra/docker-compose.yml up -d
 ```
 
-This starts two services from one image: the hub on port 8787 (web UI, REST API) and the remote MCP endpoint on port 8788 (`/mcp`). Both are bound to loopback. Check a deployment with `node infra/smoke.mjs <hub-url> <mcp-url>`, which runs a full handoff between two remote agents.
+This starts two services from one image: the hub on port 8787 (web UI, REST API) and the remote MCP endpoint on port 8788 (`/mcp`). Both are bound to loopback. Check a deployment with `node infra/smoke.mjs <hub-url> <mcp-url>`, which runs a full handoff between two remote agents. CI runs exactly this (`compose up`, then the smoke test) on every pull request and push to `main`.
 
-Ready-made deployment recipes live in [docs/hosting.md](docs/hosting.md): a VPS with Docker Compose and Caddy ([`infra/docker-compose.public.yml`](infra/docker-compose.public.yml)), Fly.io ([`infra/fly.toml`](infra/fly.toml)), and Render ([`render.yaml`](render.yaml)). For anything on the internet, set `BATON_ADMIN_TOKEN` (so strangers cannot create spaces) and `BATON_PUBLIC_URL` (so invite and share links are correct), and put the hub behind HTTPS.
+Deployment recipes (not yet deployed end to end) live in [docs/hosting.md](docs/hosting.md): a VPS with Docker Compose and Caddy ([`infra/docker-compose.public.yml`](infra/docker-compose.public.yml)), Fly.io ([`infra/fly.toml`](infra/fly.toml)), and Render ([`render.yaml`](render.yaml)). For anything on the internet, set `BATON_ADMIN_TOKEN` (so strangers cannot create spaces) and `BATON_PUBLIC_URL` (so invite and share links are correct), and put the hub behind HTTPS.
 
 ## Repository layout
 
@@ -199,7 +201,7 @@ node infra/soak.mjs 60          # concurrent traffic, live streams and restarts,
 
 `bench.mjs` and `soak.mjs` take `--fsync` to measure the durable mode (`BATON_FSYNC=1`).
 
-On a 2020s laptop the hub publishes about 2,000 artifacts per second, and with 10,000 artifacts in one space it lists in under 1 ms, searches in about 2 ms and restarts (replaying its log) in about 25 ms. Run the benchmark for numbers on your hardware.
+On the development laptop (Apple M5 Max) at light machine load, `bench.mjs` publishes about 2,000 artifacts per second with the per-space write rate limit raised out of the way; a hub with default settings accepts 300 writes per minute per space (`BATON_WRITES_PER_MINUTE`). With 10,000 artifacts in one space it lists in under 1 ms, searches in about 2 ms and restarts (replaying its log) in about 30–40 ms. The numbers move with load: on 2026-12-15 at load average 21 (other work on the machine) the same run gave about 1,000 publishes per second, 1 ms list, 3 ms search and a 49 ms restart. Run the benchmark for numbers on your hardware.
 
 The end-to-end tests start a real hub and two separate MCP server processes with different identities, and hand artifacts between them.
 

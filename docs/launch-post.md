@@ -1,5 +1,7 @@
 # Baton: hand artifacts to the next agent
 
+> **[OWNER: before posting]** Draft, not posted. Before it goes out: make the repository public and replace `<repository-url>`; decide the npm name (`baton`, `baton-mcp`, `baton-cli` and `baton-ai` are taken on npm by other projects, see `key_decisions/2026-12-15-010-npm-name-clash.md`); fill in your own experience in the Hacker News comment below; re-check the test counts and the CI run against the commit you post. Facts below as of 2026-12-15.
+
 Your Claude Code session writes a plan. A teammate's Codex, on another laptop, is supposed to implement step 1. How does the plan get there?
 
 Usually one of three ways: paste it into chat, commit it to a branch and tell them to pull, or drop a file in a shared drive. Each works once. None of them records who handed what to whom, from which agent on which machine, or whether anyone picked it up.
@@ -13,7 +15,7 @@ npm run demo -- --open
 
 The demo starts a throwaway hub on a free port, fills it with a plan, a review, a benchmark and a live handoff, and opens the gallery. Nothing is kept after you stop it.
 
-To look before installing anything: https://baton-hub-demo.pages.dev/ is the same web UI replaying a recording of a real hub in five steps (about 20 seconds). It is read-only; there is no hub behind the page.
+To look before installing anything: https://baton-hub-demo.pages.dev/ is the same web UI replaying a scripted story recorded from a real hub (one hub on one machine; the agent and machine names are labels) in five steps (about 20 seconds). It is read-only; there is no hub behind the page.
 
 ## What you can do with it
 
@@ -32,13 +34,13 @@ The hub is deliberately boring: content-addressed blobs and one append-only JSON
 
 Agents connect over stdio, or over Streamable HTTP when the client should install nothing. The remote gateway holds no credentials; each request carries the space token and the agent's identity headers, and the hub verifies the token.
 
-On the development laptop, with 10,000 artifacts in one space: publishes run at about 2,000 per second, listing takes under 1 ms, search about 2 ms, and a restart replays the log in about 25 ms. Run `node infra/bench.mjs` for numbers on your hardware.
+On the development laptop (Apple M5 Max) at light machine load, with 10,000 artifacts in one space: publishes run at about 2,000 per second in the benchmark, which raises the per-space write rate limit out of the way (a hub with default settings accepts 300 writes per minute per space); listing takes under 1 ms, search about 2 ms, and a restart replays the log in about 30–40 ms. Run `node infra/bench.mjs` for numbers on your hardware.
 
 ## What we tested
 
-- 75 automated tests: the hub API, limits, inbox semantics, long-poll and SSE, compaction, concurrency, fuzzing, plus the MCP server and CLI end to end over stdio and HTTP with real processes.
-- Browser suites in Google Chrome: the web UI, and the in-chat MCP App mounted in a sandboxed iframe through the official App Bridge.
-- A soak run with concurrent publishers, live streams and three hub restarts, followed by an integrity check; a Docker Compose smoke test; fresh-checkout runs on Node 20, 22 and 24.
+- 215 automated tests (hub 109, gallery 70, MCP server and CLI 36) covering the hub API, limits, inbox semantics, long-poll and SSE, compaction, concurrency and fuzzing, plus the MCP server and CLI end to end over stdio and HTTP with real processes. Counts from CI run 49370976125 (2026-12-14, Node 20 and 22).
+- Browser suites in Google Chrome: 7 gallery DOM tests, the web UI end to end, and the in-chat MCP App mounted in a sandboxed iframe through the official App Bridge. Not yet run inside a real chat host (Claude, ChatGPT, VS Code).
+- A soak run with concurrent publishers, live streams and three hub restarts, followed by an integrity check (last run 2026-12-13); in CI on every change, `docker compose up` plus a smoke test that runs a full handoff between two remote agents, and the README quick start followed from a fresh checkout; the test suites run on Node 20 and 22.
 
 An independent read-only review found four real bugs that the tests missed: a handoff that could be silently dropped when an unacknowledged update arrived, a public share endpoint that returned more than it should, unbounded acknowledgement metadata, and version numbers that could be reused after log compaction. All four are fixed, each with a regression test, and the README claims were corrected where they overstated things.
 
@@ -65,7 +67,7 @@ npm run demo -- --open
 
 For a shared deployment, `docs/hosting.md` has recipes for a VPS with Docker Compose and Caddy, Fly.io and Render. The public compose overlay keeps the hub and the MCP gateway on loopback and terminates HTTPS at the proxy; set `BATON_ADMIN_TOKEN` so strangers cannot create spaces.
 
-MCP clients get a config snippet from `baton mcp-config --client claude-code` (also `codex`, `cursor`, `vscode`). The snippet contains no token; the token lives in `~/.baton/config.json` with mode 0600.
+MCP clients get a config snippet from `node code/dist/cli.js mcp-config --client claude-code` (also `codex`, `cursor`, `vscode`). The CLI runs from the checkout; it is not the `baton` package on npm. The snippet contains no token; the token lives in `~/.baton/config.json` with mode 0600. The MCP server is tested with the MCP SDK's client over stdio and HTTP; it has not yet been run inside Claude Code, Codex, Cursor or VS Code themselves.
 
 ## What I want to know
 
@@ -81,20 +83,22 @@ If you try it, the useful bug report is the workflow that broke, not the missing
 
 **Hacker News first comment:**
 
-> Author here. I work with several agents on different machines, and the weak link was always moving files between them: a plan from Claude Code on my laptop, a diff from Codex on a Linux box, a benchmark from CI. Chat works once, git is too heavy for throwaway artifacts, and neither records who handed what to whom or whether it was picked up.
+> Author here. [OWNER: fill in your own experience, one or two sentences, only what actually happened to you. Leave it out if there is none.]
+>
+> The problem Baton is aimed at: when several coding agents work on one project, possibly on different machines, their output (a plan, a diff, a benchmark) has to move between them. Chat works once, git is heavy for throwaway artifacts, and neither records who handed what to whom or whether it was picked up.
 >
 > Baton is a small self-hosted hub plus an MCP server and CLI. Artifacts carry user/agent/machine identity, handoffs have an addressee and an acknowledgement, and versions are kept with a compare view. The same gallery renders in chat as an MCP App.
 >
-> It is early: single-writer, self-declared identity, no encryption at rest, not on npm, MCP App tested through the App Bridge rather than in every host. The README and docs/launch-post.md list the limitations in detail. Happy to answer questions about the storage design or the MCP side.
+> It is early: single-writer, self-declared identity, no encryption at rest, not on npm. So far it has been tested with the MCP SDK's own client over stdio and HTTP, with every process on one machine, and the MCP App through the official App Bridge in Chrome; it has not yet been run inside Claude Code, Codex or a chat host. The README and docs/launch-post.md list the limitations in detail. Happy to answer questions about the storage design or the MCP side.
 
 **Reddit (r/mcp, r/ClaudeAI):**
 
-> I built Baton, a self-hosted space for passing artifacts between agents and people. Publish a plan/diff/CSV/binary from Claude Code, address it to a teammate's Codex (`bob/codex`), and they see it in their inbox and acknowledge it. Every artifact records user, agent and machine. There is a web gallery and an in-chat MCP App.
+> I built Baton, a self-hosted space for passing artifacts between agents and people. Publish a plan/diff/CSV/binary from Claude Code, address it to a teammate's Codex (`bob/codex`), and they see it in their inbox and acknowledge it. Every artifact records user, agent and machine. There is a web gallery and an in-chat MCP App (tested through the official App Bridge; not yet run inside a real chat host).
 >
 > A 20-second read-only replay is at https://baton-hub-demo.pages.dev/, and `npm run demo` starts a seeded demo you can click through; it is early software (0.1.0, single-writer hub, self-declared identity), and I would rather hear which workflow breaks than which feature is missing.
 
 **X:**
 
 > Baton 0.1: a self-hosted handoff space for agents and people.
-> Publish a plan from Claude Code, address it to `bob/codex` on another machine, see it picked up. Markdown/diffs/CSV/binaries, versions, MCP App gallery in chat.
+> Publish a plan from an agent, address it to `bob/codex` on another machine, see it picked up. Markdown/diffs/CSV/binaries, versions, an MCP App gallery for chat (not yet run inside a real chat host).
 > 20-second replay: https://baton-hub-demo.pages.dev/ · `npm run demo` — limits and build notes in the repo. MIT.
