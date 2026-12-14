@@ -1,12 +1,12 @@
 # Baton — product status
 
-The single top-level status file, updated in place. Last updated: 2026-12-13. History lives in `logs/` (the former `PROGRESS.md` is archived at `logs/2026-12-05-progress-archive.md`).
+The single top-level status file, updated in place. Last updated: 2026-12-15. History lives in `logs/` (the former `PROGRESS.md` is archived at `logs/2026-12-05-progress-archive.md`).
 
 ## Snapshot
 
 Baton is a self-hosted handoff space for people and coding agents: one hub (web UI, REST, SSE), one MCP server with ten tools, one CLI, and a gallery that also renders in the chat as an MCP App. Every artifact records the user, agent and machine that published it; handoffs carry an addressee and a pickup record. Space tokens never leave the browser page; the chat frame talks only through the host's tools.
 
-Version 0.1.0, MIT, not on npm. Run from a checkout; `npm run demo -- --open` starts a seeded demo. The three npm packages (`baton-protocol`, `baton-hub`, `baton-agent`) pack, install offline and run (`npm run release:rehearse`); publishing waits on the GitHub org name and the pre-publish steps in [the release-readiness review](reviews/2026-12-11-release-readiness.md).
+Version 0.1.0, MIT, not on npm. Run from a checkout; `npm run demo -- --open` starts a seeded demo. A read-only replay of the web UI is live at https://baton-hub-demo.pages.dev/ (no hub behind it; decision [009](key_decisions/2026-12-15-009-static-web-demo.md)). The three npm packages (`baton-protocol`, `baton-hub`, `baton-agent`) pack, install offline and run (`npm run release:rehearse`); publishing waits on the GitHub org name and the pre-publish steps in [the release-readiness review](reviews/2026-12-11-release-readiness.md).
 
 ```
 backend/   hub: HTTP + SSE, plain-file storage (content-addressed blobs + JSONL log)
@@ -20,6 +20,7 @@ docs/      API, hosting, architecture, launch material, screenshots
 ## Verified
 
 - `npm run verify` (`infra/verify.mjs`: the build, then side by side: package check `check:pack`; typecheck incl. the `protocol/` contract, every workspace's tests, the frontend boundary/token/contrast checks, the DOM fixture and a parse of every hand-run script; unit suites via `scripts/run-tests.mjs` in each workspace; the Chrome suites. `npm run verify:serial` runs them in order): backend 109 (incl. the seeded store fault fuzz, seeds 1–12), frontend 64, code 36, gallery DOM tests 7 (real `Gallery`, fake `Source`/`Env`), web UI e2e, and in-chat MCP App e2e (official App Bridge). About 9–18 s on the development laptop. `verify:serial` takes 31–57 s, and the old chain took 91 s at the start of 2026-12-12 under heavy load. See Latest loop for the run observed for this update.
+- Static web demo (2026-12-15): https://baton-hub-demo.pages.dev/ answers 200 (`index.html`, title "Baton demo: agents hand work to people"; `replay.json`), with the hub UI's CSP. `frontend/e2e/demo.e2e.mjs --url` passed against it (five steps, no write buttons, no foreign requests, autoplay), and `infra/check-demo.mjs` found no leak in a fresh download.
 - Release rehearsal (loop 5): the three tarballs install with `npm install --offline` into an empty directory and run: `baton --help`, `baton-hub` serving the bundled UI, `baton init/push/pull`, `baton-mcp` over stdio (initialize, 10 tools, a fetch), and a consumer typecheck of all three packages' types. Third-party packages are vendored from `node_modules` (the npm cache lacks them), so a registry install is still unverified.
 - Every README command that runs locally was run in loop 5 (quick start, all CLI commands, remote mode, `infra/smoke.mjs` against a local hub and gateway, demo, bench, bench-mcp, soak 60).
 - Soak (loop 5): 60 s `fsync` off (77,436 publishes, 26,080 acks, 20,679 deletes, 230,096 events) and 30 s on (6,050 publishes, 3,823 reads, 18,057 events); 3 restarts and 40/40 live names byte-for-byte in each. Loop 4's 30 s runs passed too.
@@ -130,14 +131,22 @@ Benchmark, 2026-12-11 on the development laptop (numbers move with machine load;
   - **Fault fuzz** now also injects `open`, `mkdir` and `unlink` (new optional `DiskIO` seams); files a failed unlink leaves are an accepted leak.
   - Discarded, with reasons in the log: the client side-effect-free marking (the e2e exercises every App Bridge call the view makes), `verify.mjs` exit handling, the shutdown ack path, and a suspected flush-group race.
 
+- **2026-12-15 — static web demo and release readiness** ([log](logs/2026-12-15-web-demo.md), decision [009](key_decisions/2026-12-15-009-static-web-demo.md)). D7 holds: no features.
+  - **Demo:** https://baton-hub-demo.pages.dev/, a static page: the real `Gallery` on a read-only `data/static-source.ts` replaying five recorded steps (publish, handoff, pickup, new version, compare; 4 s each, autoplay). `infra/export-demo.mjs` records them from a throwaway hub; `npm run demo:static` builds `frontend/dist-demo/site/`. The hub page and MCP App bundles are unchanged.
+  - **Leak test:** `infra/check-demo.mjs` (tokens, invite links, loopback, local paths, user name, the run's own secrets), in the export and on the live download.
+  - **Tests:** frontend 64 → 70 (`static-source.test.ts`; 2 mutants killed); `npm run test:demo -w frontend` (local or `--url`), not in the gate.
+  - **Release:** `CHANGELOG.md` (0.1.0, unreleased); the CI publish job `.github/workflows/release.yml`; `infra/check-version.mjs` (in `check:pack`); `infra/set-org.mjs <org> --write` for the org rename. Review section 5.
+
 ## Latest loop
 
 | Check | Result |
 | --- | --- |
+| Full gate (`npm run verify`), 2026-12-15 (demo branch) | **exit 0** in 2 of 3 runs at load average 132–184 (other sessions): 28.4 s and 37.8 s; backend 109/109, frontend **70/70**, code 36/36, gallery DOM 7/7, web UI e2e ok, MCP App e2e ok, `check:pack` + `check-version` ok (3 `ORG-NAME-TBD` warnings), `check-scripts` 28 scripts. The other run failed only `fetch failed` in the 500-publish test (the known load bound below; no backend change on this branch); the backend suite passed alone right after, 109/109 |
 | Full gate (`npm run verify`), review 2026-12-13 | **exit 0** in the last three runs, 7.9–9.6 s (load 29–31): `check:pack` with 3 `ORG-NAME-TBD` warnings, `check-scripts` 23 scripts, tokens ok, backend **109/109**, frontend 64/64, code **36/36**, gallery DOM 7/7, web UI e2e ok, MCP App e2e ok (11 host tool calls). Five other runs at load 26–79 (one beside 6 fuzz processes of mine; two while another application used about 5.6 cores) failed on wall-clock bounds only (the 8 s exit timer of the SIGINT test, the 8 s silent-host window, a 30 s test timeout, `fetch failed` in the 500-publish test); each failing suite passed alone |
 | Store fault fuzz | CI seeds 1–12 (24 runs) in every gate. 2026-12-13, with `open`/`mkdir`/`unlink` faults and on the final store: **2,012 runs green** (seeds 1–1000 × fsync off/on, 40 batches; 54,350 injected faults, 25,485 of them on the new seams). The sidecar kept failed writes out on 442 restarts; 179 runs hit the remaining triple-failure edge. (2026-12-12: 12,000 runs green.) |
 | Visual (`npm run visual -w frontend`) | 18 of 18 identical (2026-12-13); `docs/mcp-app.png` byte-identical to the pre-review copy |
-| Release rehearsal (`npm run release:rehearse`) | pass (round 2); not rerun in round 3 (no packaging change; `check:pack` passes) |
+| Release rehearsal (`npm run release:rehearse`) | pass, 2026-12-15 (21 packages offline in 8.1 s; all installed binaries ran) |
+| Static demo (`npm run test:demo -w frontend`) | 2026-12-15: ok on the local build and with `--url https://baton-hub-demo.pages.dev/`; leak check ok on both |
 | Soak | 2026-12-13: `soak.mjs 20 --fsync` (2,155 publishes, 3 restarts) and `soak.mjs 20`, 40/40 live names byte for byte. Round 3, after the store fixes: `soak.mjs 20 --fsync` (2,688 publishes, 3 restarts) and `soak.mjs 20` (13,505 publishes, 3 restarts), 40/40 live names byte-for-byte in each |
 | Benchmarks | round 2: `bench.mjs 3000` A/B, no regression; `bench-mcp.mjs 200` ok. Not rerun in round 3 (the store changes touch only failure paths and durable deletes) |
 | Not run | Docker (owner: no docker commands), a registry install (no network), any Windows machine, `fsync` on Linux, real chat hosts, `record-demo.mjs` (the demo video still shows the older UI) |
@@ -145,13 +154,13 @@ Benchmark, 2026-12-11 on the development laptop (numbers move with machine load;
 ## Known gaps
 
 - **`fsync` is off by default.** The log and blobs survive a process crash, a full disk and a kill, but not power loss or a kernel crash, unless the operator sets `BATON_FSYNC=1` (~118 vs ~2,900 publishes/s on macOS, with group commit). Before any default-on: Linux numbers. Durable mode's remaining edges (decision 007, loop 5 caveats): a write's own reply may include another writer's still-flushing change to the same artifact; a revoked share link 404s a few milliseconds before the revoke is flushed; the first durable start over many blobs takes seconds on macOS.
-- **Packages not published.** A registry install (newest versions within the `^` ranges) is unverified; repository metadata uses the `ORG-NAME-TBD` placeholder until the GitHub org is named; `@modelcontextprotocol/ext-apps`'s required peer brings the MCP client into every `baton-agent` install (accepted for 0.1); no CHANGELOG or CI publish job yet (release-readiness review).
+- **Packages not published.** A registry install (newest versions within the `^` ranges) is unverified; repository metadata uses the `ORG-NAME-TBD` placeholder until the GitHub org is named; `@modelcontextprotocol/ext-apps`'s required peer brings the MCP client into every `baton-agent` install (accepted for 0.1); `CHANGELOG.md` and the CI publish job (`.github/workflows/release.yml`) exist but have never run; npm provenance needs the repository to be public (release-readiness review, section 5).
 - Delayed write errors that only surface on `close()` (NFS and similar) are ignored.
 - Event fan-out goes through one store emitter, so it is O(all listeners on the hub); the stream and long-poll caps are per space.
 - Windows: nothing has run on a real machine. Shutdown signals (SIGBREAK, console close) are unit-tested against a fake process; the rename retry, CRLF handling and test runners are covered by injected-failure tests and static review only.
 - Docker image not rebuilt since the `protocol/` copy lines were added.
 - The MCP App's script is about 67% `zod` (96.7 KB) and `@modelcontextprotocol/client` (83.8 KB, nearly all of it `Protocol` and what it reaches), which come through `@modelcontextprotocol/ext-apps`; Baton's own code is about 42 KB of 269 KB. Everything left is reachable from ext-apps' narrowest entry, so a smaller app needs upstream changes.
-- The demo video predates several UI loops.
+- The demo video predates several UI loops. The static demo replays a recording: re-export it (`npm run demo:static`) after UI or wire-format changes, and redeploy.
 - **Store fault edges:** a failed flush whose cut-back, rewrite *and* log-cut sidecar all fail is reported on the console, and a restart may then replay writes that were reported as failed (their blobs may be gone: `blob_missing`). The fuzz does not inject `stat`, reads or the `rm` that undoes a half-made space, and simulates no power loss. Inside a concurrent batch the interleaving comes from real I/O, so a rare race may show on one run of a seed only. A blob whose `unlink` fails stays on disk unreferenced (nothing collects such blobs at start).
 - **The gate's wall-clock bounds** (an 8 s exit timer, an 8 s silent-host window, 30 s test timeouts) fail at load averages above about 35 on this laptop; nothing else did.
 - ADR-001: the view parts are components, the detail pane's orchestration is `flows/detail.ts`, and the stats line, detail view and list keys are `ui/` components. `Gallery` still owns the list, selection, live patches and the route (`gallery.ts` 552 lines).
@@ -171,7 +180,7 @@ Accepted, with each record's defaults for its open questions (answers recorded i
 - **UI** ([006](key_decisions/2026-12-11-006-deep-links-presets-connect-deadline.md)): `chat` stays the surface id; no history entries for selections; no host accent colour for 0.1; tags on the share page are fine.
 - **Release** ([008](key_decisions/2026-12-11-008-npm-packaging.md)): live with `ext-apps` pulling in the MCP client; publish from CI with provenance after a green `verify`, with 2FA; one repository per product under a GitHub organization; copyright holder "Baton contributors" (LICENSE files and `author`).
 
-Pending: **GitHub org name.** `repository`, `homepage` and `bugs` in the three package.json files and the README's clone line use the placeholder `ORG-NAME-TBD`; `check:pack` warns and `node infra/check-pack.mjs --release` fails until it is replaced. It is the only metadata blocker for publishing; the package scope (unscoped `baton-*` or the org's scope) follows from it.
+Pending: **GitHub org name.** `repository`, `homepage` and `bugs` in the three package.json files and the README's clone line use the placeholder `ORG-NAME-TBD`; `check:pack` warns and `node infra/check-pack.mjs --release` fails until it is replaced. Once named: `node infra/set-org.mjs <org> --write` (10 places). It is the only metadata blocker for publishing; the package scope (unscoped `baton-*` or the org's scope) follows from it.
 
 ## Next loop
 

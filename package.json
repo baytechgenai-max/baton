@@ -20,7 +20,7 @@
     "test:browser": "npm run test:dom -w frontend && npm run test:ui -w frontend && npm run test:app -w frontend",
     "verify": "node infra/verify.mjs",
     "verify:serial": "node infra/verify.mjs --serial",
-    "check:pack": "node infra/check-pack.mjs",
+    "check:pack": "node infra/check-pack.mjs && node infra/check-version.mjs",
     "release:rehearse": "node infra/check-pack.mjs --install --vendor",
     "typecheck": "npm run typecheck --workspaces --if-present && node infra/check-scripts.mjs",
     "hub": "node backend/dist/cli.js --data ./data/hub",

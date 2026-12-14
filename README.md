@@ -21,6 +21,8 @@ Every artifact records three things about its publisher: the **user**, the **age
 
 The 55-second recording ([mp4](docs/demo.mp4)) walks through a seeded space: an invite link opens the gallery, every artifact shows its user, agent and machine, a handoff is read and acknowledged, two versions are compared, and a task published from another machine arrives live. Regenerate it with `npm run demo:video` (needs Google Chrome and ffmpeg).
 
+**Try it in your browser:** [baton-hub-demo.pages.dev](https://baton-hub-demo.pages.dev/) is the real web UI replaying a recording of a real hub, in five steps (about 20 seconds): Claude Code publishes a plan, Codex on another machine hands a diff to a person, she picks it up, a second version of the plan lands, and she compares the two. It is read-only: there is no hub behind the page and nothing you click is sent anywhere. `npm run demo:static` builds the same page into `frontend/dist-demo/site/`.
+
 
 ## Quick start
 

@@ -6,7 +6,7 @@
   - `npm run check:pack` checks the contents and dependency declarations (`infra/check-pack.mjs`, now in `verify` and CI).
   - `npm run release:rehearse` installs the three tarballs into an empty temporary directory with `npm install --offline` and runs the installed binaries.
   - Every README command that runs locally was run against fresh data (section 4).
-- **Status:** Open. The packages are ready as artifacts. The owner decided the section 3 items on 2026-12-11; publishing waits on the GitHub organization name and the pre-publish steps below.
+- **Status:** Open. The packages are ready as artifacts. The owner decided the section 3 items on 2026-12-11; publishing waits on the GitHub organization name and the pre-publish steps below. **Updated 2026-12-15 (section 5):** every item that needs neither the network nor an npm login is done.
 - **Decision record:** [008](../key_decisions/2026-12-11-008-npm-packaging.md).
 
 ## 1. Ready
@@ -73,6 +73,27 @@ Not run: `npm install` (network), `npm run demo:video` (ffmpeg recording, not ne
 
 `npm run hub` left `data/hub/` with the README-run spaces. It is the documented, git-ignored default storage. Removing it was blocked by the permission system, so it remains.
 
+## 5. Update 2026-12-15 (overnight launch run)
+
+Done here, without the network or an npm login:
+
+| Item | Result |
+| --- | --- |
+| `CHANGELOG.md` with the 0.1.0 entry | Written, marked "unreleased" (section 3 said to write it at publish time; writing it now lets the publish job check it). |
+| The CI publish job | `.github/workflows/release.yml`: on a `v*` tag (or by hand, `dry_run` by default), in the `npm` environment, Node 22: `npm ci`, `npm run verify`, `check-pack.mjs --release`, `check-version.mjs <tag>`, `npm run release:rehearse`, then `npm publish --provenance --access public` for `protocol`, `backend`, `code` in that order, with `NODE_AUTH_TOKEN` from the `NPM_TOKEN` secret. Parsed as YAML; not run (no GitHub Actions run from here). |
+| Version guard | `infra/check-version.mjs [tag]`: one version in the root and the four workspaces, `baton-protocol` pinned at it, a CHANGELOG section for it, and the tag naming it. In `check:pack`, so in `verify` and CI. Three planted faults (a tag, a missing CHANGELOG, a pin) each failed it. |
+| Replacing `ORG-NAME-TBD` | `infra/set-org.mjs <org> [--write]` replaces the placeholder in the three package.json files and the README's clone line (10 places), dry run by default. Tried with `example-org`: before, `check-pack.mjs --release` exited 1; after, 0; the files were restored. The org name itself is still the owner's. |
+| `npm run release:rehearse` | Pass (2026-12-15): 21 packages offline in 8.1 s; `baton --help`, `baton-hub` serving the UI (56.4 KB), `init`/`push`/`pull`, `baton-mcp` (10 tools, a fetch), consumer typecheck. |
+| A demo anyone can open | https://baton-hub-demo.pages.dev/ (decision [009](../key_decisions/2026-12-15-009-static-web-demo.md)); linked from the README. |
+
+Still blocked, and why:
+
+- **Organization name** (owner). The private repository now sits at `baytechgenai-max/baton` for the launch run; whether that account is the final home is not decided here. When it is: `node infra/set-org.mjs <org> --write`, commit, and `check-pack.mjs --release` passes.
+- **Provenance needs a public repository.** npm only accepts `--provenance` from a public source repository, so the first publish waits until the repository is public (owner), or drops `--provenance` (an owner decision against 008).
+- **npm account and token** (owner): 2FA on, an automation or granular token as `NPM_TOKEN` in the `npm` environment, reviewers on that environment.
+- **Network:** a registry install of the tarballs and `npm view` for the three names (section 2).
+- **Docker and Windows:** unchanged (section 2).
+
 ## Recommendation
 
-The three packages are ready to publish as artifacts. Before `npm publish`: replace `ORG-NAME-TBD` once the GitHub organization is named, check the names, run the registry install (section 2, first row) on a clean machine, and rebuild the Docker image. Publish all three together, protocol first.
+The three packages are ready to publish as artifacts. Before `npm publish`: replace `ORG-NAME-TBD` once the GitHub organization is named (`node infra/set-org.mjs <org> --write`), make the repository public, check the names, run the registry install (section 2, first row) on a clean machine, and rebuild the Docker image. Then push a `v0.1.0` tag: `.github/workflows/release.yml` publishes all three together, protocol first (run it once by hand with `dry_run` before).
