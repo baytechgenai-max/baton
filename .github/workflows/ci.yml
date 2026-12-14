@@ -42,10 +42,32 @@ jobs:
       - run: npm run test:browser
 
   docker:
+    # Build the image, then the README's "Self-hosting with Docker" path: `docker compose up` and
+    # `infra/smoke.mjs` (a full handoff between two remote agents through the MCP gateway).
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: docker build -f infra/Dockerfile -t baton-hub:ci .
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      # smoke.mjs runs on the runner: it needs the MCP client and code/dist.
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: docker compose -f infra/docker-compose.yml up -d --build
+      - name: Wait for the hub and the MCP gateway
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8787/healthz >/dev/null && curl -fsS http://127.0.0.1:8788/healthz >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          docker compose -f infra/docker-compose.yml logs
+          exit 1
+      - run: node infra/smoke.mjs http://127.0.0.1:8787 http://127.0.0.1:8788/mcp
+      - if: always()
+        run: docker compose -f infra/docker-compose.yml down -v
 
   quickstart:
     # The README quick start, followed literally on a fresh runner as a new user would from a clone
