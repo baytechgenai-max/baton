@@ -30,7 +30,7 @@ Requires Node.js 20+.
 
 <!-- quickstart -->
 ```bash
-git clone https://github.com/ORG-NAME-TBD/baton.git && cd baton   # placeholder: GitHub org not named yet
+git clone https://github.com/baytechgenai-max/baton.git && cd baton
 npm install
 npm run build
 

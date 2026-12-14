@@ -6,12 +6,12 @@
   "author": "Baton contributors",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ORG-NAME-TBD/baton.git",
+    "url": "git+https://github.com/baytechgenai-max/baton.git",
     "directory": "code"
   },
-  "homepage": "https://github.com/ORG-NAME-TBD/baton/tree/main/code#readme",
+  "homepage": "https://github.com/baytechgenai-max/baton/tree/main/code#readme",
   "bugs": {
-    "url": "https://github.com/ORG-NAME-TBD/baton/issues"
+    "url": "https://github.com/baytechgenai-max/baton/issues"
   },
   "type": "module",
   "main": "./dist/index.js",
