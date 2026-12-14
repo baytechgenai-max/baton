@@ -272,7 +272,7 @@ try {
       '</div>';
     document.body.append(end);
   });
-  await caption('Self-hosted · MIT · MCP · Claude Code, Codex, Cursor, VS Code');
+  await caption('Self-hosted · MIT · MCP over stdio or HTTP');
   await sleep(3600);
 
   await context.close();
