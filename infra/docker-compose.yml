@@ -1,0 +1,40 @@
+# Self-host Baton:
+#   docker compose -f infra/docker-compose.yml up -d
+#
+#   hub  http://localhost:8787       web UI, REST API, invite and share links
+#   mcp  http://localhost:8788/mcp   remote MCP endpoint (Streamable HTTP)
+#
+# For anything reachable from the internet, set BATON_ADMIN_TOKEN (so strangers
+# cannot create spaces) and BATON_PUBLIC_URL (so invite and share links are
+# correct), and put both ports behind HTTPS.
+services:
+  hub:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    image: baton-hub:local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${BATON_PORT:-8787}:8787"
+    environment:
+      BATON_ADMIN_TOKEN: "${BATON_ADMIN_TOKEN:-}"
+      BATON_PUBLIC_URL: "${BATON_PUBLIC_URL:-}"
+    volumes:
+      - baton-data:/data
+
+  # Stateless gateway: holds no credentials, each client sends its own space token.
+  mcp:
+    image: baton-hub:local
+    restart: unless-stopped
+    depends_on:
+      - hub
+    command: ["node", "code/dist/mcp.js", "--http", "--host", "0.0.0.0", "--port", "8788", "--hub", "http://hub:8787"]
+    ports:
+      - "127.0.0.1:${BATON_MCP_PORT:-8788}:8788"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8788/healthz || exit 1"]
+      interval: 30s
+      timeout: 3s
+
+volumes:
+  baton-data:

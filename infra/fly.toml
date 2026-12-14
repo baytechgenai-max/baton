@@ -1,0 +1,41 @@
+# Deploy the hub on Fly.io with a persistent volume.
+#
+#   fly launch --no-deploy --config infra/fly.toml   # edit `app` to a unique name
+#   fly volumes create baton_data --region sjc --size 1
+#   fly secrets set BATON_ADMIN_TOKEN="$(openssl rand -hex 24)"
+#   fly deploy --config infra/fly.toml
+#   fly secrets set BATON_PUBLIC_URL="https://<your-app>.fly.dev"
+#
+# The remote MCP gateway is a second command in the same image; see
+# docs/hosting.md for running it as its own app behind the same domain.
+
+app = "baton-hub"
+primary_region = "sjc"
+# The hub drains in-flight requests (up to 5 s) and writes before exiting, and gives up
+# by itself after 8 s. Fly's default 5 s kill timeout would cut that short.
+kill_signal = "SIGTERM"
+kill_timeout = "10s"
+
+[build]
+  dockerfile = "infra/Dockerfile"
+
+[env]
+  PORT = "8787"
+  BATON_HOST = "0.0.0.0"
+  BATON_DATA_DIR = "/data"
+
+[[mounts]]
+  source = "baton_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  auto_stop_machines = "suspend"
+  auto_start_machines = true
+  min_machines_running = 0
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory = "512mb"

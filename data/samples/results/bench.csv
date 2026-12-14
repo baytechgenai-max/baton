@@ -1,0 +1,7 @@
+scenario,store,p50_ms,p95_ms,p99_ms,errors
+login,memory,11,38,71,0
+login,redis,13,41,77,0
+refresh,memory,4,12,25,0
+refresh,redis,6,15,29,0
+logout,memory,3,9,18,0
+logout,redis,5,11,21,0

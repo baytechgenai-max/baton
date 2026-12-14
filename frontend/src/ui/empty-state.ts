@@ -1,0 +1,66 @@
+/**
+ * Empty states: the list placeholders (skeleton rows while the first snapshot
+ * loads, "nothing here" with one way out, "cannot load yet" with Retry) and
+ * the detail pane before anything is selected.
+ *
+ * `emptyListModel` is the pure half: what an empty list says and which single
+ * recovery action it offers, given the view, the search and the surface hint.
+ * The controller supplies the action's behaviour; the component only draws.
+ *
+ * DOM contract (additive; class names are unchanged and still style it):
+ *   li.skeleton[data-role="skeleton"][aria-hidden="true"]                 x n
+ *   li.empty[data-role="empty"][data-state="empty"|"unavailable"]
+ *     > [data-role="empty-text"], button[data-role="empty-action"][data-action=<id>]?
+ *   div.hint[data-role="detail-empty"]
+ */
+import { el } from '../render';
+
+/** The recovery an empty list offers: back to all artifacts, or clear the search. */
+export type EmptyActionId = 'browse-all' | 'clear-search' | 'retry-connect';
+
+export interface EmptyAction {
+  id: EmptyActionId;
+  label: string;
+}
+
+export interface EmptyListModel {
+  text: string;
+  action?: EmptyAction;
+}
+
+/** What an empty list says: the inbox and a search each name their own way out. */
+export function emptyListModel(view: 'all' | 'inbox', q: string, surfaceHint: string): EmptyListModel {
+  if (view === 'inbox') return { text: 'No open handoffs for you.', action: { id: 'browse-all', label: 'Browse all artifacts' } };
+  if (q) return { text: 'No artifacts match that search.', action: { id: 'clear-search', label: 'Clear search' } };
+  return { text: surfaceHint };
+}
+
+export interface EmptyStateProps extends EmptyListModel {
+  /** `unavailable`: no data can arrive yet (no host, a host that does not answer). */
+  state?: 'empty' | 'unavailable';
+  onAction?: (id: EmptyActionId) => void;
+}
+
+/** One list item explaining an empty or unavailable list, with at most one action. */
+export function emptyState(props: EmptyStateProps): HTMLLIElement {
+  const li = el('li', { class: 'empty', 'data-role': 'empty', 'data-state': props.state ?? 'empty' }, props.text);
+  const action = props.action;
+  if (action) {
+    const button = el('button', { type: 'button', class: 'btn', 'data-role': 'empty-action', 'data-action': action.id }, action.label);
+    button.addEventListener('click', () => props.onAction?.(action.id));
+    li.append(' ', button);
+  }
+  return li;
+}
+
+/** Placeholder rows while the first snapshot is on its way. */
+export function skeletonRows(count = 3): HTMLLIElement[] {
+  return Array.from({ length: count }, () =>
+    el('li', { class: 'skeleton', 'data-role': 'skeleton', 'aria-hidden': 'true' }, el('span', { class: 'sk-line' }), el('span', { class: 'sk-line short' })),
+  );
+}
+
+/** The detail pane before anything is selected. */
+export function detailEmpty(text = 'Select an artifact to preview it.'): HTMLElement {
+  return el('div', { class: 'hint', 'data-role': 'detail-empty' }, text);
+}

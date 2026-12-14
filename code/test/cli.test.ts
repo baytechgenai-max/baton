@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import { startHub } from 'baton-hub';
+import type { RunningHub } from 'baton-hub';
+import { programArgs } from './entry.js';
+
+/** Drives the real CLI as two people on two machines, each with their own config file. */
+
+const cli = programArgs('cli');
+
+let dir = '';
+let hub: RunningHub;
+let invite = '';
+
+interface Result {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+function baton(config: string, args: string[]): Promise<Result> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined && !k.startsWith('BATON_')) env[k] = v;
+  }
+  env.BATON_CONFIG = path.join(dir, config);
+  return new Promise((resolve) => {
+    execFile(process.execPath, [...cli, ...args], { env }, (err, stdout, stderr) => {
+      resolve({ code: err ? 1 : 0, stdout, stderr });
+    });
+  });
+}
+
+before(async () => {
+  dir = await mkdtemp(path.join(os.tmpdir(), 'baton-cli-test-'));
+  hub = await startHub({ dataDir: path.join(dir, 'hub'), port: 0 });
+});
+
+after(async () => {
+  await hub?.close();
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('init creates a space and saves a private config', async () => {
+  const res = await baton('alice.json', ['init', 'cli space', '--hub', hub.url, '--user', 'alice', '--agent', 'cli', '--machine', 'a1']);
+  assert.equal(res.code, 0, res.stderr);
+  const line = res.stdout.split('\n').find((l) => l.includes('#t=bt_'));
+  assert.ok(line, res.stdout);
+  invite = line.slice(line.indexOf('http')).trim();
+  const mode = (await stat(path.join(dir, 'alice.json'))).mode & 0o777;
+  assert.equal(mode, 0o600);
+  const who = await baton('alice.json', ['whoami']);
+  assert.equal(who.code, 0, who.stderr);
+  assert.ok(who.stdout.includes('You are alice/cli@a1'), who.stdout);
+});
+
+test('join, push, inbox, pull and ack across two configs', async () => {
+  const joined = await baton('bob.json', ['join', invite, '--user', 'bob', '--agent', 'codex', '--machine', 'b1']);
+  assert.equal(joined.code, 0, joined.stderr);
+  assert.ok(joined.stdout.includes('Joined space "cli space"'), joined.stdout);
+  assert.ok(joined.stdout.includes('as bob/codex@b1'), joined.stdout);
+
+  const src = path.join(dir, 'notes.md');
+  await writeFile(src, '# Notes\n\nship it\n');
+  const pushed = await baton('alice.json', ['push', src, '--name', 'docs/notes.md', '--to', 'bob', '-m', 'read this', '-t', 'doc']);
+  assert.equal(pushed.code, 0, pushed.stderr);
+  assert.ok(pushed.stdout.startsWith('Published: docs/notes.md v1'), pushed.stdout);
+
+  // Reads that do not depend on each other run together.
+  const dest = path.join(dir, 'bob', 'notes.md');
+  const [inbox, printed, saved, listed] = await Promise.all([
+    baton('bob.json', ['inbox']),
+    baton('bob.json', ['pull', 'docs/notes.md']),
+    baton('bob.json', ['pull', 'docs/notes.md', '-o', dest]),
+    baton('bob.json', ['ls', 'notes', '--json']),
+  ]);
+  assert.ok(inbox.stdout.includes('docs/notes.md v1'), inbox.stdout);
+  assert.ok(inbox.stdout.includes('by alice/cli@a1'), inbox.stdout);
+
+  assert.equal(printed.stdout, '# Notes\n\nship it\n');
+
+  assert.equal(saved.code, 0, saved.stderr);
+  assert.equal(await readFile(dest, 'utf8'), '# Notes\n\nship it\n');
+  const clobber = await baton('bob.json', ['pull', 'docs/notes.md', '-o', dest]);
+  assert.equal(clobber.code, 1);
+  assert.ok(clobber.stderr.includes('already exists'), clobber.stderr);
+
+  const id = JSON.parse(listed.stdout).artifacts[0].id as string;
+  const acked = await baton('bob.json', ['ack', id, 'got', 'it']);
+  assert.equal(acked.code, 0, acked.stderr);
+  const [after, emptied] = await Promise.all([baton('alice.json', ['ls']), baton('bob.json', ['inbox'])]);
+  assert.ok(after.stdout.includes('picked up by 1'), after.stdout);
+  assert.ok(emptied.stdout.includes('Inbox is empty for bob/codex@b1'));
+});
+
+test('share, history and rm', async () => {
+  const src = path.join(dir, 'notes.md');
+  await writeFile(src, '# Notes\n\nshipped\n');
+  const v2 = await baton('alice.json', ['push', src, '--name', 'docs/notes.md', '--json']);
+  const art = JSON.parse(v2.stdout).artifact;
+  assert.equal(art.version, 2);
+
+  const history = await baton('alice.json', ['history', 'docs/notes.md']);
+  assert.equal(history.stdout.trim().split('\n').length, 2);
+
+  const shared = await baton('alice.json', ['share', art.id, '--json']);
+  const url = JSON.parse(shared.stdout).url as string;
+  const share = url.slice(url.lastIndexOf('/') + 1);
+  assert.equal((await fetch(`${hub.url}/v1/shared/${share}`)).status, 200);
+  assert.equal((await baton('alice.json', ['share', art.id, '--revoke'])).code, 0);
+  assert.equal((await fetch(`${hub.url}/v1/shared/${share}`)).status, 404);
+
+  const removed = await baton('alice.json', ['rm', art.id]);
+  assert.ok(removed.stdout.includes('Deleted docs/notes.md v2'), removed.stdout);
+  const old = await baton('alice.json', ['pull', 'docs/notes.md', '--version', '1']);
+  assert.ok(old.stdout.includes('ship it'));
+});
+
+test('helpful errors and config snippet', async () => {
+  // Nine independent runs that write nothing: start them together (each is a Node start-up).
+  const [noToken, unknown, badInvite, help, snippet, codex, vscode, badClient, remote] = await Promise.all([
+    baton('empty.json', ['ls']),
+    baton('alice.json', ['frobnicate']),
+    baton('empty.json', ['join', 'not-a-link']),
+    baton('empty.json', ['--help']),
+    baton('alice.json', ['mcp-config', '--agent', 'cursor']),
+    baton('alice.json', ['mcp-config', '--client', 'codex']),
+    baton('alice.json', ['mcp-config', '--client', 'vscode']),
+    baton('alice.json', ['mcp-config', '--client', 'emacs']),
+    baton('alice.json', ['mcp-config', '--remote', 'https://baton.example/mcp', '--agent', 'claude-web']),
+  ]);
+  assert.equal(noToken.code, 1);
+  assert.ok(noToken.stderr.includes('baton join'), noToken.stderr);
+
+  assert.equal(unknown.code, 1);
+  assert.ok(unknown.stderr.includes('Unknown command'), unknown.stderr);
+
+  assert.equal(badInvite.code, 1);
+
+  assert.equal(help.code, 0);
+  assert.ok(help.stdout.includes('Usage: baton <command>'));
+
+  const parsed = JSON.parse(snippet.stdout);
+  assert.equal(parsed.mcpServers.baton.command, 'node');
+  assert.deepEqual(parsed.mcpServers.baton.args.slice(1), ['--agent', 'cursor']);
+  assert.ok(!snippet.stdout.includes('bt_'), 'snippet must not contain the token');
+
+  assert.ok(codex.stdout.startsWith('[mcp_servers.baton]\ncommand = "node"\nargs = ["'), codex.stdout);
+  assert.ok(codex.stdout.includes('"--agent","codex"]'), codex.stdout);
+  assert.ok(codex.stderr.includes('config.toml'), codex.stderr);
+
+  const servers = JSON.parse(vscode.stdout).servers;
+  assert.equal(servers.baton.type, 'stdio');
+  assert.deepEqual(servers.baton.args.slice(1), ['--agent', 'vscode']);
+
+  assert.equal(badClient.code, 1);
+  assert.ok(badClient.stderr.includes('Unknown --client'), badClient.stderr);
+
+  const http = JSON.parse(remote.stdout).mcpServers.baton;
+  assert.equal(http.type, 'http');
+  assert.equal(http.url, 'https://baton.example/mcp');
+  assert.equal(http.headers['X-Baton-User'], 'alice');
+  assert.equal(http.headers['X-Baton-Agent'], 'claude-web');
+  assert.equal(http.headers.Authorization, 'Bearer ${BATON_TOKEN}');
+  assert.ok(!remote.stdout.includes('bt_'), 'remote snippet must not contain the token');
+});
+
+test('watch follows the space and prints arrivals until stopped', { timeout: 30_000 }, async () => {
+  const { spawn } = await import('node:child_process');
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith('BATON_')) env[k] = v;
+  env.BATON_CONFIG = path.join(dir, 'alice.json');
+  const child = spawn(process.execPath, [...cli, 'watch'], { env });
+  let out = '';
+  child.stdout.on('data', (d: Buffer) => {
+    out += d.toString();
+  });
+  let err = '';
+  child.stderr.on('data', (d: Buffer) => {
+    err += d.toString();
+  });
+  let exited = false;
+  child.on('exit', () => (exited = true));
+  // A failed wait ends with the child, so the asserts below report it, the finally runs,
+  // and no watcher outlives the test (a test that times out never reaches its finally).
+  const stop = setTimeout(() => child.kill('SIGTERM'), 20_000);
+  // Resolve once `check()` holds after some output, or the child has gone. No polling and
+  // no deadline of its own: the test's timeout bounds the wait, and the asserts explain.
+  const when = (stream: NodeJS.ReadableStream, check: () => boolean): Promise<void> =>
+    new Promise((resolve) => {
+      const on = (): void => {
+        if (!check() && !exited) return;
+        stream.off('data', on);
+        child.off('exit', on);
+        resolve();
+      };
+      stream.on('data', on);
+      child.on('exit', on);
+      on();
+    });
+  try {
+    // Wait for the banner and for the hub to hold the stream, then publish from another identity.
+    const streams = hub.store.listenerCount('event');
+    await when(child.stderr, () => err.includes('Watching'));
+    assert.ok(err.includes('Watching "cli space"'), err);
+    while (!exited && hub.store.listenerCount('event') === streams) await new Promise((r) => setImmediate(r));
+    const src = path.join(dir, 'live.md');
+    await writeFile(src, '# live\n');
+    await baton('bob.json', ['push', src, '--name', 'live/watched.md', '-m', 'hello watcher']);
+    await when(child.stdout, () => out.includes('live/watched.md'));
+    assert.ok(out.includes('live/watched.md'), `watch printed: ${out}`);
+    assert.ok(out.includes('hello watcher'), out);
+  } finally {
+    clearTimeout(stop);
+    child.kill('SIGTERM');
+  }
+});

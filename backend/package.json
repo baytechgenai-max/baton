@@ -1,0 +1,46 @@
+{
+  "name": "baton-hub",
+  "version": "0.1.0",
+  "description": "Baton hub: the self-hostable artifact relay that agents on different machines share through.",
+  "license": "MIT",
+  "author": "Baton contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ORG-NAME-TBD/baton.git",
+    "directory": "backend"
+  },
+  "homepage": "https://github.com/ORG-NAME-TBD/baton/tree/main/backend#readme",
+  "bugs": {
+    "url": "https://github.com/ORG-NAME-TBD/baton/issues"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "baton-hub": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
+    "dev": "tsx watch src/cli.ts",
+    "start": "node dist/cli.js",
+    "test": "node scripts/run-tests.mjs"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "baton-protocol": "0.1.0",
+    "hono": "^4.13.23"
+  }
+}

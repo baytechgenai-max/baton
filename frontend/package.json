@@ -1,0 +1,30 @@
+{
+  "name": "baton-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Baton gallery: the hub web UI and the in-chat MCP App, each built as one self-contained HTML file.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && vite build --mode index && vite build --mode mcp-app",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && node scripts/check-boundaries.mjs && node scripts/check-tokens.mjs",
+    "dev": "vite",
+    "test": "node scripts/run-tests.mjs",
+    "test:ui": "node e2e/web.e2e.mjs",
+    "screenshots": "node e2e/screenshots.mjs",
+    "visual": "node e2e/visual.mjs",
+    "test:app": "vite build --mode e2e-host && node e2e/mcp-app.e2e.mjs",
+    "test:dom": "vite build --mode gallery-dom && node e2e/gallery.dom.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "baton-protocol": "0.1.0",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.65.2",
+    "vite": "^8.4.1",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}

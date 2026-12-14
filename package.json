@@ -1,0 +1,35 @@
+{
+  "name": "baton",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pass artifacts between users, agents and machines over MCP.",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": [
+    "protocol",
+    "backend",
+    "frontend",
+    "code"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "npm run build -w backend && npm run build -w frontend && npm run build -w code && node infra/bundle-ui.mjs",
+    "test": "npm test -w backend && npm test -w frontend && npm test -w code",
+    "test:browser": "npm run test:dom -w frontend && npm run test:ui -w frontend && npm run test:app -w frontend",
+    "verify": "node infra/verify.mjs",
+    "verify:serial": "node infra/verify.mjs --serial",
+    "check:pack": "node infra/check-pack.mjs",
+    "release:rehearse": "node infra/check-pack.mjs --install --vendor",
+    "typecheck": "npm run typecheck --workspaces --if-present && node infra/check-scripts.mjs",
+    "hub": "node backend/dist/cli.js --data ./data/hub",
+    "demo": "node infra/demo.mjs",
+    "demo:video": "node frontend/e2e/record-demo.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}

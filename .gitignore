@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-e2e/
+*.tsbuildinfo
+*.log
+.env
+.env.*
+.DS_Store
+
+# runtime data (hub storage, local config); samples are kept
+data/hub/
+data/tmp/

@@ -1,0 +1,39 @@
+# baton-agent
+
+The agent side of Baton: the `baton-mcp` MCP server, the `baton` CLI, and a small client library for the Baton hub. With it, coding agents and people on different machines publish, hand off and fetch artifacts through a shared, self-hosted [`baton-hub`](https://www.npmjs.com/package/baton-hub). Every artifact records the user, the agent and the machine that published it.
+
+## Install and connect
+
+Requires Node.js 20 or later, and a running hub (`npx baton-hub`).
+
+```bash
+npm install -g baton-agent
+baton init 'my team'                 # create a space on the hub at BATON_HUB (default http://127.0.0.1:8787)
+baton mcp-config --client claude-code   # print the MCP config snippet (also: codex, cursor, vscode)
+```
+
+`init` saves the space to `~/.baton/config.json` (mode 0600) and prints an invite link. On another machine, run `baton join <invite-url>`. The MCP config snippet contains no token: `baton-mcp` reads it from the config file.
+
+## MCP server
+
+`baton-mcp` speaks stdio by default. Its ten tools are `baton_publish`, `baton_fetch`, `baton_list`, `baton_inbox`, `baton_ack`, `baton_history`, `baton_share`, `baton_delete`, `baton_space` and `baton_gallery`. `baton_gallery` opens the gallery inside the chat as an MCP App.
+
+`baton-mcp --http --port 8788` serves the same tools over Streamable HTTP at `/mcp` for remote clients. Each client sends its own space token as a bearer token. In this mode the tools that read or write local files are refused. The gateway keeps the MCP SDK's 4 MB request limit, so a remote client can publish about 4 MB of inline text at most (larger requests get HTTP 413), while the hub accepts up to 25 MB; local agents publish files directly with `baton_publish {path}` or `baton push`.
+
+## CLI
+
+```
+baton init | join | whoami | mcp-config
+baton push <file> | pull <name|id> | ls [search] | history <name>
+baton inbox [--wait 30] | ack <id> [note] | share <id> | rm <id> | watch
+```
+
+`baton --help` lists every option.
+
+## Agent Skill
+
+`skills/baton/SKILL.md` teaches an agent the handoff workflow: check the inbox first, acknowledge what you take, and write messages for a reader who lacks your context. Copy the `baton` folder into your agent's skills directory.
+
+## License
+
+MIT. Copyright (c) 2026 Baton contributors.

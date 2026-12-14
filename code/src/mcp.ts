@@ -1,0 +1,61 @@
+#!/usr/bin/env node
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+import { HubClient } from './client.js';
+import { loadConfig } from './config.js';
+import { startGateway } from './http.js';
+import { buildServer } from './server.js';
+import { onShutdown } from './shutdown.js';
+import { VERSION } from './version.js';
+
+function arg(name: string): string | undefined {
+  const i = process.argv.indexOf(`--${name}`);
+  return i >= 0 ? process.argv[i + 1] : undefined;
+}
+
+if (process.argv.includes('--help') || process.argv.includes('-h')) {
+  console.log(
+    [
+      `baton-mcp ${VERSION}: Baton MCP server`,
+      '',
+      'Local (stdio, the default):',
+      '  baton-mcp [--agent claude-code] [--user alice] [--machine laptop] [--hub URL] [--token TOKEN]',
+      '  Configuration is read from flags, then BATON_HUB / BATON_TOKEN / BATON_USER / BATON_AGENT / BATON_MACHINE,',
+      '  then ~/.baton/config.json (written by `baton join <invite-url>`).',
+      '',
+      'Remote (Streamable HTTP):',
+      '  baton-mcp --http [--port 8788] [--host 127.0.0.1] [--hub URL]',
+      '  Serves the MCP endpoint at /mcp. Clients send their own space token as "Authorization: Bearer <token>"',
+      '  and identify themselves with X-Baton-User / X-Baton-Agent / X-Baton-Machine headers',
+      '  (or ?user=&agent=&machine= on the URL). Local file paths are disabled in this mode.',
+    ].join('\n'),
+  );
+  process.exit(0);
+}
+
+const cfg = await loadConfig({
+  hub: arg('hub'),
+  token: arg('token'),
+  user: arg('user'),
+  agent: arg('agent'),
+  machine: arg('machine'),
+});
+
+if (process.argv.includes('--http')) {
+  const host = arg('host') ?? process.env.BATON_MCP_HOST ?? '127.0.0.1';
+  const gateway = await startGateway({
+    hub: cfg.hub,
+    port: Number(arg('port') ?? process.env.BATON_MCP_PORT ?? 8788),
+    host,
+  });
+  console.error(`baton-mcp ${VERSION} serving MCP over HTTP at ${gateway.url} -> hub ${cfg.hub}`);
+  if (host === '127.0.0.1' || host === 'localhost') {
+    console.error('  bound to loopback; pass --host 0.0.0.0 to accept other machines (and put it behind HTTPS)');
+  }
+  // Ctrl+C, SIGTERM, and on Windows Ctrl+Break and closing the console.
+  onShutdown(gateway.close, { log: (line) => console.error(`baton-mcp: ${line}`) });
+} else {
+  const server = buildServer(new HubClient(cfg));
+  await server.connect(new StdioServerTransport());
+  // stdout carries the protocol; diagnostics go to stderr.
+  console.error(`baton-mcp ${VERSION} ready: ${cfg.user}/${cfg.agent}@${cfg.machine} -> ${cfg.hub}${cfg.token ? '' : ' (no token configured)'}`);
+}

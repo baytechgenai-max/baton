@@ -1,0 +1,6 @@
+{
+  "suite": "session-store",
+  "runs": 5,
+  "login": { "memory": { "p95_ms": 38 }, "redis": { "p95_ms": 41 } },
+  "verdict": "redis is within the 10% latency budget"
+}

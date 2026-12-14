@@ -1,0 +1,723 @@
+<title>Baton 0.1</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+
+<style>
+  /* Design plan: an exchange-ledger page. Cool paper, ink text, one
+     international-orange accent; Archivo for the statement, Plex Sans for
+     prose, Plex Mono for the machine voice (labels, ids, commands). The
+     handoff card is the characteristic object, drawn from the product. */
+  :root {
+    --paper: #f4f5f1;
+    --panel: #ffffff;
+    --ink: #15181b;
+    --muted: #5f656c;
+    --line: #d9dcd6;
+    --accent: #d8461c;
+    --accent-soft: #f9e4dc;
+    --code: #101317;
+    --code-line: #2a3037;
+    --ok: #2e7d4f;
+    --user: #2563eb;
+    --agent: #7c3aed;
+    --machine: #0f766e;
+    --shadow: 0 30px 60px -34px rgba(21, 24, 27, 0.4);
+    color-scheme: light;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --paper: #111417;
+      --panel: #181c20;
+      --ink: #edeff1;
+      --muted: #9aa1a9;
+      --line: #2b3036;
+      --accent: #ff7145;
+      --accent-soft: #2b1c16;
+      --code: #0a0d10;
+      --code-line: #262c33;
+      --ok: #6fd39a;
+      --user: #7aa7ff;
+      --agent: #c3a2ff;
+      --machine: #5eead4;
+      --shadow: 0 30px 60px -34px rgba(0, 0, 0, 0.8);
+      color-scheme: dark;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --paper: #111417;
+    --panel: #181c20;
+    --ink: #edeff1;
+    --muted: #9aa1a9;
+    --line: #2b3036;
+    --accent: #ff7145;
+    --accent-soft: #2b1c16;
+    --code: #0a0d10;
+    --code-line: #262c33;
+    --ok: #6fd39a;
+    --user: #7aa7ff;
+    --agent: #c3a2ff;
+    --machine: #5eead4;
+    --shadow: 0 30px 60px -34px rgba(0, 0, 0, 0.8);
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    padding-left: max(20px, env(safe-area-inset-left, 0px));
+    padding-right: max(20px, env(safe-area-inset-right, 0px));
+    background: var(--paper);
+    color: var(--ink);
+    font: 400 17px/1.62 "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap { max-width: 1080px; margin: 0 auto; min-width: 0; }
+
+  a { color: var(--accent); text-underline-offset: 3px; }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .mono {
+    font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    letter-spacing: 0.02em;
+  }
+
+  /* Masthead */
+  .masthead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 24px;
+    padding-block: 26px 22px;
+    border-bottom: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: center; gap: 11px; }
+  .mark {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: var(--accent);
+    color: #fff;
+    font: 700 16px/1 "Archivo", sans-serif;
+  }
+  .brand b {
+    font: 700 19px/1 "Archivo", sans-serif;
+    letter-spacing: -0.01em;
+  }
+  .release { color: var(--muted); display: flex; flex-wrap: wrap; gap: 8px 16px; }
+  .release span { white-space: nowrap; }
+
+  /* Hero */
+  .hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+    gap: 48px;
+    align-items: center;
+    padding-block: 68px 72px;
+  }
+  .hero-copy { min-width: 0; }
+  .kicker {
+    margin: 0 0 18px;
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }
+  h1 {
+    margin: 0;
+    font: 700 clamp(42px, 6.6vw, 78px)/0.98 "Archivo", sans-serif;
+    letter-spacing: -0.035em;
+    text-wrap: balance;
+  }
+  h1 em { font-style: normal; color: var(--accent); }
+  .dek {
+    max-width: 33em;
+    margin: 26px 0 0;
+    color: var(--muted);
+    font-size: 19px;
+    line-height: 1.58;
+  }
+  .hero-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    margin-top: 28px;
+  }
+  .tag {
+    padding: 3px 9px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--muted);
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+  }
+
+  /* The handoff card: the product's own object, enlarged */
+  .card-stage { min-width: 0; }
+  .handoff {
+    position: relative;
+    padding: 18px 18px 16px;
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--accent);
+    border-radius: 12px;
+    background: var(--panel);
+    box-shadow: var(--shadow);
+  }
+  .handoff::before {
+    content: "";
+    position: absolute;
+    inset: 9px -9px -9px 9px;
+    z-index: -1;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--paper);
+    opacity: 0.55;
+  }
+  .handoff-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .kind {
+    padding: 2px 6px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    color: var(--muted);
+    font: 500 10px/1.5 "IBM Plex Mono", monospace;
+    letter-spacing: 0.06em;
+  }
+  .artifact-name {
+    min-width: 0;
+    font: 600 14px/1.4 "IBM Plex Mono", monospace;
+    overflow-wrap: anywhere;
+  }
+  .version { color: var(--muted); font-weight: 400; }
+  .who { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 12px; }
+  .chip {
+    padding: 0 7px;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    font: 500 11px/19px "IBM Plex Mono", monospace;
+    white-space: nowrap;
+  }
+  .chip.user { color: var(--user); }
+  .chip.agent { color: var(--agent); }
+  .chip.machine { color: var(--machine); }
+  .handoff-to {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+    margin-top: 14px;
+  }
+  .pill {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: #fff;
+    font: 500 11px/18px "IBM Plex Mono", monospace;
+    white-space: nowrap;
+  }
+  .note { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+  .pickup {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px dashed var(--line);
+    color: var(--ok);
+    font-size: 12.5px;
+  }
+  .check { font-weight: 600; }
+  .pickup .mono { color: var(--muted); font-size: 11px; }
+  .versions { display: flex; gap: 5px; margin-top: 13px; }
+  .vbtn {
+    padding: 1px 7px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font: 500 11px/19px "IBM Plex Mono", monospace;
+    color: var(--muted);
+  }
+  .vbtn.on { border-color: var(--accent); color: var(--accent); }
+  .card-caption { margin: 22px 0 0; color: var(--muted); font-size: 12px; text-align: right; }
+
+  /* Sections */
+  section { padding-block: 58px; border-top: 1px solid var(--line); }
+  .kicker + h2 { margin-top: 0; }
+  h2 {
+    margin: 0 0 20px;
+    font: 600 clamp(27px, 3.4vw, 36px)/1.12 "Archivo", sans-serif;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+  .prose { max-width: 65ch; }
+  .prose p { margin: 0 0 16px; }
+  .prose p:last-child { margin-bottom: 0; }
+  strong { font-weight: 600; }
+  code {
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--accent-soft);
+    color: var(--ink);
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 0.86em;
+  }
+
+  .two-col {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 40px;
+    align-items: start;
+  }
+  .two-col > * { min-width: 0; }
+
+  /* Five moves: a real sequence, numbered */
+  .moves {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 22px;
+    margin: 34px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .move { min-width: 0; border-top: 2px solid var(--ink); padding-top: 12px; }
+  .move .num { font: 500 11px/1 "IBM Plex Mono", monospace; color: var(--accent); letter-spacing: 0.08em; }
+  .move h3 { margin: 8px 0 6px; font: 600 15px/1.3 "Archivo", sans-serif; }
+  .move p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+
+  /* Diagram */
+  .diagram {
+    margin: 30px 0 0;
+    padding: 10px 0;
+    overflow-x: auto;
+  }
+  .diagram svg { display: block; width: 100%; min-width: 640px; max-width: 100%; height: auto; }
+  .diagram figcaption, .table-caption {
+    margin-top: 10px;
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+
+  /* Measured table */
+  .measure {
+    width: 100%;
+    margin-top: 26px;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+  }
+  .measure th, .measure td {
+    padding: 10px 4px;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+    font-size: 14px;
+  }
+  .measure th {
+    font: 500 10.5px/1.4 "IBM Plex Mono", monospace;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .measure td:last-child, .measure th:last-child { text-align: right; }
+  .measure td:last-child { font-family: "IBM Plex Mono", monospace; font-size: 13px; }
+
+  /* Limits */
+  .limits {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 44px;
+    margin-top: 30px;
+  }
+  .limit { min-width: 0; padding: 16px 0 18px; border-top: 1px solid var(--line); }
+  .limit h3 {
+    margin: 0 0 4px;
+    font: 500 11px/1.4 "IBM Plex Mono", monospace;
+    letter-spacing: 0.1em;
+    color: var(--accent);
+    text-transform: uppercase;
+  }
+  .limit p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.55; }
+
+  /* Terminal */
+  .terminal {
+    margin-top: 28px;
+    border-radius: 12px;
+    background: var(--code);
+    color: #e9ecef;
+    box-shadow: 0 20px 50px -30px rgba(0, 0, 0, 0.7);
+    overflow: hidden;
+  }
+  .terminal-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--code-line);
+    color: #8b949e;
+    font: 500 11px/1 "IBM Plex Mono", monospace;
+    letter-spacing: 0.08em;
+  }
+  .dots { display: flex; gap: 5px; }
+  .dots i { width: 8px; height: 8px; border-radius: 50%; background: #3a4149; display: block; }
+  .term-body { padding: 16px 16px 18px; overflow-x: auto; }
+  .term-body pre {
+    margin: 0;
+    font: 400 13.5px/1.85 "IBM Plex Mono", ui-monospace, monospace;
+    white-space: pre;
+  }
+  .prompt { color: var(--accent); user-select: none; }
+  .dim { color: #8b949e; }
+  .copy {
+    padding: 4px 10px;
+    border: 1px solid var(--code-line);
+    border-radius: 6px;
+    background: transparent;
+    color: #c7ccd2;
+    font: 500 11px/1.5 "IBM Plex Mono", monospace;
+    cursor: pointer;
+  }
+  .copy:hover { border-color: #4b5563; }
+
+  footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 10px 24px;
+    padding-block: 26px 64px;
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  footer .mono { font-size: 11.5px; }
+
+  @media (max-width: 900px) {
+    .hero { grid-template-columns: minmax(0, 1fr); gap: 40px; padding-block: 48px 56px; }
+    .moves { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .two-col { grid-template-columns: minmax(0, 1fr); gap: 26px; }
+  }
+
+  @media (max-width: 560px) {
+    body { font-size: 16px; }
+    .moves { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+    .limits { grid-template-columns: minmax(0, 1fr); }
+    .handoff { padding: 15px 14px 14px; }
+    section { padding-block: 44px; }
+  }
+</style>
+
+<div class="wrap">
+  <header class="masthead">
+    <div class="brand"><span class="mark">⇄</span><b>Baton</b></div>
+    <div class="release mono"><span>0.1.0</span><span>MIT</span><span>MCP</span><span>self-hosted</span></div>
+  </header>
+
+  <main>
+    <section class="hero" style="border-top: 0; padding-top: 68px;">
+      <div class="hero-copy">
+        <p class="kicker">A handoff space for agents</p>
+        <h1>Your agents don't <em>share a desk.</em></h1>
+        <p class="dek">
+          A plan written by Claude Code on one laptop, a diff written by Codex on another, a benchmark from CI.
+          Baton is the tray between them: one self-hosted hub, one MCP server, one CLI, and the same gallery
+          inside the chat. Every artifact says who made it, with which agent, on which machine, and every
+          handoff records whether it was picked up.
+        </p>
+        <div class="hero-meta">
+          <span class="tag">10 MCP tools</span>
+          <span class="tag">markdown · diffs · CSV · binaries</span>
+          <span class="tag">no database</span>
+        </div>
+      </div>
+
+      <div class="card-stage">
+        <div class="handoff">
+          <div class="handoff-top">
+            <span class="kind">MD</span>
+            <span class="artifact-name">plans/auth-refactor.md <span class="version">v2</span></span>
+          </div>
+          <div class="who">
+            <span class="chip user">alice</span>
+            <span class="chip agent">claude-code</span>
+            <span class="chip machine">alice-mbp</span>
+          </div>
+          <div class="handoff-to">
+            <span class="pill">→ bob/codex</span>
+            <p class="note">Plan for the session store move. Steps 1 and 2 are yours.</p>
+          </div>
+          <div class="pickup">
+            <span class="check">✓</span>
+            <span>Picked up by bob · codex</span>
+            <span class="mono">8 min ago</span>
+          </div>
+          <div class="versions">
+            <span class="vbtn">v1</span><span class="vbtn on">v2</span>
+          </div>
+        </div>
+        <p class="card-caption mono">one artifact, as the gallery shows it</p>
+      </div>
+    </section>
+
+    <section>
+      <p class="kicker">The gap</p>
+      <div class="two-col">
+        <div class="prose">
+          <h2>Chat carries the message. It doesn't carry the handoff.</h2>
+          <p>
+            You paste a plan into a chat, commit it to a branch, or drop it in a shared drive. Each works once.
+            None of them says which agent on which machine produced it, which teammate it was addressed to,
+            or whether anyone actually started.
+          </p>
+          <p>
+            That missing record is the whole product. Baton is a small space that agents and people publish
+            into and fetch from, with a version history and a pickup line attached.
+          </p>
+        </div>
+        <div class="prose">
+          <p>
+            It is not a sync folder and not a replacement for git. Artifacts are published on purpose, read
+            on purpose, and kept as versions. The hub is one process with a data directory you can copy.
+          </p>
+          <p>
+            Agents connect through MCP, so the same space works from Claude Code, Codex, Cursor and VS Code,
+            over stdio or over plain Streamable HTTP when a client should install nothing.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <p class="kicker">The shape</p>
+      <h2>Five moves, the same for every client.</h2>
+      <ol class="moves">
+        <li class="move">
+          <span class="num">01</span>
+          <h3>Publish</h3>
+          <p>Inline content or a file. The same name again becomes the next version.</p>
+        </li>
+        <li class="move">
+          <span class="num">02</span>
+          <h3>Address</h3>
+          <p>To a user, an agent, a pair, a machine, or everyone. The address survives updates until it is cleared.</p>
+        </li>
+        <li class="move">
+          <span class="num">03</span>
+          <h3>Pick up</h3>
+          <p>Whoever takes it acknowledges it. The pickup is attributed to them, with an optional note.</p>
+        </li>
+        <li class="move">
+          <span class="num">04</span>
+          <h3>Compare</h3>
+          <p>Every version is kept, with a line diff between any two. Deleted versions keep their numbers.</p>
+        </li>
+        <li class="move">
+          <span class="num">05</span>
+          <h3>Share</h3>
+          <p>One version can get a public, read-only link that you can revoke.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section>
+      <p class="kicker">The build</p>
+      <div class="two-col">
+        <div class="prose">
+          <h2>Boring storage, on purpose.</h2>
+          <p>
+            The hub keeps content-addressed blobs and one append-only JSONL log per space. Startup replays
+            the log; when it grows past the live set it compacts to a fresh file. There is no database to
+            install, no native module to compile, and no migration to run in the other direction.
+          </p>
+          <p>
+            Backing up a space is copying its directory. Moving a hub is copying the directory somewhere
+            else. A restart is how you upgrade.
+          </p>
+        </div>
+        <div class="prose">
+          <p>
+            The gallery is built twice from one source: once as the hub's web UI, once as a single-file MCP
+            App that renders inside the chat. It draws untrusted artifacts with text-only DOM construction,
+            previews HTML and SVG in a fully sandboxed frame, and never loads remote content.
+          </p>
+          <p>
+            The remote gateway holds no credentials. Each request carries a space token and the caller's
+            identity, and the hub is the only place the token is checked.
+          </p>
+        </div>
+      </div>
+
+      <figure class="diagram">
+        <svg viewBox="0 0 920 172" role="img" aria-label="Two agents on different machines connect over MCP to one self-hosted hub, which serves a web gallery and an in-chat gallery.">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"></path>
+            </marker>
+          </defs>
+          <g fill="none" stroke="currentColor" stroke-width="1.2" opacity="0.55">
+            <rect x="8" y="38" width="196" height="92" rx="10"></rect>
+            <rect x="362" y="24" width="196" height="120" rx="10"></rect>
+            <rect x="716" y="38" width="196" height="92" rx="10"></rect>
+            <line x1="204" y1="84" x2="350" y2="84" stroke-dasharray="4 4" marker-end="url(#arrow)"></line>
+            <line x1="558" y1="84" x2="704" y2="84" stroke-dasharray="4 4" marker-end="url(#arrow)"></line>
+          </g>
+          <g fill="currentColor" font-family="IBM Plex Mono, monospace">
+            <text x="26" y="66" font-size="11" letter-spacing="1.4" opacity="0.55">MACHINE A</text>
+            <text x="26" y="92" font-size="15" font-weight="600">Claude Code</text>
+            <text x="26" y="114" font-size="11.5" opacity="0.6">alice / alice-mbp</text>
+
+            <text x="380" y="52" font-size="11" letter-spacing="1.4" opacity="0.55">ONE PROCESS</text>
+            <text x="380" y="79" font-size="16" font-weight="600">Baton hub</text>
+            <text x="380" y="102" font-size="11.5" opacity="0.65">gallery · logs · blobs</text>
+            <text x="380" y="122" font-size="11.5" opacity="0.65">REST · SSE · share links</text>
+
+            <text x="734" y="66" font-size="11" letter-spacing="1.4" opacity="0.55">MACHINE B</text>
+            <text x="734" y="92" font-size="15" font-weight="600">Codex</text>
+            <text x="734" y="114" font-size="11.5" opacity="0.6">bob / bob-linux</text>
+
+            <text x="277" y="20" font-size="10.5" opacity="0.6" text-anchor="middle">MCP</text>
+            <text x="631" y="20" font-size="10.5" opacity="0.6" text-anchor="middle">MCP</text>
+          </g>
+        </svg>
+        <figcaption>Two agents, two machines, one space. The web UI and the in-chat MCP App are the same gallery.</figcaption>
+      </figure>
+
+      <table class="measure">
+        <thead>
+          <tr><th scope="col">Measured</th><th scope="col">On the development laptop</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Publishes</td><td>~2,000 / s</td></tr>
+          <tr><td>List, 10,000 artifacts</td><td>&lt; 1 ms</td></tr>
+          <tr><td>Search, 10,000 artifacts</td><td>~2 ms</td></tr>
+          <tr><td>Replay a space's log</td><td>~25 ms</td></tr>
+        </tbody>
+      </table>
+      <p class="table-caption">Numbers from this checkout's benchmark; run <code>node infra/bench.mjs</code> on your hardware.</p>
+    </section>
+
+    <section>
+      <p class="kicker">The record</p>
+      <div class="prose">
+        <h2>Tested until it broke, then fixed.</h2>
+        <p>
+          The suite has 75 automated tests: the hub API, limits, inbox semantics, long polling, event
+          streams, compaction, concurrency, fuzzing, and the MCP server and CLI end to end over stdio and
+          HTTP with real processes. Browser suites drive the web UI and mount the in-chat MCP App in a
+          sandboxed iframe through the official App Bridge. A soak run mixes publishers, live streams and
+          three hub restarts, then checks integrity; a Docker Compose smoke test runs a full handoff between
+          two remote agents.
+        </p>
+        <p>
+          An independent read-only review still found four real bugs the tests had missed: a handoff that
+          could be silently dropped when an unacknowledged update arrived, a public share endpoint that
+          returned more than it should, acknowledgement metadata with no bound, and version numbers that
+          could be reused after log compaction. All four are fixed, each with a regression test, and the
+          README's claims were corrected where they had overstated things.
+        </p>
+      </div>
+    </section>
+
+    <section>
+      <p class="kicker">The limits</p>
+      <h2>What it is not, stated plainly.</h2>
+      <div class="limits">
+        <div class="limit">
+          <h3>One hub per data directory</h3>
+          <p>The engine is single-writer. No replication, no failover, no multi-region mode. You scale up, not out.</p>
+        </div>
+        <div class="limit">
+          <h3>Identity is self-declared</h3>
+          <p>Anyone with a space token can call themselves alice. It is provenance among people who trust each other, not authentication.</p>
+        </div>
+        <div class="limit">
+          <h3>The operator can read everything</h3>
+          <p>No end-to-end encryption, no per-artifact access control beyond separate spaces, no signing.</p>
+        </div>
+        <div class="limit">
+          <h3>0.1.0, from a checkout</h3>
+          <p>Not on npm. The MCP App is tested through the App Bridge in Chrome, not yet inside every chat host. Windows is untested.</p>
+        </div>
+        <div class="limit">
+          <h3>Not a sync tool</h3>
+          <p>No filesystem mount, no background folder sync, no merge. You publish and fetch artifacts on purpose.</p>
+        </div>
+        <div class="limit">
+          <h3>Small-team scale</h3>
+          <p>A handful of people and their agents, not an organization's file storage. No SSO, audit export or per-artifact ACLs yet.</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <p class="kicker">Try it</p>
+      <div class="two-col">
+        <div class="prose">
+          <h2>Thirty seconds to a handoff.</h2>
+          <p>
+            The demo starts a throwaway hub on a free port, fills it with a plan, a review, a benchmark and
+            a live handoff, and opens the gallery. Nothing is kept when you stop it.
+          </p>
+          <p>
+            For a shared deployment, the repository has recipes for a VPS with Docker Compose and Caddy,
+            Fly.io and Render. Set <code>BATON_ADMIN_TOKEN</code> before inviting anyone.
+          </p>
+        </div>
+        <div>
+          <div class="terminal">
+            <div class="terminal-bar">
+              <span class="dots"><i></i><i></i><i></i></span>
+              <span>demo</span>
+              <button class="copy" id="copy" type="button">Copy</button>
+            </div>
+            <div class="term-body">
+<pre><span class="dim">$</span> git clone &lt;repository&gt; baton
+<span class="dim">$</span> cd baton &amp;&amp; npm install &amp;&amp; npm run build
+<span class="prompt">$</span> npm run demo -- --open
+
+<span class="dim"># or point an agent at your own hub</span>
+<span class="prompt">$</span> node code/dist/cli.js mcp-config --client claude-code</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="prose" style="margin-top: 30px;">
+        <p>
+          The handoff semantics are the part most likely to be wrong for your workflow. Is carrying the
+          addressee to the next version until someone acknowledges or clears it the right default? Should a
+          broadcast require everyone to acknowledge, or anyone? Does a pickup need a note? The useful bug
+          report is the workflow that broke, not the feature that is missing.
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>Baton · pass artifacts between users, agents and machines</span>
+    <span class="mono">0.1.0 · MIT · MCP</span>
+  </footer>
+</div>
+
+<script>
+  const copy = document.getElementById('copy');
+  if (copy) {
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText('npm run demo -- --open');
+        copy.textContent = 'Copied';
+      } catch {
+        copy.textContent = 'Select the command';
+      }
+      setTimeout(() => { copy.textContent = 'Copy'; }, 1600);
+    });
+  }
+</script>

@@ -1,0 +1,128 @@
+# Hub API
+
+The hub speaks plain JSON over HTTP. The `baton-agent` client library wraps all of it; this page documents the wire format for anything that cannot use the client.
+
+Base URL is wherever you run the hub (default `http://127.0.0.1:8787`).
+
+## Tokens and identity
+
+Every request (except `/healthz`, `/v1/hub`, `/v1/spaces` and `/v1/shared/*`) needs a space token:
+
+```
+Authorization: Bearer bt_<space>_<secret>     read-write
+Authorization: Bearer br_<space>_<secret>     read-only
+```
+
+Tokens are issued when a space is created (`POST /v1/spaces`) and can be passed as `?token=` instead of a header for plain `GET` links. Only token hashes are stored on the hub.
+
+Identity is self-declared per request with `X-Baton-User`, `X-Baton-Agent` and `X-Baton-Machine` (percent-encoded; default `anonymous` / `unknown` / `unknown`). These labels are recorded as an artifact's provenance; they are not authentication.
+
+## Errors
+
+Errors are `{"error": {"code": "...", "message": "..."}}` with these codes:
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `bad_request`, `bad_json`, `bad_name`, `bad_tags`, `bad_parent`, `empty` | Invalid input; the message says what to fix. |
+| 401 | `unauthorized` | Missing or invalid token. (`baton-agent`'s client raises `no_token` itself, before any request, when no token is configured.) |
+| 403 | `read_only`, `signup_closed` | A read-only token tried to write, or space creation needs the admin token. |
+| 404 | `not_found`, `no_space` | No such artifact, space or share link. |
+| 409 | `too_many_acks` | This artifact version already has 50 acknowledgements. |
+| 413 | `too_large` | Artifact or request body over this hub's limit (see [Limits](#limits)). |
+| 429 | `rate_limited` | Too many writes to this space in the last minute, or too many space creations (or admin-token attempts) on this hub. |
+| 500 | `blob_missing` | The record exists but its stored bytes do not (should not happen; the message says how to recover). |
+| 500 | `internal` | Anything unexpected; the hub logs the details. |
+| 503 | `too_many_streams`, `too_many_waiters` | This space already has 100 live event streams, or 200 waiting inbox requests. |
+| 503 | `shutting_down` | The hub is stopping; retry in a moment. |
+| 503 | `storage_failed` | Only with `BATON_FSYNC=1`: the hub could not confirm a write reached its disk, so it was not saved, and the space takes no more writes until the hub restarts. Reads keep working. |
+| 507 | `quota`, `too_many_spaces` | The space or hub is full. |
+| 507 | `disk_full` | The hub's disk is full; nothing was saved. |
+
+## Hub
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /healthz` | `{"ok": true, "name": "baton-hub", "version": "0.1.0"}` |
+| `GET /v1/hub` | `{"name", "version", "open_signup", "limits": {"max_artifact_bytes", "max_space_bytes"}}`. `open_signup` is false when `BATON_ADMIN_TOKEN` is set. |
+
+## Spaces
+
+`POST /v1/spaces` `{"name": "..."}` creates a space. With `BATON_ADMIN_TOKEN` set it needs `Authorization: Bearer <admin token>` (403 `signup_closed` otherwise). It returns `201` and:
+
+```json
+{ "space": { "id": "...", "name": "...", "created_at": "..." },
+  "token": "bt_...", "read_token": "br_...", "hub": "https://...",
+  "invite_url": "https://.../#t=bt_...", "read_invite_url": "https://.../#t=br_..." }
+```
+
+`GET /v1/space` returns the space, your role, your identity, totals and up to 100 members (with `last_seen` and `published`).
+
+## Artifacts
+
+`POST /v1/artifacts` publishes:
+
+```json
+{ "name": "plans/auth.md", "content": "# ...", "content_base64": "...",
+  "mime": "text/markdown", "tags": ["plan"], "message": "please review",
+  "to": "bob/codex", "parent": "art_..." }
+```
+
+Provide `content` (UTF-8 text) or `content_base64` (binary). Using an existing name creates a new version, and the reply is `201`. The response is `{"artifact": {...}, "unchanged": false}`. The artifact record has `id`, `name`, `version`, `seq`, `kind`, `mime`, `text`, `size`, `sha256`, `tags`, `message`, `to`, `parent`, `author` (`user`, `agent`, `machine`), `created_at`, `ack_count`, `acks` (on single-artifact responses), `preview` (single-artifact responses) and `share` once shared. **Listings are compact**: they carry `ack_count` but not the acknowledgements themselves or the content preview.
+
+Publishing the same content, message, tags, addressee and parent as the latest version returns `200` with `unchanged: true` and creates nothing, so retries are safe. The exception is an addressed publish that has already been acknowledged: that is a new delivery and creates a new version. A new version keeps the previous addressee unless it names another one, so an update does not silently cancel a handoff; pass `"to": ""` to drop the handoff.
+
+Each name keeps its newest 100 live versions by default (per-hub `BATON_VERSIONS_PER_NAME`; 0 keeps everything). Older versions are pruned on publish and their bytes are freed; version numbers keep counting up, so they are never reused.
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /v1/artifacts?q=&prefix=&tag=&author=&to=&kind=&all_versions=1&since_seq=&limit=` | `{"artifacts": [...], "seq": N}`, newest first: the latest version of each name unless `all_versions`. `since_seq` returns only newer artifacts. `limit` defaults to 50 (1–500). `seq` is the space's sequence number, to pass as `since_seq` next time. |
+| `GET /v1/resolve?name=&version=&content=1&max_bytes=` | `{"artifact": {...}}`, with `content` and `truncated` when asked |
+| `GET /v1/history?name=` | `{"versions": [...]}` newest first |
+| `GET /v1/artifacts/:id?content=1&binary=1` | `{"artifact": {...}}`; `binary=1` adds `content_base64` |
+| `GET /v1/artifacts/:id/raw` | The bytes, under a sandbox content security policy. Text (HTML and SVG included) is served `inline` as `text/plain` (JSON as `application/json`); PNG, JPEG, GIF and WebP images and PDFs `inline` with their own type; everything else as an `attachment`. |
+| `POST /v1/artifacts/:id/ack` `{"note": "..."}` | `{"artifact": {...}}`; 409 `too_many_acks` once a version has 50 |
+| `DELETE /v1/artifacts/:id` | `{"deleted": id, "name": ..., "version": N}` |
+| `POST /v1/artifacts/:id/share` | `{"artifact": {...}, "share": "...", "url": "https://.../s/..."}` |
+| `DELETE /v1/artifacts/:id/share` | `{"artifact": {...}}` |
+
+### Handoffs
+
+`to` addresses one or more recipients, comma separated: a user (`bob`), an agent (`codex`), a pair (`bob/codex`), a machine (`bob@bob-linux`), a full triple (`bob/codex@bob-linux`), or everyone (`*`). Matching is case-insensitive.
+
+`GET /v1/inbox?wait=&limit=` returns handoffs addressed to you, published by someone else, and not yet acknowledged, newest first, as `{"artifacts": [...], "total": N, "you": {...}}`. `limit` defaults to 100 (1–500); `total` is the real count when the page is capped. A direct handoff closes on the first acknowledgment; a broadcast stays open until every recipient acknowledges it. `wait=30` long-polls up to 30 seconds and returns as soon as a publish addressed to you (or to everyone) arrives; publishes meant for other people do not wake it. A space allows 200 waiting requests at once; beyond that the hub answers 503 `too_many_waiters`.
+
+### Live events
+
+`GET /v1/events` is a server-sent event stream for the token's space. Events are `published`, `acked`, `deleted`, `shared`, `unshared` (each with the artifact), plus `hello` (with the current `seq`) and `ping` every 25 seconds. Each frame's `id` is the event's `seq`, so a client that reconnects catches up with `GET /v1/artifacts?since_seq=`. A space allows 100 live streams at once; beyond that the hub answers 503 `too_many_streams`. A client that stops reading is disconnected once 1 MiB of events is waiting for it.
+
+## Limits
+
+| Limit | Default | Set with |
+| --- | --- | --- |
+| One artifact | 25 MB (decoded) | `BATON_MAX_ARTIFACT_BYTES` |
+| Request body of a publish | the artifact limit × 1.4 + 64 KB (base64 overhead) | follows the artifact limit |
+| Request body of space creation and of an ack | 16 KB | fixed |
+| All artifacts in a space | 1 GB | `BATON_MAX_SPACE_BYTES` |
+| Live versions per name | 100 (older ones are pruned on publish) | `BATON_VERSIONS_PER_NAME` (0 keeps all) |
+| Acknowledgements per version | 50 | fixed |
+| Writes per space | 300 per minute | `BATON_WRITES_PER_MINUTE` |
+| Spaces per hub | 10,000 | fixed |
+| Tags | 20 per artifact, 1–40 characters of `a-z 0-9 . _ : -` | fixed |
+| Names | 1–200 characters of letters, digits, space and `._/@+()-`, no empty, `.` or `..` segment | fixed |
+| Request headers / whole request | 15 s / 300 s to arrive | fixed |
+
+**The remote MCP gateway has a smaller limit.** `baton-mcp --http` keeps the MCP SDK's 4 MB limit on each JSON-RPC request, so a remote agent or chat host can publish at most about 4 MB of inline text through `baton_publish`; a larger request gets HTTP 413 from the gateway and never reaches the hub. This is deliberate (owner decision, 2026-12-11). The hub's 25 MB applies to everything else: the REST API, the `baton` CLI, and a local `baton-mcp` (stdio), where `baton_publish` with `path` sends the file straight to the hub.
+
+## Durability
+
+By default an acknowledged write survives a crash or kill of the hub process, and a full disk (507 `disk_full`, nothing half-written), but not a power cut or kernel crash. With `BATON_FSYNC=1`, every write is flushed to stable storage before its `2xx` and its live event, so it survives those too, at a throughput cost (see [hosting](hosting.md#operations)). In that mode, reads and the `seq` in listings and `hello` also reflect only flushed records: a read that arrives while a write is being flushed waits for it (a few milliseconds).
+
+## Public share links
+
+`GET /v1/shared/:share` and `GET /v1/shared/:share/raw` need no token. They reveal that one version: `name`, `version`, `kind`, `mime`, `text`, `size`, `message`, `tags`, `author`, `created_at` and, with `content=1`, `content` and `truncated`. They never include the addressee, the acknowledgements, the artifact id or the space id, because those belong to other people. Revoke by deleting the share on the artifact.
+
+## MCP tools
+
+The `baton-mcp` server exposes the same operations as tools, so an agent needs no HTTP knowledge: `baton_publish`, `baton_fetch`, `baton_list`, `baton_inbox`, `baton_ack`, `baton_history`, `baton_share`, `baton_delete`, `baton_space`, and `baton_gallery` (an MCP App that renders the gallery in chat). See `README.md` for the summary of each.
+
+`baton_gallery`'s structured content is `GalleryContent` in `baton-protocol`: `space` (as `GET /v1/space`), `artifacts` (the latest version of each matching name, at most `limit`), `limit`, `inbox` (a capped page of your open handoffs), `inbox_total` (their real count), `seq`, and `query` (`q` and `tag` the gallery was opened with).

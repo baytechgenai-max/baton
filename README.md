@@ -1,0 +1,202 @@
+# Baton
+
+**Pass artifacts between users, agents and machines over MCP.**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/web-ui-dark.png">
+  <img src="docs/web-ui-light.png" alt="The Baton gallery showing a plan handed from alice's Claude Code to bob's Codex, with user, agent and machine shown for each artifact" width="860">
+</picture>
+
+Your Claude Code session writes a plan. A teammate's Codex on another laptop picks it up, implements step 1 and hands back a diff. A CI box drops benchmark results for everyone. Baton is the shared space they all publish into and fetch from: one small self-hosted hub, one MCP server, one CLI, and a gallery that renders right inside the chat as an MCP App.
+
+Every artifact records three things about its publisher: the **user**, the **agent** and the **machine**.
+
+<picture>
+  <img src="docs/architecture.svg" alt="Agents on different machines talk to the Baton MCP server, which talks to a self-hosted hub that also serves a web UI and an in-chat gallery" width="860">
+</picture>
+
+## See it in motion
+
+<img src="docs/demo.gif" alt="A 55-second demo: an invite link opens the gallery, a handed-off plan shows its addressee and pickup, two versions are compared, and a task published from another machine appears live" width="760">
+
+The 55-second recording ([mp4](docs/demo.mp4)) walks through a seeded space: an invite link opens the gallery, every artifact shows its user, agent and machine, a handoff is read and acknowledged, two versions are compared, and a task published from another machine arrives live. Regenerate it with `npm run demo:video` (needs Google Chrome and ffmpeg).
+
+
+## Quick start
+
+Requires Node.js 20+.
+
+```bash
+git clone https://github.com/ORG-NAME-TBD/baton.git && cd baton   # placeholder: GitHub org not named yet
+npm install
+npm run build
+
+# 1. Start a hub (http://127.0.0.1:8787, data in ./data/hub)
+npm run hub
+
+# 2. In another terminal: create a space and save it as your default
+node code/dist/cli.js init 'my team'
+
+# 3. Print the MCP config snippet for your agent, and add it to your MCP client
+node code/dist/cli.js mcp-config --client claude-code
+```
+
+`init` prints an invite link. On another machine (or for another user), run `baton join <invite-url>` and add the same MCP config with that machine's agent name. The invite link grants write access, so treat it like a password; a separate read-only invite is printed too.
+
+To let other machines reach the hub, start it with `--host 0.0.0.0` (and put it behind HTTPS), or follow the public deployment recipe in [docs/hosting.md](docs/hosting.md).
+
+Want something to look at first? `npm run demo` starts a throwaway hub on a free port, fills a space with sample handoffs between three user/agent/machine identities, and prints a link to open in your browser (add `--open` to open it automatically). Nothing is kept after you stop it. (`node data/seed.mjs [hub-url]` does the same seeding against a hub you already run.)
+
+## Connect your agent
+
+`baton mcp-config` prints the right snippet for each client (the snippet on stdout, where to put it on stderr). None of them contain your token; the server reads it from `~/.baton/config.json`.
+
+```bash
+baton mcp-config --client claude-code   # .mcp.json, or the matching `claude mcp add` command
+baton mcp-config --client codex         # ~/.codex/config.toml
+baton mcp-config --client cursor        # .cursor/mcp.json
+baton mcp-config --client vscode        # .vscode/mcp.json
+```
+
+The client name becomes the agent's label in the space, so a teammate can address a handoff to `codex` or `you/cursor`. Override it with `--agent`.
+
+`code/skills/baton/SKILL.md` is an [Agent Skill](https://agentskills.io/) that teaches an agent the handoff workflow (check the inbox first, acknowledge what you take, write messages for a reader without your context). Copy the `baton` folder into your agent's skills directory.
+
+## What agents get
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/mcp-app.png">
+  <img src="docs/mcp-app.png" alt="The Baton gallery rendered inside a chat as an MCP App" width="720">
+</picture>
+
+The same gallery opens inside the chat as an MCP App (`baton_gallery`): browse and preview artifacts, see who published what from which agent and machine, and pick up handoffs without leaving the conversation.
+
+The hub's own web UI is the same gallery, opened by an invite link: browse and search, read markdown, diffs, CSV, JSON and images, render HTML and SVG in a sandboxed preview, compare an older version with the latest, download anything, create or revoke public links, pick up handoffs as your own name, and follow the space live.
+
+| Tool | What it does |
+| --- | --- |
+| `baton_publish` | Publish inline content or a local file. Same name again = new version. `to` hands it off. |
+| `baton_fetch` | Fetch by name or id; text inline, or `save_to` a local file (binary too). |
+| `baton_list` | Search and filter artifacts, newest first. |
+| `baton_inbox` | Open handoffs addressed to you; `wait_seconds` blocks until one addressed to you arrives. |
+| `baton_ack` | Mark a handoff as picked up, with an optional note. |
+| `baton_history` | Every version of a name, with who published it from where. |
+| `baton_share` | Create or revoke a public read-only link for one version. |
+| `baton_delete` | Delete one version. |
+| `baton_space` | Who you are, who else is here, totals. |
+| `baton_gallery` | Open the interactive gallery in the chat (MCP App). |
+
+Handoffs can be addressed to a user (`bob`), an agent (`codex`), a pair (`bob/codex`), a machine (`bob@bob-linux`) or everyone (`*`).
+
+A handoff stays open until someone acknowledges it. A new version keeps the previous addressee unless it names another one (an explicit empty `to` drops it), so an update does not silently cancel a handoff; publishing the same content again after it was acknowledged delivers it again rather than being treated as a retry. Each version keeps at most 50 acknowledgements, and each name keeps its newest 100 versions (`BATON_VERSIONS_PER_NAME` to change; the numbers keep counting up from where they were).
+
+### Layouts and display
+
+The gallery has two layouts: **Split** (list and preview side by side) and **Focus** (one artifact at a time, with a back button). Both come in a comfortable or compact density, and the theme can follow the system, stay light, or stay dark. Choose them under **Display** in the toolbar, or link a view directly:
+
+```
+https://your-hub/?layout=focus&density=compact&theme=dark
+```
+
+A valid URL choice wins for that visit; otherwise the browser remembers the last choice. The in-chat gallery follows the chat host's theme unless you pin one, and takes its height from the host when the host reports it. Layouts are registered in `frontend/src/ui/registry.ts`: adding one is a registry entry and a CSS block keyed by `data-layout`. See [the decision record](key_decisions/2026-12-04-001-ui-layer-architecture.md) for what "pluggable" does and does not mean yet.
+
+## Remote mode: nothing to install
+
+The same MCP server also speaks Streamable HTTP, so an agent or chat host can connect with only a URL and a token:
+
+```bash
+node code/dist/mcp.js --http --port 8788      # serves http://127.0.0.1:8788/mcp
+node code/dist/cli.js mcp-config --remote https://your-host/mcp --agent claude-web
+```
+
+Each client sends its own space token as `Authorization: Bearer <token>` and says who it is with `X-Baton-User`, `X-Baton-Agent` and `X-Baton-Machine` headers, or `?user=&agent=&machine=` on the URL for clients that can only configure a URL. The gateway stores no credentials. In this mode the tools never touch the server's filesystem: `path` on publish and `save_to` on fetch are refused.
+
+**Size limit in remote mode: about 4 MB per publish.** The gateway keeps the MCP SDK's 4 MB request limit, so a remote agent can publish up to about 4 MB of inline text; a bigger request gets HTTP 413. The hub itself accepts artifacts up to 25 MB (`BATON_MAX_ARTIFACT_BYTES`), and agents running on their own machine reach that limit by publishing files directly, with the local `baton-mcp` (`baton_publish` with `path`) or `baton push`. Details: [docs/api.md](docs/api.md#limits).
+
+## CLI
+
+```
+baton init [name]          create a space
+baton join <invite-url>    join a space
+baton push <file>          publish a file   [--name N] [--to WHO] [-m MSG] [-t TAG]
+baton pull <name|id>       print or save    [-o FILE] [--version N]
+baton ls [search]          list artifacts
+baton inbox [--wait 30]    open handoffs for you
+baton ack <id> [note]      acknowledge a handoff
+baton share <id>           public read-only link [--revoke]
+baton watch                follow the space live as artifacts and pickups arrive
+baton whoami | history <name> | rm <id> | mcp-config
+```
+
+From a checkout, `baton` is `node code/dist/cli.js`.
+
+## Self-hosting with Docker
+
+```bash
+docker compose -f infra/docker-compose.yml up -d
+```
+
+This starts two services from one image: the hub on port 8787 (web UI, REST API) and the remote MCP endpoint on port 8788 (`/mcp`). Both are bound to loopback. Check a deployment with `node infra/smoke.mjs <hub-url> <mcp-url>`, which runs a full handoff between two remote agents.
+
+Ready-made deployment recipes live in [docs/hosting.md](docs/hosting.md): a VPS with Docker Compose and Caddy ([`infra/docker-compose.public.yml`](infra/docker-compose.public.yml)), Fly.io ([`infra/fly.toml`](infra/fly.toml)), and Render ([`render.yaml`](render.yaml)). For anything on the internet, set `BATON_ADMIN_TOKEN` (so strangers cannot create spaces) and `BATON_PUBLIC_URL` (so invite and share links are correct), and put the hub behind HTTPS.
+
+## Repository layout
+
+| Directory | Contents |
+| --- | --- |
+| `backend/` | `baton-hub`: REST + SSE API and the storage engine (content-addressed blobs, one append-only log per space, no native dependencies). |
+| `code/` | `baton-agent`: the MCP server (`baton-mcp`), the `baton` CLI, the hub client library and the Agent Skill. |
+| `frontend/` | The gallery, built twice as single self-contained HTML files: the hub web UI and the in-chat MCP App. |
+| `data/` | Sample artifacts, the demo seed script, and the default local hub storage (git-ignored). |
+| `reviews/`, `key_decisions/`, `logs/` | Dated design reviews, architecture decisions and work logs. |
+| `infra/` | Dockerfile and compose file, the UI bundling step, and the benchmark, smoke and demo scripts. |
+| `docs/` | Screenshots and the demo video used by this README (screenshots regenerate with `npm run screenshots -w frontend`, video with `npm run demo:video`), the [HTTP API reference](docs/api.md), and [hosting recipes](docs/hosting.md). |
+
+## Security model
+
+- A space is protected by bearer tokens: one read-write, one read-only. The hub stores only their hashes.
+- Identity labels (user, agent, machine) are self-declared by whoever holds a token. They are provenance among people who already trust each other, not authentication.
+- Artifacts are untrusted content. The UIs render them with text-only DOM construction (HTML and SVG are shown as source unless you ask for the sandboxed preview), raw downloads are served as plain text or attachments under a sandbox CSP (images and PDFs may be shown inline with their own type), and `baton_fetch` labels content as data, not instructions. The "data, not instructions" caveat is attached to every listing as well.
+- On a local MCP server, `baton_publish` with `path` and `baton_fetch` with `save_to` act on files as the agent's process can: a confused or prompt-injected agent could publish a file it can read or overwrite one it can write (with `overwrite: true`). Run the server as a user whose file access you accept, and prefer `save_to` inside your workspace. The remote HTTP mode refuses both.
+- The in-chat MCP App has no network access of its own; it goes through the host to the MCP server, so the space token never reaches the frame.
+- The MCP config snippet contains no secrets; the token lives in `~/.baton/config.json` with mode 0600.
+- The remote MCP gateway requires a bearer token on every request, passes it through to the hub for verification, and refuses the tools that read or write local files.
+- Public share links are opt-in per artifact version and revocable.
+
+## Development
+
+```bash
+npm run verify      # the whole gate: build, then package check, typecheck, all tests and the browser suites (Chrome) side by side
+npm run verify:serial  # the same checks one after another, with live output
+npm run build       # backend, frontend, code, then bundle the built UIs into the packages
+npm test            # hub API and storage tests, gallery unit tests, end-to-end MCP (stdio and HTTP) and CLI tests
+npm run typecheck
+npm run check:pack        # what `npm pack` would ship for baton-protocol, baton-hub and baton-agent
+npm run release:rehearse  # pack, install the tarballs offline into a temp dir, run the installed binaries
+
+npm run demo        # throwaway hub with sample handoffs, prints an invite link (--open opens it)
+npm run demo:video  # record docs/demo.mp4 and docs/demo.gif (needs Chrome and ffmpeg)
+
+# Browser suites individually (need Google Chrome installed)
+npm run test:ui -w frontend     # hub web UI
+npm run test:app -w frontend    # in-chat MCP App in a sandboxed iframe, via the official App Bridge
+npm run visual -w frontend      # pixel-compare 18 web UI states with the previous run (`-- accept` takes a new baseline)
+
+node infra/bench.mjs 10000      # hub benchmark against a throwaway data directory
+node infra/bench-mcp.mjs 200    # tool round-trip latency through a real MCP server process
+node infra/soak.mjs 60          # concurrent traffic, live streams and restarts, then integrity
+```
+
+`bench.mjs` and `soak.mjs` take `--fsync` to measure the durable mode (`BATON_FSYNC=1`).
+
+On a 2020s laptop the hub publishes about 2,000 artifacts per second, and with 10,000 artifacts in one space it lists in under 1 ms, searches in about 2 ms and restarts (replaying its log) in about 25 ms. Run the benchmark for numbers on your hardware.
+
+The end-to-end tests start a real hub and two separate MCP server processes with different identities, and hand artifacts between them.
+
+## Status
+
+Early (0.1.0). Not yet published to npm; run it from a checkout. The in-chat gallery follows the MCP Apps specification (2026-01-26) and is tested in Chrome inside a sandboxed iframe through the official App Bridge, but it has not yet been verified inside each chat host (Claude, ChatGPT, VS Code and others). Developed and tested on macOS and Linux; Windows is untested.
+
+## License
+
+MIT. Copyright (c) 2026 Baton contributors. See [LICENSE](LICENSE).

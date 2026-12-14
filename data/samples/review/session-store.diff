@@ -1,0 +1,21 @@
+diff --git a/src/auth/session.ts b/src/auth/session.ts
+index 3f1c2aa..9b7e410 100644
+--- a/src/auth/session.ts
++++ b/src/auth/session.ts
+@@ -1,9 +1,17 @@
+-const sessions = new Map<string, Session>();
++export interface SessionStore {
++  get(id: string): Promise<Session | undefined>;
++  set(id: string, session: Session): Promise<void>;
++  delete(id: string): Promise<void>;
++}
+
+-export function getSession(id: string): Session | undefined {
+-  return sessions.get(id);
++export class MemorySessionStore implements SessionStore {
++  private sessions = new Map<string, Session>();
++
++  async get(id: string): Promise<Session | undefined> {
++    return this.sessions.get(id);
++  }
+ }

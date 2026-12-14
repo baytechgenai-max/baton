@@ -1,0 +1,52 @@
+{
+  "name": "baton-agent",
+  "version": "0.1.0",
+  "description": "Baton MCP server and CLI: publish, hand off and fetch artifacts across users, agents and machines.",
+  "license": "MIT",
+  "author": "Baton contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ORG-NAME-TBD/baton.git",
+    "directory": "code"
+  },
+  "homepage": "https://github.com/ORG-NAME-TBD/baton/tree/main/code#readme",
+  "bugs": {
+    "url": "https://github.com/ORG-NAME-TBD/baton/issues"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "baton": "./dist/cli.js",
+    "baton-mcp": "./dist/mcp.js"
+  },
+  "files": [
+    "dist",
+    "skills"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
+    "test": "node scripts/run-tests.mjs"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "baton-protocol": "0.1.0",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "baton-hub": "0.1.0"
+  }
+}

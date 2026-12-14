@@ -1,0 +1,37 @@
+# Store text with LF in the repository and check it out with LF on every platform,
+# so Windows clones keep shell-style scripts, fixtures, snapshots and the space-log
+# test data byte-identical to macOS and Linux.
+* text=auto eol=lf
+
+# Windows-only scripts need CRLF to run under cmd.exe.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Generated: keep diffs out of reviews.
+package-lock.json text eol=lf linguist-generated=true -diff
+
+# Binary: never touch line endings or try to diff.
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.webp binary
+*.ico  binary
+*.avif binary
+*.mp4  binary
+*.webm binary
+*.mov  binary
+*.mp3  binary
+*.wav  binary
+*.pdf  binary
+*.zip  binary
+*.gz   binary
+*.tgz  binary
+*.woff  binary
+*.woff2 binary
+*.ttf  binary
+*.otf  binary
+
+# SVG is markup: keep it reviewable as text.
+*.svg text eol=lf

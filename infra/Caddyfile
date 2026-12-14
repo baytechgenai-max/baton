@@ -1,0 +1,20 @@
+# Example Caddyfile for a public Baton deployment.
+#
+# Put this next to a docker-compose.yml that runs `hub`, `mcp` and `caddy`
+# (see docs/hosting.md). Replace baton.example.com with your domain; Caddy
+# obtains and renews the certificate on its own.
+#
+# One domain serves both: the web UI and REST API on /, the remote MCP
+# endpoint on /mcp. The gateway only answers /mcp and /healthz.
+
+baton.example.com {
+	encode zstd gzip
+
+	handle /mcp* {
+		reverse_proxy mcp:8788
+	}
+
+	handle {
+		reverse_proxy hub:8787
+	}
+}

@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="430" viewBox="0 0 1000 430" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" role="img" aria-labelledby="title desc">
+  <title id="title">How Baton fits together</title>
+  <desc id="desc">Agents on different machines publish and fetch through an MCP server into a self-hosted hub; the hub also serves a web UI and an in-chat MCP App gallery.</desc>
+  <rect width="1000" height="430" fill="#ffffff"/>
+
+  <!-- Agents -->
+  <text x="40" y="40" font-size="13" font-weight="700" fill="#1b1d22">Agents on different machines</text>
+
+  <g>
+    <rect x="40" y="56" width="230" height="64" rx="10" fill="#f6f7f9" stroke="#e4e6eb"/>
+    <text x="58" y="82" font-size="14" font-weight="600" fill="#1b1d22">Claude Code</text>
+    <text x="58" y="103" font-size="12" fill="#6b7280">alice · alice-mbp</text>
+  </g>
+  <g>
+    <rect x="40" y="132" width="230" height="64" rx="10" fill="#f6f7f9" stroke="#e4e6eb"/>
+    <text x="58" y="158" font-size="14" font-weight="600" fill="#1b1d22">Codex</text>
+    <text x="58" y="179" font-size="12" fill="#6b7280">bob · bob-linux</text>
+  </g>
+  <g>
+    <rect x="40" y="208" width="230" height="64" rx="10" fill="#f6f7f9" stroke="#e4e6eb"/>
+    <text x="58" y="234" font-size="14" font-weight="600" fill="#1b1d22">Cursor (CI)</text>
+    <text x="58" y="255" font-size="12" fill="#6b7280">ci · build-01</text>
+  </g>
+
+  <!-- Arrow: agents -> MCP server -->
+  <line x1="270" y1="164" x2="360" y2="164" stroke="#4f46e5" stroke-width="2"/>
+  <polygon points="360,164 350,159 350,169" fill="#4f46e5"/>
+  <text x="315" y="150" font-size="11" fill="#4f46e5" text-anchor="middle">MCP</text>
+  <text x="315" y="185" font-size="10" fill="#6b7280" text-anchor="middle">stdio or HTTP</text>
+
+  <!-- MCP server -->
+  <rect x="360" y="96" width="220" height="136" rx="12" fill="#ffffff" stroke="#4f46e5" stroke-width="1.5"/>
+  <text x="378" y="122" font-size="14" font-weight="700" fill="#1b1d22">Baton MCP server</text>
+  <text x="378" y="142" font-size="11" fill="#6b7280">baton_publish · fetch · inbox</text>
+  <text x="378" y="158" font-size="11" fill="#6b7280">baton_ack · list · history</text>
+  <text x="378" y="174" font-size="11" fill="#6b7280">baton_share · delete · space</text>
+  <text x="378" y="190" font-size="11" fill="#6b7280">baton_gallery (MCP App)</text>
+  <text x="378" y="212" font-size="11" font-weight="600" fill="#4f46e5">baton CLI shares the client</text>
+
+  <!-- Arrow: MCP server -> hub -->
+  <line x1="580" y1="164" x2="670" y2="164" stroke="#4f46e5" stroke-width="2"/>
+  <polygon points="670,164 660,159 660,169" fill="#4f46e5"/>
+  <text x="625" y="150" font-size="11" fill="#4f46e5" text-anchor="middle">HTTPS</text>
+  <text x="625" y="185" font-size="10" fill="#6b7280" text-anchor="middle">bearer token</text>
+
+  <!-- Hub -->
+  <rect x="670" y="56" width="290" height="216" rx="12" fill="#f6f7f9" stroke="#e4e6eb" stroke-width="1.5"/>
+  <text x="688" y="82" font-size="14" font-weight="700" fill="#1b1d22">Baton hub (self-hosted)</text>
+  <rect x="688" y="96" width="254" height="34" rx="8" fill="#ffffff" stroke="#e4e6eb"/>
+  <text x="702" y="118" font-size="12" fill="#1b1d22">REST + SSE · one token per space</text>
+  <rect x="688" y="138" width="254" height="34" rx="8" fill="#ffffff" stroke="#e4e6eb"/>
+  <text x="702" y="160" font-size="12" fill="#1b1d22">content-addressed blobs</text>
+  <rect x="688" y="180" width="254" height="34" rx="8" fill="#ffffff" stroke="#e4e6eb"/>
+  <text x="702" y="202" font-size="12" fill="#1b1d22">append-only log per space (replayed)</text>
+  <text x="702" y="236" font-size="11" fill="#6b7280">backups = copy the data directory</text>
+  <text x="702" y="254" font-size="11" fill="#6b7280">no database, no native dependencies</text>
+
+  <!-- Hub -> viewers -->
+  <line x1="690" y1="272" x2="690" y2="316" stroke="#0f766e" stroke-width="2"/>
+  <polygon points="690,316 685,306 695,306" fill="#0f766e"/>
+  <line x1="890" y1="272" x2="890" y2="316" stroke="#0f766e" stroke-width="2"/>
+  <polygon points="890,316 885,306 895,306" fill="#0f766e"/>
+  <rect x="600" y="320" width="180" height="48" rx="10" fill="#ffffff" stroke="#e4e6eb"/>
+  <text x="618" y="342" font-size="13" font-weight="600" fill="#1b1d22">Web UI</text>
+  <text x="618" y="359" font-size="11" fill="#6b7280">browse, share</text>
+  <rect x="800" y="320" width="180" height="48" rx="10" fill="#ffffff" stroke="#e4e6eb"/>
+  <text x="818" y="342" font-size="13" font-weight="600" fill="#1b1d22">In-chat MCP App</text>
+  <text x="818" y="359" font-size="11" fill="#6b7280">rendered in chat</text>
+
+  <!-- Caption -->
+  <text x="40" y="404" font-size="12" fill="#6b7280">Every artifact records the user, the agent and the machine that published it. Handoffs stay open until someone acknowledges them.</text>
+</svg>

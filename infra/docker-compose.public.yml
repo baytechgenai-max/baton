@@ -1,0 +1,29 @@
+# Public overlay for intro/docker-compose.yml: put Caddy in front of the hub
+# and the remote MCP gateway on one HTTPS domain.
+#
+#   cp infra/Caddyfile infra/Caddyfile.local   # set your domain there
+#   BATON_ADMIN_TOKEN=... BATON_PUBLIC_URL=https://baton.example.com \
+#     docker compose -f infra/docker-compose.yml -f infra/docker-compose.public.yml up -d --build
+#
+# The base compose file binds hub and gateway to 127.0.0.1 only; Caddy is the
+# only thing exposed to the internet. It routes /mcp to the gateway and
+# everything else to the hub.
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - hub
+      - mcp
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile.local:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  caddy-data:
+  caddy-config:

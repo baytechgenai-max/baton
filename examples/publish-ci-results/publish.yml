@@ -1,0 +1,37 @@
+# Example workflow: publish test results to a Baton space.
+# Copy into .github/workflows/ and add BATON_INVITE as a repository secret.
+# Assumes the published packages are available; from a checkout, replace the
+# `npm i -g baton-agent` step with `npm ci && npm run build` and call
+# `node code/dist/cli.js` instead of `baton`.
+name: Publish CI results to Baton
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm test > test-report.txt 2>&1 || true
+      - run: npm run build || true
+      - name: Publish to Baton
+        if: always()
+        env:
+          BATON_INVITE: ${{ secrets.BATON_INVITE }}
+        run: |
+          npm i -g baton-agent --no-audit --no-fund
+          baton join "$BATON_INVITE" --user ci --agent github-actions --machine "$GITHUB_RUN_ID"
+          baton push test-report.txt --name "ci/${{ github.ref_name }}/test-report.txt" \
+            --to '*' -m "Test report for ${{ github.sha }}" -t ci
+          if [ -d dist ]; then
+            tar -czf bundle.tgz dist
+            baton push bundle.tgz --name "ci/${{ github.ref_name }}/bundle.tgz" -m "Build for ${{ github.sha }}" -t ci
+          fi

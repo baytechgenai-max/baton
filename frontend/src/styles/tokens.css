@@ -1,0 +1,164 @@
+/*
+ * Baton design tokens: the `--baton-*` vocabulary every rule in styles.css
+ * reads (key_decisions/2026-12-04-003-theming-and-config.md, D2/D3).
+ *
+ * - Light values live in the first :root block; each dark block redefines
+ *   every literal colour (checked by scripts/check-tokens.mjs, so a light
+ *   colour cannot leak into dark mode unnoticed).
+ * - Host palettes (in-chat app) are written onto these names by
+ *   ui/host-theme.ts, never onto component rules.
+ * - Semantic colours (ok, danger, attention, provenance, diff) are never
+ *   taken from a host.
+ * - Density is token indirection: components read --baton-row-* and
+ *   --baton-text-meta; [data-density] only swaps the values.
+ * - Legacy names (--bg, --fg, …) are aliases for one release, for any
+ *   outside stylesheet or test that still reads them. Do not use them in new
+ *   rules.
+ */
+
+:root {
+  /* colour */
+  --baton-color-bg: #ffffff;
+  --baton-color-surface: #f6f7f9;
+  --baton-color-fg: #1b1d22;
+  --baton-color-fg-muted: #6b7280;
+  --baton-color-border: #e4e6eb;
+  --baton-color-accent: #4f46e5;
+  --baton-color-accent-fg: #ffffff;
+  --baton-color-ok: #15803d;
+  --baton-color-danger: #b91c1c;
+  /* The handoff count: attention, not an error, even while it shares the red. */
+  --baton-color-attention: #b91c1c;
+  --baton-color-attention-fg: #ffffff;
+  --baton-color-provenance-user: #2563eb;
+  --baton-color-provenance-agent: #9333ea;
+  --baton-color-provenance-machine: #0f766e;
+  --baton-color-diff-add: #e6ffec;
+  --baton-color-diff-del: #ffebe9;
+  /* Sandboxed HTML/SVG previews are authored against white, in both themes. */
+  --baton-color-preview-bg: #ffffff;
+  --baton-color-shadow: rgba(0, 0, 0, 0.45);
+  --baton-color-focus-ring: var(--baton-color-accent);
+
+  /* type: a host font wins when the chat host sends one */
+  --baton-font-sans: var(--font-sans, system-ui, -apple-system, 'Segoe UI', sans-serif);
+  --baton-font-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  --baton-text-xs: 11px;
+  --baton-text-sm: 12px;
+  --baton-text-md: 14px;
+  --baton-text-lg: 16px;
+  --baton-heading-sm: 18px;
+  --baton-heading-md: 22px;
+  --baton-line-tight: 1.25;
+  --baton-line-normal: 1.45;
+
+  /* space (4 px grid), radius, elevation, motion */
+  --baton-space-1: 4px;
+  --baton-space-2: 8px;
+  --baton-space-3: 12px;
+  --baton-space-4: 16px;
+  --baton-space-5: 20px;
+  --baton-space-6: 24px;
+  --baton-space-7: 32px;
+  --baton-space-8: 40px;
+  --baton-radius-sm: 6px;
+  --baton-radius-md: 8px;
+  --baton-radius-lg: 12px;
+  --baton-radius-pill: 999px;
+  --baton-shadow-pop: 0 18px 44px -20px var(--baton-color-shadow);
+  --baton-duration-fast: 120ms;
+  --baton-duration-base: 180ms;
+  --baton-ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* density: comfortable */
+  --baton-row-pad-y: 10px;
+  --baton-row-pad-x: 14px;
+  --baton-row-gap-y: 6px;
+  --baton-row-gap-x: 10px;
+  --baton-text-meta: var(--baton-text-sm);
+  --baton-kind-w: 44px;
+  --baton-badges-gap: 4px;
+
+  color-scheme: light;
+
+  /* legacy aliases (one release) */
+  --bg: var(--baton-color-bg);
+  --fg: var(--baton-color-fg);
+  --muted: var(--baton-color-fg-muted);
+  --line: var(--baton-color-border);
+  --panel: var(--baton-color-surface);
+  --accent: var(--baton-color-accent);
+  --accent-fg: var(--baton-color-accent-fg);
+  --ok: var(--baton-color-ok);
+  --err: var(--baton-color-danger);
+  --user: var(--baton-color-provenance-user);
+  --agent: var(--baton-color-provenance-agent);
+  --machine: var(--baton-color-provenance-machine);
+  --add: var(--baton-color-diff-add);
+  --del: var(--baton-color-diff-del);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --baton-color-bg: #16181d;
+    --baton-color-surface: #1e2128;
+    --baton-color-fg: #e7e9ee;
+    --baton-color-fg-muted: #9aa1ad;
+    --baton-color-border: #2b2f37;
+    --baton-color-accent: #8b8cf8;
+    --baton-color-accent-fg: #0b0c10;
+    --baton-color-ok: #4ade80;
+    --baton-color-danger: #f87171;
+    --baton-color-attention: #f87171;
+    /* Dark text on the light red: white was 2.77:1, under WCAG AA for the small count. */
+    --baton-color-attention-fg: #16181d;
+    --baton-color-provenance-user: #7aa7ff;
+    --baton-color-provenance-agent: #c79bff;
+    --baton-color-provenance-machine: #5eead4;
+    --baton-color-diff-add: #12301c;
+    --baton-color-diff-del: #3b1618;
+    --baton-color-preview-bg: #ffffff;
+    --baton-color-shadow: rgba(0, 0, 0, 0.45);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme='dark'] {
+  --baton-color-bg: #16181d;
+  --baton-color-surface: #1e2128;
+  --baton-color-fg: #e7e9ee;
+  --baton-color-fg-muted: #9aa1ad;
+  --baton-color-border: #2b2f37;
+  --baton-color-accent: #8b8cf8;
+  --baton-color-accent-fg: #0b0c10;
+  --baton-color-ok: #4ade80;
+  --baton-color-danger: #f87171;
+  --baton-color-attention: #f87171;
+  --baton-color-attention-fg: #16181d;
+  --baton-color-provenance-user: #7aa7ff;
+  --baton-color-provenance-agent: #c79bff;
+  --baton-color-provenance-machine: #5eead4;
+  --baton-color-diff-add: #12301c;
+  --baton-color-diff-del: #3b1618;
+  --baton-color-preview-bg: #ffffff;
+  --baton-color-shadow: rgba(0, 0, 0, 0.45);
+  color-scheme: dark;
+}
+
+/* density: compact (only the values change; the rules are shared) */
+.baton[data-density='compact'] {
+  --baton-row-pad-y: 7px;
+  --baton-row-pad-x: 12px;
+  --baton-row-gap-y: 4px;
+  --baton-row-gap-x: 8px;
+  --baton-text-meta: var(--baton-text-xs);
+  --baton-kind-w: 38px;
+  --baton-badges-gap: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --baton-duration-fast: 0ms;
+    --baton-duration-base: 0ms;
+  }
+}

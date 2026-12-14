@@ -1,0 +1,30 @@
+{
+  "name": "baton-protocol",
+  "version": "0.1.0",
+  "description": "Baton wire types shared by the hub, the MCP server/CLI and the frontend. Types only: no runtime code.",
+  "license": "MIT",
+  "author": "Baton contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ORG-NAME-TBD/baton.git",
+    "directory": "protocol"
+  },
+  "homepage": "https://github.com/ORG-NAME-TBD/baton/tree/main/protocol#readme",
+  "bugs": {
+    "url": "https://github.com/ORG-NAME-TBD/baton/issues"
+  },
+  "type": "module",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts"
+    }
+  },
+  "files": [
+    "index.d.ts"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}
