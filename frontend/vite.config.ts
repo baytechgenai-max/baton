@@ -6,6 +6,7 @@ import { viteSingleFile } from 'vite-plugin-singlefile';
 //   mcp-app.html      -> the MCP App in the chat   (vite build --mode mcp-app)
 //   e2e/host.html     -> the test host             (vite build --mode e2e-host)
 //   e2e/gallery-dom.html -> Gallery with fake ports (vite build --mode gallery-dom)
+//   demo.html         -> the static read-only demo (vite build --mode demo; data from infra/export-demo.mjs)
 // The entry comes from `--mode` so the scripts run unchanged on Windows shells
 // (no POSIX `VAR=value cmd` prefixes). BATON_ENTRY / BATON_OUT still override.
 const ENTRIES: Record<string, { entry: string; outDir: string }> = {
@@ -13,6 +14,7 @@ const ENTRIES: Record<string, { entry: string; outDir: string }> = {
   'mcp-app': { entry: 'mcp-app', outDir: 'dist' },
   'e2e-host': { entry: 'e2e/host', outDir: 'dist-e2e' },
   'gallery-dom': { entry: 'e2e/gallery-dom', outDir: 'dist-e2e' },
+  demo: { entry: 'demo', outDir: 'dist-demo/build' },
 };
 
 export default defineConfig(({ mode }) => {

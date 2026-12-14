@@ -14,7 +14,9 @@
     "screenshots": "node e2e/screenshots.mjs",
     "visual": "node e2e/visual.mjs",
     "test:app": "vite build --mode e2e-host && node e2e/mcp-app.e2e.mjs",
-    "test:dom": "vite build --mode gallery-dom && node e2e/gallery.dom.mjs"
+    "test:dom": "vite build --mode gallery-dom && node e2e/gallery.dom.mjs",
+    "build:demo": "vite build --mode demo",
+    "test:demo": "node e2e/demo.e2e.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.4.0",

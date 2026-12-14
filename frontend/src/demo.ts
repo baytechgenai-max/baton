@@ -1,0 +1,97 @@
+import './styles.css';
+import './styles/demo.css';
+import { browserSaveFile, clipboardPort, type Env } from './data/env';
+import { parseReplay, shiftTimes, staticSource, type Replay } from './data/static-source';
+import { Gallery } from './gallery';
+import { errorText } from './render';
+import { applyTheme, readUiConfig } from './ui/config';
+import { PRESETS } from './ui/presets';
+import { replayBar } from './ui/replay-bar';
+
+/**
+ * The static, read-only demo: the real gallery reading a recorded replay
+ * (`replay.json`, made by `infra/export-demo.mjs` from a real hub). There is
+ * no hub behind this page and no token in it; nothing here writes anywhere.
+ *
+ * Query: `?step=<1..n>` opens a step, `?play=0` starts paused, `?theme=dark`.
+ */
+
+const root = document.getElementById('app') as HTMLElement;
+const barSlot = document.getElementById('replay') as HTMLElement;
+const STEP_MS = 4000;
+
+function uiStorage(): Storage | undefined {
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+const env: Env = {
+  copyText: clipboardPort(navigator.clipboard),
+  saveFile: browserSaveFile(document),
+  applyTheme: (theme) => applyTheme(theme),
+};
+
+async function boot(): Promise<void> {
+  const params = new URLSearchParams(location.search);
+  const ui = readUiConfig(location.search, uiStorage());
+  env.applyTheme(ui.theme);
+
+  let replay: Replay;
+  try {
+    const res = await fetch('./replay.json', { cache: 'no-cache' });
+    if (!res.ok) throw new Error(`The demo recording could not be loaded (HTTP ${res.status}).`);
+    replay = parseReplay(await res.json());
+  } catch (err) {
+    root.textContent = errorText(err);
+    return;
+  }
+  // Move the story so its last moment is a minute ago: times read "2m ago", not "3 days ago".
+  replay = shiftTimes(replay, Date.now() - 60_000 - Date.parse(replay.story_end));
+
+  const last = replay.steps.length - 1;
+  const wanted = Number(params.get('step'));
+  let step = Number.isInteger(wanted) && wanted >= 1 ? Math.min(wanted, last + 1) - 1 : 0;
+  let playing = params.get('play') !== '0' && step < last;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const source = staticSource(replay, () => step);
+
+  const bar = replayBar({
+    titles: replay.steps.map((s) => s.title),
+    intro: 'Read-only replay of a real Baton hub: two agents on two machines hand work to a person.',
+    onStep: (i) => {
+      playing = false;
+      go(i);
+    },
+    onPlay: () => {
+      playing = true;
+      go(step >= last ? 0 : step);
+    },
+    onPause: () => {
+      playing = false;
+      clearTimeout(timer);
+      bar.show(step, replay.steps[step]!.caption, false);
+    },
+  });
+  barSlot.replaceChildren(bar.element);
+
+  function go(i: number): void {
+    clearTimeout(timer);
+    step = Math.min(Math.max(i, 0), last);
+    if (step >= last) playing = false;
+    const s = replay.steps[step]!;
+    bar.show(step, s.caption, playing);
+    document.body.setAttribute('data-step', String(step + 1));
+    // A fresh gallery per step opens the step's route (selection, compare, tab)
+    // exactly as a deep link would; the source answers for this step.
+    const gallery = new Gallery(root, source, { env, ui, preset: PRESETS.web, route: s.route });
+    void gallery.refresh();
+    if (playing) timer = setTimeout(() => go(step + 1), STEP_MS);
+  }
+
+  go(step);
+}
+
+void boot();

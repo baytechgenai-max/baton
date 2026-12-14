@@ -1,0 +1,86 @@
+/* The static demo's replay bar (demo.html only; the hub page and the MCP App do not load this). */
+
+body.demo {
+  display: flex;
+  flex-direction: column;
+}
+
+body.demo #app {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+
+.replay {
+  padding: 10px 16px 8px;
+  border-bottom: 1px solid var(--baton-color-border);
+  background: var(--baton-color-surface);
+}
+
+.replay-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.replay-intro {
+  margin: 0;
+  font-weight: 600;
+}
+
+.replay-controls {
+  display: flex;
+  gap: 6px;
+}
+
+.replay-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 4px;
+  padding: 0;
+  list-style: none;
+}
+
+.replay-step {
+  border: 1px solid var(--baton-color-border);
+  border-radius: 999px;
+  padding: 3px 10px 3px 4px;
+  background: var(--baton-color-bg);
+  color: var(--baton-color-fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.replay-num {
+  display: inline-block;
+  min-width: 1.5em;
+  border-radius: 999px;
+  background: var(--baton-color-border);
+  color: var(--baton-color-fg);
+  text-align: center;
+}
+
+.replay-step.done .replay-num {
+  background: var(--baton-color-ok);
+  color: var(--baton-color-accent-fg);
+}
+
+.replay-step[aria-current='step'] {
+  border-color: var(--baton-color-accent);
+  background: var(--baton-color-accent);
+  color: var(--baton-color-accent-fg);
+}
+
+.replay-step[aria-current='step'] .replay-num {
+  background: var(--baton-color-accent-fg);
+  color: var(--baton-color-accent);
+}
+
+.replay-caption {
+  margin: 4px 0 0;
+  min-height: 1.5em;
+  color: var(--baton-color-fg);
+}
