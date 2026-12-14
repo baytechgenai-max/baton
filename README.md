@@ -44,7 +44,7 @@ node code/dist/cli.js init 'my team'
 node code/dist/cli.js mcp-config --client claude-code
 ```
 
-`init` prints an invite link. On another machine (or for another user), run `baton join <invite-url>` and add the same MCP config with that machine's agent name. The invite link grants write access, so treat it like a password; a separate read-only invite is printed too.
+`init` prints an invite link. On another machine (or for another user), run `baton join <invite-url>` (from a checkout: `node code/dist/cli.js join <invite-url>`) and add the same MCP config with that machine's agent name. The invite link grants write access, so treat it like a password; a separate read-only invite is printed too.
 
 To let other machines reach the hub, start it with `--host 0.0.0.0` (and put it behind HTTPS), or follow the public deployment recipe in [docs/hosting.md](docs/hosting.md).
 

@@ -18,9 +18,10 @@
  *   node infra/quickstart-check.mjs          run it
  *   node infra/quickstart-check.mjs --list   print the commands it would run
  */
-import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -41,11 +42,28 @@ const SERVERS = {
   "npm run demo": /http:\/\/127\.0\.0\.1:\d+\/\S*#t=\S+/,
 };
 
+function inviteFrom(results) {
+  const invite = results[INIT].match(/http:\/\/127\.0\.0\.1:8787\/\S*#t=\S+/)?.[0];
+  if (!invite) throw new Error(`\`${INIT}\` printed no invite link`);
+  return invite;
+}
+
 const CHECKS = {
   async "the invite link `init` printed opens the gallery"(results) {
-    const invite = results[INIT].match(/http:\/\/127\.0\.0\.1:8787\/\S*#t=\S+/)?.[0];
-    if (!invite) throw new Error(`\`${INIT}\` printed no invite link`);
-    await expectPage(invite, "Baton");
+    await expectPage(inviteFrom(results), "Baton");
+  },
+  async "another user joins with that link (`baton join`, from a checkout)"(results) {
+    // Another machine, as far as Baton can tell: its own home directory, so its own ~/.baton.
+    const home = mkdtempSync(path.join(os.tmpdir(), "baton-join-"));
+    try {
+      const out = execFileSync(process.execPath, ["code/dist/cli.js", "join", inviteFrom(results)], {
+        cwd: root, encoding: "utf8", timeout: 30_000, env: { ...process.env, HOME: home, USERPROFILE: home },
+      });
+      if (!out.includes('Joined space "my team"')) throw new Error(`join did not join "my team": ${out}`);
+      console.log(`  ${out.split("\n")[0]}`);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   },
   async "the MCP config `mcp-config` printed starts a server that reaches the space"(results) {
     const { command, args } = JSON.parse(results[MCP_CONFIG]).mcpServers.baton;
