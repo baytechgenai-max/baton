@@ -590,7 +590,7 @@
             <text x="631" y="20" font-size="10.5" opacity="0.6" text-anchor="middle">MCP</text>
           </g>
         </svg>
-        <figcaption>Two agents, two machines, one space. The web UI and the in-chat MCP App are the same gallery.</figcaption>
+        <figcaption>Two agents with different machine labels, one space. The web UI and the in-chat MCP App are the same gallery.</figcaption>
       </figure>
 
       <table class="measure">
@@ -617,12 +617,12 @@
           streams, compaction, concurrency, fuzzing, and the MCP server and CLI end to end over stdio and
           HTTP with real processes. Browser suites (7 gallery DOM tests plus two end-to-end runs) drive the
           web UI and mount the in-chat MCP App in a sandboxed iframe through the official App Bridge; no
-          real chat host yet. A soak run mixes publishers, live streams and three hub restarts, then checks
+          real chat host yet. A soak run (last run 2026-12-13) mixes publishers, live streams and three hub restarts, then checks
           integrity; in CI, <code>docker compose up</code> plus a smoke test runs a full handoff between
           two remote agents.
         </p>
         <p>
-          An independent read-only review still found four real bugs the tests had missed: a handoff that
+          A separate review pass (an agent that had not written the code) still found four real bugs the tests had missed: a handoff that
           could be silently dropped when an unacknowledged update arrived, a public share endpoint that
           returned more than it should, acknowledgement metadata with no bound, and version numbers that
           could be reused after log compaction. All four are fixed, each with a regression test, and the
@@ -649,7 +649,7 @@
         </div>
         <div class="limit">
           <h3>0.1.0, from a checkout</h3>
-          <p>Not on npm. The MCP App is tested through the App Bridge in Chrome, not yet inside every chat host. Windows is untested.</p>
+          <p>Not on npm. The MCP App is tested through the App Bridge in Chrome, not yet inside every chat host. Windows is untested. All tests run on one machine; use across two real machines not tried yet.</p>
         </div>
         <div class="limit">
           <h3>Not a sync tool</h3>
@@ -689,7 +689,7 @@
               <button class="copy" id="copy" type="button">Copy</button>
             </div>
             <div class="term-body">
-<pre><span class="dim">$</span> git clone &lt;repository&gt; baton
+<pre><span class="dim">$</span> git clone &lt;repository-url&gt; baton
 <span class="dim">$</span> cd baton &amp;&amp; npm install &amp;&amp; npm run build
 <span class="prompt">$</span> npm run demo -- --open
 

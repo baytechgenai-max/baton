@@ -5,7 +5,7 @@
 //   node infra/export-demo.mjs [--out <dir>]
 //
 // It starts a throwaway hub, plays a short story against it through the real REST API
-// (an agent publishes, another agent on another machine hands work to a person, she picks
+// (an agent publishes, another agent under a different machine label hands work to a person, she picks
 // it up, a new version lands, she compares), and after each step saves what the web UI
 // reads for that person: the listing, the inbox, version lists, full records and bodies.
 // The result is replay.json next to the demo page (index.html, from `vite build --mode demo`).
@@ -120,7 +120,7 @@ try {
   });
   steps.push({
     title: 'Handoff',
-    caption: 'Codex on bob-linux, another machine, hands its diff to maya by name. It lands in her "For me" inbox.',
+    caption: 'Codex, under the machine label bob-linux, hands its diff to maya by name. It lands in her "For me" inbox.',
     route: { view: 'inbox', artifact: diff.artifact.id },
     ...(await snap()),
   });

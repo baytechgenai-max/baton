@@ -60,7 +60,7 @@ async function boot(): Promise<void> {
 
   const bar = replayBar({
     titles: replay.steps.map((s) => s.title),
-    intro: 'Read-only replay of a real Baton hub: two agents on two machines hand work to a person.',
+    intro: 'Read-only replay of a scripted story recorded from a real Baton hub (agent and machine names are labels).',
     onStep: (i) => {
       playing = false;
       go(i);

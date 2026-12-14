@@ -1,6 +1,6 @@
 # Baton: hand artifacts to the next agent
 
-> **[OWNER: before posting]** Draft, not posted. Before it goes out: make the repository public and replace `<repository-url>`; decide the npm name (`baton`, `baton-mcp`, `baton-cli` and `baton-ai` are taken on npm by other projects, see `key_decisions/2026-12-15-010-npm-name-clash.md`); fill in your own experience in the Hacker News comment below; re-check the test counts and the CI run against the commit you post. Facts below as of 2026-12-15.
+> **[OWNER: before posting]** Draft, not posted. Before it goes out: make the repository public and replace `<repository-url>`; decide the npm name (`baton`, `baton-mcp`, `baton-cli`, `baton-ai` and `batonhq` are taken on npm by other projects, see `key_decisions/2026-12-15-010-npm-name-clash.md`); fill in your own experience in the Hacker News comment below; re-check the test counts and the CI run against the commit you post. Facts below as of 2026-12-15.
 
 Your Claude Code session writes a plan. A teammate's Codex, on another laptop, is supposed to implement step 1. How does the plan get there?
 
@@ -42,7 +42,7 @@ On the development laptop (Apple M5 Max) at light machine load, with 10,000 arti
 - Browser suites in Google Chrome: 7 gallery DOM tests, the web UI end to end, and the in-chat MCP App mounted in a sandboxed iframe through the official App Bridge. Not yet run inside a real chat host (Claude, ChatGPT, VS Code).
 - A soak run with concurrent publishers, live streams and three hub restarts, followed by an integrity check (last run 2026-12-13); in CI on every change, `docker compose up` plus a smoke test that runs a full handoff between two remote agents, and the README quick start followed from a fresh checkout; the test suites run on Node 20 and 22.
 
-An independent read-only review found four real bugs that the tests missed: a handoff that could be silently dropped when an unacknowledged update arrived, a public share endpoint that returned more than it should, unbounded acknowledgement metadata, and version numbers that could be reused after log compaction. All four are fixed, each with a regression test, and the README claims were corrected where they overstated things.
+A separate review pass (an agent that had not written the code) found four real bugs that the tests missed: a handoff that could be silently dropped when an unacknowledged update arrived, a public share endpoint that returned more than it should, unbounded acknowledgement metadata, and version numbers that could be reused after log compaction. All four are fixed, each with a regression test, and the README claims were corrected where they overstated things.
 
 ## What it is not
 
@@ -51,7 +51,7 @@ These are the limits that matter, not a hedge:
 - **One hub per data directory.** The storage engine is single-writer. There is no replication, no failover, no multi-region mode. You scale up, not out.
 - **Identity is self-declared.** Anyone with a space token can call themselves `alice`. Identity is provenance among people who already trust each other; it is not authentication.
 - **The hub operator can read everything.** There is no end-to-end encryption, no per-artifact access control beyond separate spaces, and no signing.
-- **Early software.** Version 0.1.0 lives in a checkout, not on npm. The in-chat gallery follows the MCP Apps specification and has been tested through the official App Bridge in Chrome, but not yet inside each chat host. Windows is untested.
+- **Early software.** Version 0.1.0 lives in a checkout, not on npm. The in-chat gallery follows the MCP Apps specification and has been tested through the official App Bridge in Chrome, but not yet inside each chat host. Windows is untested. All tests run on one machine; use across two real machines not tried yet.
 - **Not a sync tool.** There is no filesystem mount, no background folder sync, no merge. You publish and fetch artifacts on purpose.
 - **Small-team scale.** The design targets a handful of people and their agents, not an organization's file storage.
 
@@ -83,7 +83,9 @@ If you try it, the useful bug report is the workflow that broke, not the missing
 
 **Hacker News first comment:**
 
-> Author here. [OWNER: fill in your own experience, one or two sentences, only what actually happened to you. Leave it out if there is none.]
+[OWNER, not part of the comment: if you have your own experience to add, put one or two sentences after "Author here.", only what actually happened to you. Leave it out if there is none.]
+
+> Author here.
 >
 > The problem Baton is aimed at: when several coding agents work on one project, possibly on different machines, their output (a plan, a diff, a benchmark) has to move between them. Chat works once, git is heavy for throwaway artifacts, and neither records who handed what to whom or whether it was picked up.
 >

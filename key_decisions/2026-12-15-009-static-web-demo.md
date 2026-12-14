@@ -32,7 +32,7 @@ Seeing Baton work needs a hub and two parties. The README has a 55-second video 
 
 - **A stale recording against a newer UI:** `parseReplay` rejects an unknown format, and `frontend/e2e/demo.e2e.mjs` checks each step through the `data-role` contract (also against the live URL with `--url`).
 - **A secret or path in the public folder:** the leak check, with unit tests that plant each kind of leak; the export passes the run's real token and paths as extra patterns.
-- **Visitors think it is a live service:** the bar says "Read-only replay of a real Baton hub", and the README says nothing is sent anywhere.
+- **Visitors think it is a live service:** the bar says "Read-only replay of a scripted story recorded from a real Baton hub", and the README says nothing is sent anywhere.
 
 ## Open questions (owner)
 

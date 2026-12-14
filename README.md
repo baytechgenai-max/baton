@@ -123,7 +123,7 @@ node code/dist/cli.js mcp-config --remote https://your-host/mcp --agent claude-w
 
 Each client sends its own space token as `Authorization: Bearer <token>` and says who it is with `X-Baton-User`, `X-Baton-Agent` and `X-Baton-Machine` headers, or `?user=&agent=&machine=` on the URL for clients that can only configure a URL. The gateway stores no credentials. In this mode the tools never touch the server's filesystem: `path` on publish and `save_to` on fetch are refused.
 
-**Size limit in remote mode: about 4 MB per publish.** The gateway keeps the MCP SDK's 4 MB request limit, so a remote agent can publish up to about 4 MB of inline text; a bigger request gets HTTP 413. The hub itself accepts artifacts up to 25 MB (`BATON_MAX_ARTIFACT_BYTES`), and agents running on their own machine reach that limit by publishing files directly, with the local MCP server (`node code/dist/mcp.js` from a checkout, `baton-mcp` after the npm release; `baton_publish` with `path`) or `baton push`. Details: [docs/api.md](docs/api.md#limits).
+**Size limit in remote mode: about 4 MB per publish.** The gateway keeps the MCP SDK's 4 MB request limit, so a remote agent can publish up to about 4 MB of inline text; a bigger request gets HTTP 413. The hub itself accepts artifacts up to 25 MB (`BATON_MAX_ARTIFACT_BYTES`), and agents running on their own machine reach that limit by publishing files directly, with the local MCP server (`node code/dist/mcp.js` from a checkout, command name pending [decision 010](key_decisions/2026-12-15-010-npm-name-clash.md); `baton_publish` with `path`) or `baton push`. Details: [docs/api.md](docs/api.md#limits).
 
 ## CLI
 
@@ -207,7 +207,7 @@ The end-to-end tests start a real hub and two separate MCP server processes with
 
 ## Status
 
-Early (0.1.0). Not yet published to npm; run it from a checkout. The in-chat gallery follows the MCP Apps specification (2026-01-26) and is tested in Chrome inside a sandboxed iframe through the official App Bridge, but it has not yet been verified inside each chat host (Claude, ChatGPT, VS Code and others). Developed and tested on macOS and Linux; Windows is untested.
+Early (0.1.0). Not yet published to npm; run it from a checkout. The in-chat gallery follows the MCP Apps specification (2026-01-26) and is tested in Chrome inside a sandboxed iframe through the official App Bridge, but it has not yet been verified inside each chat host (Claude, ChatGPT, VS Code and others). Developed and tested on macOS and Linux; Windows is untested. All tests run on one machine; use across two real machines not tried yet.
 
 ## License
 

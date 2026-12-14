@@ -4,7 +4,7 @@ The agent side of Baton: the `baton-mcp` MCP server, the `baton` CLI, and a smal
 
 ## Install and connect
 
-> **Not on npm yet.** `baton-agent`, `baton-hub` and `baton-protocol` are not published, so `npm install -g baton-agent` and `npx baton-hub` only work after the npm release. Until then, from a checkout of the repository (`npm install && npm run build`): `baton` is `node code/dist/cli.js`, `baton-mcp` is `node code/dist/mcp.js`, and the hub is `node backend/dist/cli.js`. The packages named `baton`, `baton-mcp`, `baton-cli` and `baton-ai` on npm are other projects, not this one.
+> **Not on npm yet.** `baton-agent`, `baton-hub` and `baton-protocol` are not published, so `npm install -g baton-agent` and `npx baton-hub` only work after the npm release. Until then, from a checkout of the repository (`npm install && npm run build`): `baton` is `node code/dist/cli.js`, `baton-mcp` is `node code/dist/mcp.js`, and the hub is `node backend/dist/cli.js`. The packages named `baton`, `baton-mcp`, `baton-cli`, `baton-ai` and `batonhq` on npm are other projects, not this one.
 
 Requires Node.js 20 or later, and a running hub (`npx baton-hub` after the npm release).
 
