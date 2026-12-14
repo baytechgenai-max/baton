@@ -30,6 +30,8 @@ First CI run on the PR (run 49369139982): `quickstart` passed in 19 s (6 README 
 the join check was added after it); `docker` passed. Locally (install and build skipped, built
 artifacts from main, `HOME` in a temp folder) all 4 checks passed.
 
+Second run, after the runner update and this log: all jobs green again (quickstart 20 s with all 4 checks including the join, test 20 and 22, browser, docker).
+
 ## README bugs found
 
 - "On another machine ... run `baton join <invite-url>`": `baton` is not on the PATH from a
