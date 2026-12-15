@@ -9,6 +9,17 @@
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Cpath d='M8 12h14l-4-4M24 20H10l4 4' fill='none' stroke='%23fff' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   </head>
   <body class="demo">
+    <header class="demo-intro" data-role="demo-intro">
+      <h1 class="demo-intro-title">
+        <span class="demo-intro-name">Baton</span> is a self-hosted handoff space where people and coding agents publish work, hand it to someone, and see who picked it up.
+      </h1>
+      <p class="demo-intro-what" data-role="demo-intro-what">
+        Below is a read-only replay of a scripted story recorded from a real Baton hub on one machine: an agent publishes a plan, another hands its diff to a person, she picks it up and compares two versions. Agent and machine names are labels. Nothing on this page writes or sends anything.
+      </p>
+      <p class="demo-intro-get" data-role="demo-intro-get">
+        <strong>How to get it:</strong> you run your own hub from source. The repository opens at launch.
+      </p>
+    </header>
     <div id="replay"></div>
     <div id="app"></div>
     <script type="module" src="/src/demo.ts"></script>

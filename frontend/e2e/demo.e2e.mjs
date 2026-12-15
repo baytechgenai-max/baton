@@ -8,7 +8,8 @@
 //
 // Each step opens as a deep link (?step=N&play=0) and is checked through the gallery's
 // data-role contract: the right artifact open, the inbox count, the pickup record, the
-// compare bar, and no write action anywhere. It also checks that the page makes no
+// compare bar, and no write action anywhere. The intro above the replay (what Baton is,
+// what the replay is, how to get it) is checked at 1280 px and at 390 px, light and dark. It also checks that the page makes no
 // request outside its own origin and that autoplay reaches step 2 by itself.
 import assert from 'node:assert/strict';
 import { createReadStream } from 'node:fs';
@@ -83,6 +84,40 @@ try {
   const shot = async (step) => {
     if (shots) await page.screenshot({ path: path.join(shots, `demo-step-${step}.png`) });
   };
+
+  // 0. The intro says what Baton is, what the replay is, and how to get it, before the replay.
+  const intro = async (where) => {
+    const box = page.locator('[data-role="demo-intro"]');
+    assert.ok(await box.isVisible(), `${where}: the intro is visible`);
+    const said = (await box.innerText()).replace(/\s+/g, ' ');
+    assert.match(said, /Baton is a self-hosted handoff space where people and coding agents publish work, hand it to someone, and see who picked it up\./, `${where}: says what Baton is`);
+    assert.match(said, /read-only replay of a scripted story recorded from a real Baton hub on one machine/, `${where}: says what the replay is`);
+    assert.match(said, /Agent and machine names are labels\./, `${where}: names are labels`);
+    assert.match(said, /How to get it: you run your own hub from source\. The repository opens at launch\./, `${where}: says how to get it`);
+    assert.doesNotMatch(said, /npm (i|install)\b|npx /, `${where}: no install line before there is a package`);
+    const top = await box.boundingBox();
+    const bar = await page.locator('[data-role="replay"]').boundingBox();
+    assert.ok(top && bar && top.y < bar.y, `${where}: the intro sits above the replay`);
+    assert.ok(top.y + top.height <= page.viewportSize().height, `${where}: the intro fits in the first screen`);
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(wide <= 0, `${where}: no sideways scroll (${wide}px too wide)`);
+  };
+  await open(1);
+  await intro('desktop');
+  // At phone width the gallery shows the open artifact alone (the list is one tap back).
+  const openPhone = async (query) => {
+    await page.goto(`${base}?step=1&play=0${query}`);
+    await page.waitForSelector('body[data-step="1"]');
+    await page.waitForSelector('[data-role="detail-title"]');
+  };
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openPhone('');
+  await intro('390px');
+  if (shots) await page.screenshot({ path: path.join(shots, 'demo-phone.png') });
+  await openPhone('&theme=dark');
+  await intro('390px dark');
+  if (shots) await page.screenshot({ path: path.join(shots, 'demo-phone-dark.png') });
+  await page.setViewportSize({ width: 1280, height: 800 });
 
   // 1. Publish: the plan, with its provenance.
   await open(1);
