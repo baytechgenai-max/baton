@@ -137,6 +137,7 @@ Benchmark, 2026-12-11 on the development laptop (numbers move with machine load;
   - **Leak test:** `infra/check-demo.mjs` (tokens, invite links, loopback, local paths, user name, the run's own secrets), in the export and on the live download.
   - **Tests:** frontend 64 → 70 (`static-source.test.ts`; 2 mutants killed); `npm run test:demo -w frontend` (local or `--url`), not in the gate.
   - **Release:** `CHANGELOG.md` (0.1.0, unreleased); the CI publish job `.github/workflows/release.yml`; `infra/check-version.mjs` (in `check:pack`); `infra/set-org.mjs <org> --write` for the org rename. Review section 5.
+- **2026-12-15 — host steps and interview kit (docs only)** ([log](logs/2026-12-15-hosts-and-interviews.md)): README "Use it in your chat app" (Claude Desktop and VS Code through `mcp-config`; Claude web and ChatGPT not available, the gateway needs a bearer header; DeepSeek Harness core shows no view, `dsh-mcp-apps` limits). Marked not yet run in those apps. `docs/USER_INTERVIEWS.md` is the V3 interview kit with an empty results table.
 
 ## Latest loop
 

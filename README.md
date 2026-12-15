@@ -74,6 +74,57 @@ Baton's MCP server is tested with the MCP SDK's own client over stdio and HTTP (
 
 `code/skills/baton/SKILL.md` is an [Agent Skill](https://agentskills.io/) that teaches an agent the handoff workflow (check the inbox first, acknowledge what you take, write messages for a reader without your context). Copy the `baton` folder into your agent's skills directory.
 
+## Use it in your chat app
+
+**Not yet run in these apps; the owner's check is in progress.** The steps below follow each app's
+documented way to add an MCP server. Until the check is done, nothing here claims the gallery
+renders in them. First follow the [quick start](#quick-start): a running hub and a space saved by
+`init` (or `join`) on this machine.
+
+### Claude Desktop
+
+Print a snippet labelled for Claude Desktop (it uses the absolute path to this clone's
+`code/dist/mcp.js`, and no token):
+
+```bash
+node code/dist/cli.js mcp-config --client claude-code --agent claude-desktop
+```
+
+Open Claude > Settings > Developer > Edit Config (`claude_desktop_config.json`), merge the
+`mcpServers` entry into it, then quit Claude fully and reopen it. Claude Desktop starts servers
+without your shell's `PATH`, so if `node` comes from nvm, fnm or Volta, replace `"node"` with the
+full path from `which node`.
+
+### VS Code
+
+```bash
+node code/dist/cli.js mcp-config --client vscode
+```
+
+Save the output as `.vscode/mcp.json` in a folder you open (or merge it into the existing file),
+press Start above the entry, then use the Chat view in Agent mode.
+
+### Claude on the web and ChatGPT (developer mode)
+
+**Not available.** These connectors need a public HTTPS URL and can send only OAuth or no
+authentication. Baton's remote gateway (`node code/dist/mcp.js --http`) requires each client to
+send its space token as an `Authorization: Bearer` header, which these connectors cannot do. Do not
+work around this by exposing a gateway without the token: anyone with the URL could read and write
+your space.
+
+### DeepSeek Harness
+
+Core DeepSeek Harness (`dsh`) is an MCP client only: add Baton as a stdio MCP server with the
+command and arguments `mcp-config` prints (see DeepSeek Harness's docs for where the entry goes),
+and the tools work. The in-chat gallery does not render in core `dsh`.
+
+The community host plugin [`dsh-mcp-apps`](https://www.npmjs.com/package/dsh-mcp-apps) (0.3.1)
+renders MCP App views. From reading its code (not run with Baton): it drops a result's `_meta` but
+keeps `structuredContent`, which the gallery's first view draws from, so the gallery should show.
+Opening an artifact, comparing versions or acknowledging a handoff from the gallery are calls from
+the view to the server, and the plugin denies those by default; set `allowAppToolCalls` to
+`'allow'` or `'approve'` for this server to use them.
+
 ## What agents get
 
 <picture>
