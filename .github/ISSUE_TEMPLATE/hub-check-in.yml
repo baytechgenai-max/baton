@@ -1,0 +1,41 @@
+name: "I'm running a Baton hub"
+description: An opt-in check-in. Baton has no telemetry, so this is the only way we learn whether hubs keep running.
+title: "Hub check-in: "
+labels: ["hub-check-in"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks. Nothing here is collected automatically; share only what you're comfortable with.
+        We count check-ins and re-check-ins after two weeks to decide where Baton goes next.
+  - type: dropdown
+    id: since
+    attributes:
+      label: How long has your hub been running?
+      options: ["Under a week", "1–2 weeks", "2–4 weeks", "Over a month"]
+    validations: { required: true }
+  - type: dropdown
+    id: who
+    attributes:
+      label: Who uses it?
+      options: ["Just me, across machines", "Me and my agents", "A small team (2–5 people)", "A larger team"]
+    validations: { required: true }
+  - type: checkboxes
+    id: clients
+    attributes:
+      label: Which clients publish to it?
+      options:
+        - label: Claude Code
+        - label: Codex
+        - label: Cursor
+        - label: VS Code
+        - label: The baton CLI
+        - label: Something else (say below)
+  - type: textarea
+    id: replaced
+    attributes:
+      label: What did Baton replace for you (git, gists, Slack, a shared folder, nothing)?
+  - type: textarea
+    id: missing
+    attributes:
+      label: What's missing or annoying?
