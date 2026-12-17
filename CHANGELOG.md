@@ -21,6 +21,8 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
 - `baton-mcp`: an MCP server with ten tools (`baton_publish`, `baton_fetch`, `baton_list`, `baton_inbox`, `baton_ack`, `baton_history`, `baton_share`, `baton_delete`, `baton_space`, `baton_gallery`), over stdio or as a remote HTTP gateway (4 MB body limit).
 - An MCP App: the gallery renders inside the chat through the host, with no token in the frame.
 - `baton` CLI: `init`, `join`, `push`, `pull`, `ls`, `history`, `inbox`, `ack`, `share`, `watch`, `rm`, `whoami`, `version` and `mcp-config` for Claude Code, Codex, Cursor and VS Code.
+- `baton up`: the hub and the remote MCP gateway in one process, bound to the LAN, with space creation locked by an admin token and links (browser, `claude mcp add --transport http`, Codex, `baton join`) that name the LAN address. `baton-agent` now depends on `baton-hub` for this; the hub is loaded only by `up`.
+- Resumable handoffs: `baton handoff` and `baton_publish` with `code_from` attach a checkout's code state (base commit on the remote, unpushed commits, uncommitted changes; files named like secrets left out); `baton resume` rebuilds it on a new branch, checks a working-tree hash against the sender's, and acknowledges.
 - An Agent Skill (`skills/baton/SKILL.md`).
 
 ### baton-protocol
