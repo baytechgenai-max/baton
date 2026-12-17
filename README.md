@@ -17,6 +17,10 @@ Every artifact records three things about its publisher: the **user**, the **age
 
 ## See it in motion
 
+<img src="docs/demo-clip.gif" alt="A 13-second clip of the browser demo's replay: Claude Code publishes a plan, Codex hands a diff to maya and it lands in her For me inbox, she picks it up, version 2 of the plan arrives, and the compare view marks the changed lines" width="760">
+
+_A 13-second clip, recorded from the browser demo's replay; in a chat app the gallery looks the same but has not been recorded in a real host yet. [mp4](docs/demo-clip.mp4); remake it with `frontend/e2e/record-clip.mjs` and `frontend/e2e/cut-clip.sh`. The longer walkthrough below runs against a local hub._
+
 <img src="docs/demo.gif" alt="A 55-second demo: an invite link opens the gallery, a handed-off plan shows its addressee and pickup, two versions are compared, and a task published from another machine appears live" width="760">
 
 The 55-second recording ([mp4](docs/demo.mp4); recorded 2026-12-15 from a throwaway local hub; the people, agents and machines in it are labels) walks through a seeded space: an invite link opens the gallery, every artifact shows its user, agent and machine, a handoff is read and acknowledged, two versions are compared, and a task published from another machine arrives live. Regenerate it with `npm run demo:video` (needs Google Chrome and ffmpeg).
