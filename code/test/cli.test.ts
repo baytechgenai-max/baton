@@ -51,6 +51,8 @@ test('init creates a space and saves a private config', async () => {
   const line = res.stdout.split('\n').find((l) => l.includes('#t=bt_'));
   assert.ok(line, res.stdout);
   invite = line.slice(line.indexOf('http')).trim();
+  // The test hub is on loopback, so init warns that the link works on this machine only.
+  assert.ok(res.stdout.includes('only works on this machine'), res.stdout);
   const mode = (await stat(path.join(dir, 'alice.json'))).mode & 0o777;
   assert.equal(mode, 0o600);
   const who = await baton('alice.json', ['whoami']);

@@ -105,6 +105,16 @@ function isText(data: Buffer): boolean {
   }
 }
 
+/** True when a URL points at this machine only (127.0.0.0/8, ::1, localhost). */
+function isLoopback(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.replace(/^\[|\]$/g, '');
+    return host === 'localhost' || host === '::1' || /^127\./.test(host);
+  } catch {
+    return false;
+  }
+}
+
 function show(data: unknown, text: string): void {
   console.log(values.json ? JSON.stringify(data, null, 2) : text);
 }
@@ -285,6 +295,9 @@ async function main(): Promise<void> {
           `  ${made.read_invite_url}`,
           '',
           'On another machine: baton join <invite-url>',
+          ...(isLoopback(made.invite_url)
+            ? ['', 'Note: this link names a loopback address, so it only works on this machine. To invite another machine, run `baton up` (hub on the LAN) or set BATON_PUBLIC_URL on the hub.']
+            : []),
         ].join('\n'),
       );
       return;
