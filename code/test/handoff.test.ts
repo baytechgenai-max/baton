@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import { captureCodeState, cleanRemote, parseHandoff, renderHandoff, resumeHandoff, sameRemote } from '../src/handoff.js';
+
+/**
+ * Resumable handoffs against real git: a bare "origin", the sender's clone with pushed,
+ * unpushed and uncommitted work, and a receiver's fresh clone that rebuilds it.
+ */
+
+let dir = '';
+let origin = '';
+let sender = '';
+
+const ENV = {
+  GIT_AUTHOR_NAME: 'Test',
+  GIT_AUTHOR_EMAIL: 'test@example.invalid',
+  GIT_COMMITTER_NAME: 'Test',
+  GIT_COMMITTER_EMAIL: 'test@example.invalid',
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+};
+Object.assign(process.env, ENV);
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...ENV }, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+}
+
+async function clone(name: string): Promise<string> {
+  const to = path.join(dir, name);
+  git(dir, 'clone', '--quiet', origin, to);
+  return to;
+}
+
+before(async () => {
+  dir = await mkdtemp(path.join(os.tmpdir(), 'baton-handoff-test-'));
+  origin = path.join(dir, 'origin.git');
+  git(dir, 'init', '--quiet', '--bare', '-b', 'main', origin);
+  sender = await clone('sender');
+  await writeFile(path.join(sender, 'app.js'), 'console.log(1);\n');
+  await writeFile(path.join(sender, '.gitignore'), 'node_modules/\n');
+  git(sender, 'add', '-A');
+  git(sender, 'commit', '--quiet', '-m', 'base');
+  git(sender, 'push', '--quiet', 'origin', 'HEAD:main');
+  git(sender, 'branch', '--quiet', '--set-upstream-to=origin/main');
+
+  // Unpushed commit.
+  await writeFile(path.join(sender, 'app.js'), 'console.log(2);\n');
+  git(sender, 'commit', '--quiet', '-am', 'step one');
+  // Uncommitted: a staged edit, an unstaged edit, untracked text with a code fence, a binary, a secret, an ignored file.
+  await writeFile(path.join(sender, 'app.js'), 'console.log(3);\n// still to do\n');
+  await mkdir(path.join(sender, 'docs'));
+  await writeFile(path.join(sender, 'docs', 'notes.md'), 'Plan\n\n```js\nrun()\n```\n````\nfour\n````\n');
+  git(sender, 'add', 'docs/notes.md');
+  await writeFile(path.join(sender, 'docs', 'notes.md'), 'Plan v2\n\n```js\nrun()\n```\n````\nfour\n````\n');
+  await writeFile(path.join(sender, 'logo.bin'), Buffer.from([0, 1, 2, 255, 0, 10, 13, 10]));
+  await writeFile(path.join(sender, '.env'), 'TOKEN=secret\n');
+  await mkdir(path.join(sender, 'node_modules'));
+  await writeFile(path.join(sender, 'node_modules', 'x.js'), 'ignored\n');
+});
+
+after(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('the code state survives render and parse, and a fresh clone rebuilds the exact tree', async () => {
+  const captured = await captureCodeState(sender);
+  const s = captured.state;
+  assert.equal(s.branch, 'main');
+  assert.equal(s.base_ref, 'origin/main');
+  assert.equal(s.commits, 1);
+  assert.deepEqual(s.files, ['app.js', 'docs/notes.md', 'logo.bin']);
+  assert.deepEqual(s.skipped, ['.env']);
+  assert.ok(!captured.workPatch.includes('TOKEN=secret'), 'the secret file is not carried');
+  assert.ok(!captured.workPatch.includes('ignored'), 'ignored files are not carried');
+  // Capturing reads only: the sender's index and files are untouched.
+  assert.equal(git(sender, 'diff', '--cached', '--name-only'), 'docs/notes.md');
+
+  const md = renderHandoff({ name: 'handoff/main', note: 'Finish the TODO in app.js.', captured });
+  assert.ok(md.includes('Finish the TODO in app.js.'));
+  assert.ok(md.includes('baton resume handoff/main'));
+  const parsed = parseHandoff(md);
+  assert.ok(parsed);
+  assert.deepEqual(parsed.state, s);
+  assert.equal(parsed.commitsPatch, captured.commitsPatch);
+  assert.equal(parsed.workPatch, captured.workPatch);
+
+  const receiver = await clone('receiver');
+  const res = await resumeHandoff(receiver, parsed, 'baton/main');
+  assert.equal(res.matches, true, res.warnings.join('; '));
+  assert.equal(res.tree, s.tree);
+  assert.deepEqual(res.warnings, []);
+  assert.equal(git(receiver, 'rev-parse', '--abbrev-ref', 'HEAD'), 'baton/main');
+  assert.equal(git(receiver, 'log', '-1', '--format=%s'), 'step one');
+  assert.equal(await readFile(path.join(receiver, 'app.js'), 'utf8'), 'console.log(3);\n// still to do\n');
+  assert.deepEqual(await readFile(path.join(receiver, 'logo.bin')), Buffer.from([0, 1, 2, 255, 0, 10, 13, 10]));
+  assert.equal(existsSync(path.join(receiver, '.env')), false);
+});
+
+test('resume refuses a dirty checkout and an unknown base, and leaves the checkout as it was', async () => {
+  const captured = await captureCodeState(sender);
+  const receiver = await clone('receiver-dirty');
+  await writeFile(path.join(receiver, 'app.js'), 'local edit\n');
+  await assert.rejects(resumeHandoff(receiver, captured, 'baton/x'), /uncommitted changes/);
+  git(receiver, 'checkout', '--', 'app.js');
+
+  const bogus = { ...captured, state: { ...captured.state, base: 'f'.repeat(40) } };
+  await assert.rejects(resumeHandoff(receiver, bogus, 'baton/y'), /needs to push|not in this checkout/);
+
+  // A patch that cannot apply: the branch is removed and the old one checked out again.
+  const broken = { ...captured, workPatch: 'diff --git a/nope b/nope\n--- a/nope\n+++ b/nope\n@@ -1 +1 @@\n-a\n+b\n' };
+  await assert.rejects(resumeHandoff(receiver, broken, 'baton/z'), /did not apply/);
+  assert.equal(git(receiver, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(git(receiver, 'branch', '--list', 'baton/z'), '');
+  assert.equal(git(receiver, 'status', '--porcelain'), '');
+});
+
+test('remote URLs lose their credentials and compare by host and path', () => {
+  assert.equal(cleanRemote('https://user:ghp_secret@github.com/a/b.git'), 'https://github.com/a/b.git');
+  assert.equal(cleanRemote('git@github.com:a/b.git'), 'git@github.com:a/b.git');
+  assert.ok(sameRemote('git@github.com:A/b.git', 'https://github.com/a/b'));
+  assert.ok(!sameRemote('https://github.com/a/b', 'https://github.com/a/c'));
+  assert.equal(parseHandoff('# just a note\n'), null);
+});
+
+test('a checkout with nothing to carry still hands off its commit', async () => {
+  const quiet = await clone('quiet');
+  const captured = await captureCodeState(quiet);
+  assert.equal(captured.state.commits, 0);
+  assert.equal(captured.workPatch, '');
+  assert.equal(captured.state.base, git(quiet, 'rev-parse', 'HEAD'));
+  const md = renderHandoff({ name: 'n', note: '', captured });
+  assert.ok(!md.includes('<!-- baton:work -->'));
+  assert.deepEqual(parseHandoff(md)?.state, captured.state);
+});

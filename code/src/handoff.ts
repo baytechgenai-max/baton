@@ -1,0 +1,318 @@
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+/**
+ * Resumable handoffs: the code state that travels with a handoff note.
+ *
+ * `captureCodeState` reads a git checkout and returns what another machine needs to
+ * rebuild the exact working tree: the commit it starts from (one that is on a remote),
+ * the commits made since as `git format-patch` output, and every uncommitted change
+ * (staged, unstaged and untracked) as one binary-safe patch. `renderHandoff` writes it
+ * as a markdown artifact a person can read and any agent can follow by hand (the git
+ * commands are in it); `parseHandoff` and `resumeHandoff` replay it with git.
+ *
+ * Both sides record a tree hash of the full working tree, computed with a throwaway
+ * index, so the receiver can prove it rebuilt byte for byte what the sender had.
+ */
+
+export interface CodeState {
+  v: 1;
+  /** `origin` URL with any credentials removed, or "" when there is no remote. */
+  remote: string;
+  branch: string;
+  /** Sender's HEAD commit. */
+  head: string;
+  /** Commit the receiver starts from: where HEAD meets the remote (upstream or origin's default branch). */
+  base: string;
+  /** The remote ref `base` was taken from, e.g. "origin/main"; "" if HEAD has no remote counterpart. */
+  base_ref: string;
+  /** Commits between base and HEAD, carried as patches. */
+  commits: number;
+  /** Tree hash of the sender's whole working tree (tracked + untracked, .gitignore respected, skipped files left out). */
+  tree: string;
+  /** Changed or new files carried in the work patch. */
+  files: string[];
+  /** Untracked files left out because their names suggest secrets. */
+  skipped: string[];
+}
+
+export interface CapturedState {
+  state: CodeState;
+  commitsPatch: string;
+  workPatch: string;
+}
+
+/** Largest total patch carried in one handoff (commits + working tree). Bigger: commit and push instead. */
+export const MAX_PATCH_BYTES = 5 * 1024 * 1024;
+
+/** Untracked files never carried: names that usually hold credentials. */
+const SECRET_NAME = /(^|\/)(\.env(\..*)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|\.npmrc|\.netrc|credentials(\.json)?)$/i;
+
+interface GitResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+function git(cwd: string, args: string[], opts: { input?: string; env?: NodeJS.ProcessEnv; okCodes?: number[] } = {}): Promise<GitResult> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      'git',
+      args,
+      { cwd, env: { ...process.env, ...opts.env, GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' },
+      (err, stdout, stderr) => {
+        const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? ((err as { code: number }).code) : -1) : 0;
+        if (code === -1) {
+          reject(new Error((err as NodeJS.ErrnoException).code === 'ENOENT' ? 'git is not installed or not on PATH.' : String(err?.message)));
+          return;
+        }
+        if (code !== 0 && !(opts.okCodes ?? []).includes(code)) {
+          reject(new Error(`git ${args[0]} failed: ${(stderr || stdout).trim().split('\n').slice(-3).join(' ')}`));
+          return;
+        }
+        resolve({ code, stdout, stderr });
+      },
+    );
+    if (opts.input !== undefined) child.stdin?.end(opts.input);
+  });
+}
+
+async function maybe(cwd: string, args: string[]): Promise<string> {
+  try {
+    return (await git(cwd, args)).stdout.trim();
+  } catch {
+    return '';
+  }
+}
+
+/** Remove user:password@ from a remote URL; keep scp-style `git@host:path` as is. */
+export function cleanRemote(url: string): string {
+  try {
+    const u = new URL(url);
+    if (u.username || u.password) {
+      u.username = '';
+      u.password = '';
+    }
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
+
+/** Compare two remotes by host and path, ignoring scheme, user, `.git` and trailing slashes. */
+export function sameRemote(a: string, b: string): boolean {
+  const norm = (s: string): string => {
+    let t = s.trim().replace(/\.git\/?$/, '').replace(/\/+$/, '');
+    const scp = /^[\w.-]+@([\w.-]+):(.*)$/.exec(t);
+    if (scp) return `${scp[1]}/${scp[2]}`.toLowerCase();
+    try {
+      const u = new URL(t);
+      t = u.protocol === 'file:' ? u.pathname : `${u.host}${u.pathname}`;
+    } catch {
+      // A plain path.
+    }
+    return t.replace(/\/+$/, '').toLowerCase();
+  };
+  return norm(a) === norm(b);
+}
+
+/**
+ * Hash the whole working tree (tracked files as they are on disk plus untracked ones,
+ * .gitignore respected) without touching the real index: a throwaway index is filled
+ * from HEAD and `git add -A`, then written as a tree.
+ */
+async function workingTree(repo: string, exclude: string[]): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'baton-index-'));
+  const env = { GIT_INDEX_FILE: path.join(dir, 'index') };
+  try {
+    await git(repo, ['read-tree', 'HEAD'], { env });
+    await git(repo, ['add', '-A', '--', '.', ...exclude.map((f) => `:(exclude,literal)${f}`)], { env });
+    return (await git(repo, ['write-tree'], { env })).stdout.trim();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+export async function captureCodeState(repoDir: string): Promise<CapturedState> {
+  const inside = await maybe(repoDir, ['rev-parse', '--show-toplevel']);
+  if (!inside) throw new Error(`${repoDir} is not inside a git checkout.`);
+  const repo = inside;
+  const head = await maybe(repo, ['rev-parse', 'HEAD']);
+  if (!head) throw new Error('The repository has no commits yet; commit once before handing off.');
+  const branch = (await maybe(repo, ['rev-parse', '--abbrev-ref', 'HEAD'])) || 'HEAD';
+  const remote = cleanRemote(await maybe(repo, ['remote', 'get-url', 'origin']));
+
+  // Where the receiver starts: the newest commit that is also on the remote.
+  let baseRef = await maybe(repo, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
+  if (!baseRef) {
+    const originHead = await maybe(repo, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
+    baseRef = originHead || ((await maybe(repo, ['rev-parse', '--verify', '--quiet', 'origin/main'])) ? 'origin/main' : '');
+    if (!baseRef && (await maybe(repo, ['rev-parse', '--verify', '--quiet', 'origin/master']))) baseRef = 'origin/master';
+  }
+  const base = baseRef ? (await maybe(repo, ['merge-base', 'HEAD', baseRef])) || head : head;
+  if (!baseRef) baseRef = '';
+
+  const commitsPatch = base === head ? '' : (await git(repo, ['format-patch', '--stdout', '--binary', '--no-signature', `${base}..HEAD`])).stdout;
+  const commits = base === head ? 0 : Number(await maybe(repo, ['rev-list', '--count', `${base}..HEAD`])) || 0;
+
+  // Uncommitted work: tracked changes against HEAD, then each untracked file as a new file.
+  const tracked = (await git(repo, ['diff', '--binary', '--no-ext-diff', '--no-color', 'HEAD'])).stdout;
+  const untrackedAll = (await git(repo, ['ls-files', '--others', '--exclude-standard', '-z'])).stdout.split('\0').filter(Boolean);
+  const skipped = untrackedAll.filter((f) => SECRET_NAME.test(f));
+  const untracked = untrackedAll.filter((f) => !SECRET_NAME.test(f));
+  let workPatch = tracked;
+  for (const file of untracked) {
+    const res = await git(repo, ['diff', '--binary', '--no-ext-diff', '--no-color', '--no-index', '--', '/dev/null', file], { okCodes: [1] });
+    workPatch += res.stdout;
+  }
+  const changed = (await git(repo, ['diff', '--name-only', '-z', 'HEAD'])).stdout.split('\0').filter(Boolean);
+  const files = [...new Set([...changed, ...untracked])].sort();
+
+  const bytes = Buffer.byteLength(commitsPatch) + Buffer.byteLength(workPatch);
+  if (bytes > MAX_PATCH_BYTES) {
+    throw new Error(
+      `The code state is ${(bytes / 1024 / 1024).toFixed(1)} MB of patches (limit ${MAX_PATCH_BYTES / 1024 / 1024} MB). Commit and push the work, then hand off again.`,
+    );
+  }
+  const tree = await workingTree(repo, skipped);
+  return {
+    state: { v: 1, remote, branch, head, base, base_ref: baseRef, commits, tree, files, skipped },
+    commitsPatch,
+    workPatch,
+  };
+}
+
+function fence(body: string): string {
+  let longest = 2;
+  for (const m of body.matchAll(/`{3,}/g)) longest = Math.max(longest, m[0].length);
+  return '`'.repeat(longest + 1);
+}
+
+const MARK = 'baton-handoff:v1';
+
+/** The handoff as markdown: the note first, then resume steps, then the patches. */
+export function renderHandoff(input: { name: string; note: string; captured: CapturedState }): string {
+  const { state, commitsPatch, workPatch } = input.captured;
+  const header = JSON.stringify(state).replace(/--/g, '-\\u002d');
+  const short = (sha: string): string => sha.slice(0, 12);
+  const lines: string[] = [`<!-- ${MARK} ${header} -->`, '', input.note.trim() || '_No note was written for this handoff._', '', '## Code state', ''];
+  lines.push(`| | |`, `| --- | --- |`);
+  lines.push(`| Repository | ${state.remote ? `\`${state.remote}\`` : '(no remote)'} |`);
+  lines.push(`| Branch | \`${state.branch}\` |`);
+  lines.push(`| Starts from | \`${short(state.base)}\`${state.base_ref ? ` (on \`${state.base_ref}\`)` : ' (not known to be on a remote)'} |`);
+  lines.push(`| Unpushed commits | ${state.commits} |`);
+  lines.push(`| Uncommitted files | ${state.files.length}${state.files.length ? `: ${state.files.slice(0, 20).map((f) => `\`${f}\``).join(', ')}${state.files.length > 20 ? ', ...' : ''}` : ''} |`);
+  if (state.skipped.length) lines.push(`| Left out (may hold secrets) | ${state.skipped.map((f) => `\`${f}\``).join(', ')} |`);
+  lines.push(`| Working tree | \`${short(state.tree)}\` |`);
+  lines.push('', '## Resume', '');
+  lines.push(`With Baton, from a clean checkout of the same repository: \`baton resume ${input.name}\`.`, '');
+  lines.push('By hand: save the two patch blocks below as `commits.patch` and `work.patch`, then:', '');
+  const cmds = [`git fetch origin`, `git switch -c resume/${state.branch.replace(/[^\w./-]/g, '-')} ${state.base}`];
+  if (commitsPatch) cmds.push('git am --keep-cr commits.patch');
+  if (workPatch) cmds.push('git apply --binary work.patch');
+  lines.push('```sh', ...cmds, '```', '');
+  if (commitsPatch) {
+    const f = fence(commitsPatch);
+    lines.push('## Commits', '', '<!-- baton:commits -->', `${f}diff`, commitsPatch.replace(/\n$/, ''), f, '');
+  }
+  if (workPatch) {
+    const f = fence(workPatch);
+    lines.push('## Uncommitted changes', '', '<!-- baton:work -->', `${f}diff`, workPatch.replace(/\n$/, ''), f, '');
+  }
+  return lines.join('\n');
+}
+
+function block(md: string, marker: string): string {
+  const at = md.indexOf(`<!-- ${marker} -->\n`);
+  if (at < 0) return '';
+  const start = at + marker.length + 10;
+  const open = /^(`{3,})diff\n/.exec(md.slice(start));
+  if (!open) return '';
+  const bodyStart = start + open[0].length;
+  const close = md.indexOf(`\n${open[1]}\n`, bodyStart - 1);
+  const end = close < 0 ? md.lastIndexOf(`\n${open[1]}`) : close;
+  if (end < bodyStart - 1) return '';
+  return md.slice(bodyStart, end) + '\n';
+}
+
+/** Read a handoff written by `renderHandoff`; null if the text is not one. */
+export function parseHandoff(md: string): CapturedState | null {
+  const m = new RegExp(`<!-- ${MARK} (\\{.*?\\}) -->`).exec(md);
+  if (!m) return null;
+  let state: CodeState;
+  try {
+    state = JSON.parse(m[1]) as CodeState;
+  } catch {
+    return null;
+  }
+  if (state.v !== 1 || !/^[0-9a-f]{40,64}$/.test(state.base)) return null;
+  return { state, commitsPatch: block(md, 'baton:commits'), workPatch: block(md, 'baton:work') };
+}
+
+export interface ResumeResult {
+  branch: string;
+  /** Commits applied on top of the base. */
+  commits: number;
+  /** Files written from the work patch. */
+  files: number;
+  /** The rebuilt working tree hashes to the same tree as the sender's. */
+  matches: boolean;
+  tree: string;
+  warnings: string[];
+}
+
+/**
+ * Rebuild the sender's working tree in `repoDir` on a new branch. Refuses to touch a
+ * checkout with uncommitted changes, and never fetches from anywhere but `origin`.
+ */
+export async function resumeHandoff(repoDir: string, captured: CapturedState, branch: string): Promise<ResumeResult> {
+  const { state, commitsPatch, workPatch } = captured;
+  const repo = await maybe(repoDir, ['rev-parse', '--show-toplevel']);
+  if (!repo) throw new Error(`${repoDir} is not inside a git checkout. Clone ${state.remote || 'the repository'} first.`);
+  const warnings: string[] = [];
+  const here = cleanRemote(await maybe(repo, ['remote', 'get-url', 'origin']));
+  if (state.remote && here && !sameRemote(state.remote, here)) {
+    warnings.push(`This checkout's origin (${here}) is not the sender's (${state.remote}).`);
+  }
+  if ((await git(repo, ['status', '--porcelain'])).stdout.trim()) {
+    throw new Error('This checkout has uncommitted changes. Commit or stash them, or resume in a fresh clone.');
+  }
+  if (await maybe(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])) {
+    throw new Error(`Branch ${branch} already exists. Pass --branch <new-name>.`);
+  }
+  let found = (await git(repo, ['cat-file', '-e', `${state.base}^{commit}`], { okCodes: [1, 128] })).code === 0;
+  if (!found && here) {
+    await git(repo, ['fetch', '--quiet', 'origin'], { okCodes: [1, 128] });
+    found = (await git(repo, ['cat-file', '-e', `${state.base}^{commit}`], { okCodes: [1, 128] })).code === 0;
+  }
+  if (!found) {
+    throw new Error(`Commit ${state.base.slice(0, 12)} is not in this checkout or its origin. The sender needs to push ${state.base_ref || 'it'} first.`);
+  }
+  const before = (await git(repo, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
+  await git(repo, ['switch', '--quiet', '-c', branch, state.base]);
+  try {
+    if (commitsPatch) {
+      const am = await git(repo, ['am', '--quiet', '--keep-cr', '--committer-date-is-author-date'], { input: commitsPatch, okCodes: [1, 128] });
+      if (am.code !== 0) {
+        await git(repo, ['am', '--abort'], { okCodes: [1, 128] });
+        throw new Error(`The commits did not apply: ${(am.stderr || am.stdout).trim().split('\n').slice(0, 3).join(' ')}`);
+      }
+    }
+    if (workPatch) {
+      const applied = await git(repo, ['apply', '--binary', '--whitespace=nowarn', '-'], { input: workPatch, okCodes: [1, 128] });
+      if (applied.code !== 0) throw new Error(`The uncommitted changes did not apply: ${applied.stderr.trim().split('\n').slice(0, 3).join(' ')}`);
+    }
+  } catch (err) {
+    // Leave the checkout as it was: back to the old branch, new branch removed.
+    await git(repo, ['reset', '--quiet', '--hard'], { okCodes: [1, 128] });
+    await git(repo, ['clean', '-fdq'], { okCodes: [1, 128] });
+    await git(repo, ['switch', '--quiet', before === 'HEAD' ? state.base : before], { okCodes: [1, 128] });
+    await git(repo, ['branch', '-D', '--quiet', branch], { okCodes: [1, 128] });
+    throw err;
+  }
+  const tree = await workingTree(repo, []);
+  if (tree !== state.tree) warnings.push(`The rebuilt working tree (${tree.slice(0, 12)}) differs from the sender's (${state.tree.slice(0, 12)}).`);
+  return { branch, commits: state.commits, files: state.files.length, matches: tree === state.tree, tree, warnings };
+}

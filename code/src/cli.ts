@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -8,6 +9,9 @@ import { HubClient, HubError } from './client.js';
 import type { ArtifactEvent } from 'baton-protocol';
 import type { ArtifactMeta } from './client.js';
 import { configPath, loadConfig, parseInvite, writeConfigFile } from './config.js';
+import { captureCodeState, parseHandoff, renderHandoff, resumeHandoff } from './handoff.js';
+import { joinSnippets, up } from './up.js';
+import { onShutdown } from './shutdown.js';
 import { artifactLine, humanSize, readUpload, whoLabel } from './server.js';
 import { SseParser } from './sse.js';
 import { VERSION } from './version.js';
@@ -18,11 +22,20 @@ const HELP = [
   'Usage: baton <command> [options]',
   '',
   'Setup',
+  '  up [name]              start a hub and MCP gateway on this machine, reachable over the LAN, and print',
+  '                         links a second person or agent can use at once [--for NAME] [--port 8787]',
+  '                         [--mcp-port 8788] [--host 0.0.0.0] [--public-host ADDR] [--data DIR]',
   '  init [name]            create a space on the hub and save it as your default',
   '  join <invite-url>      join a space someone invited you to',
   '  whoami                 show the space, your identity and its members',
   '  mcp-config             print the MCP client config snippet for this machine',
   '                         [--client claude-code|codex|cursor|vscode] [--agent NAME] [--remote https://host/mcp]',
+  '',
+  'Handoffs that carry code',
+  '  handoff [note-file]    hand off with this checkout\'s code state: unpushed commits and uncommitted',
+  '                         changes as patches  [--to WHO] [-m NOTE] [--name N] [--repo DIR]',
+  '  resume <name|id>       rebuild that code state here on a new branch and acknowledge the handoff',
+  '                         [--repo DIR] [--branch NAME]',
   '',
   'Artifacts',
   '  push <file>            publish a file          [--name N] [--to WHO] [-m MSG] [-t TAG]...',
@@ -64,6 +77,14 @@ const { values, positionals } = parseArgs({
     remote: { type: 'string' },
     client: { type: 'string' },
     force: { type: 'boolean', short: 'f' },
+    for: { type: 'string' },
+    port: { type: 'string' },
+    'mcp-port': { type: 'string' },
+    host: { type: 'string' },
+    'public-host': { type: 'string' },
+    data: { type: 'string' },
+    repo: { type: 'string' },
+    branch: { type: 'string' },
     json: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' },
   },
@@ -124,6 +145,123 @@ async function main(): Promise<void> {
   switch (cmd) {
     case 'version': {
       console.log(VERSION);
+      return;
+    }
+
+    case 'up': {
+      const port = (flag: string | undefined, fallback: number): number => {
+        if (flag === undefined) return fallback;
+        const n = Number(flag);
+        if (!Number.isInteger(n) || n < 0 || n > 65535) throw new Error(`Not a port: ${flag}`);
+        return n;
+      };
+      const state = await up({
+        dataDir: path.resolve(values.data ?? process.env.BATON_DATA_DIR ?? path.join(os.homedir(), '.baton', 'hub')),
+        port: port(values.port, 8787),
+        mcpPort: port(values['mcp-port'], 8788),
+        host: values.host,
+        publicHost: values['public-host'],
+        name: values.name ?? rest[0],
+      });
+      // This machine's own agents and CLI talk to the hub directly.
+      const file = await writeConfigFile({ hub: state.localHub, token: state.token, ...givenIdentity() });
+      const who = values.for ?? 'teammate';
+      const join = joinSnippets(state, who);
+      const mcpEntry = fileURLToPath(new URL('./mcp.js', import.meta.url));
+      if (values.json) {
+        const { close: _close, ...info } = state;
+        console.log(JSON.stringify({ ...info, config: file, join }));
+      } else {
+        console.log(
+          [
+            `Baton is up: space "${state.space.name}" (${state.space.id})${state.created ? ', created now' : ''}.`,
+            `  hub, for other machines:  ${state.hub}`,
+            `  hub, for this machine:    ${state.localHub}   (saved as your default in ${file})`,
+            `  MCP, for other machines:  ${state.mcp}`,
+            state.addresses.length > 1 ? `  other LAN addresses: ${state.addresses.slice(1).join(', ')} (choose with --public-host)` : '',
+            '',
+            'Your agent on this machine:',
+            `  claude mcp add baton -- node ${mcpEntry} --agent claude-code`,
+            '',
+            `Give ONE of these to ${who} (each grants write access; LAN traffic is plain HTTP, so use a network you trust):`,
+            '  Browser, nothing to install:',
+            `    ${state.invite}`,
+            '  Claude Code on their machine, nothing to install:',
+            `    ${join.claudeCode}`,
+            '  Codex (~/.codex/config.toml):',
+            ...join.codex.split('\n').map((l) => `    ${l}`),
+            '  Baton CLI:',
+            `    ${join.cli}`,
+            state.readInvite ? `Read-only browser link: ${state.readInvite}` : '',
+            '',
+            'Ctrl-C stops the hub; the space and its artifacts stay in ' + state.dataDir + ' for next time.',
+          ]
+            .filter((l, i, all) => l !== '' || all[i - 1] !== '')
+            .join('\n'),
+        );
+      }
+      onShutdown(state.close, { log: (line) => console.error(`baton up: ${line}`) });
+      // Keep running until a signal arrives.
+      await new Promise<never>(() => {});
+      return;
+    }
+
+    case 'handoff': {
+      const repo = path.resolve(values.repo ?? '.');
+      let note = values.message ?? '';
+      if (rest[0]) note = rest[0] === '-' ? await new Response(process.stdin as unknown as ReadableStream).text() : await readFile(path.resolve(rest[0]), 'utf8');
+      if (!note.trim()) throw new Error('Write what the next agent should know: -m "..." or a note file (- reads stdin).');
+      const captured = await captureCodeState(repo);
+      const name = values.name ?? `handoff/${captured.state.branch === 'HEAD' ? path.basename(repo) : captured.state.branch}`;
+      const c = await client();
+      const res = await c.publish({
+        name,
+        content: renderHandoff({ name, note, captured }),
+        to: values.to,
+        message: values.message ?? note.trim().split('\n')[0].slice(0, 200),
+        tags: [...(values.tag ?? []), 'handoff'],
+      });
+      const s = captured.state;
+      show(
+        { artifact: res.artifact, code_state: s },
+        [
+          `${res.unchanged ? 'Unchanged (identical to the latest version)' : 'Handed off'}: ${artifactLine(res.artifact)}`,
+          `  code: ${s.branch} at ${s.head.slice(0, 12)}, starts from ${s.base.slice(0, 12)}${s.base_ref ? ` (${s.base_ref})` : ' (not on a remote: the receiver needs this commit)'}, ${s.commits} unpushed commit(s), ${s.files.length} uncommitted file(s)`,
+          s.skipped.length ? `  left out (names suggest secrets): ${s.skipped.join(', ')}` : '',
+          `  the receiver runs: baton resume ${name}`,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      );
+      return;
+    }
+
+    case 'resume': {
+      const ref = need(rest[0], 'handoff name or id');
+      const c = await client();
+      const a = await c.fetchRef(ref, values.version === undefined ? undefined : Number(values.version), { content: true, max_bytes: 16 * 1024 * 1024 });
+      const captured = a.text && a.content ? parseHandoff(a.content) : null;
+      if (!captured) throw new Error(`${a.name} v${a.version} carries no code state (it was not made with \`baton handoff\`). Use \`baton pull\` to read it.`);
+      const branch = values.branch ?? `baton/${a.name.replace(/^handoff\//, '').replace(/[^\w./-]+/g, '-')}`;
+      const result = await resumeHandoff(path.resolve(values.repo ?? '.'), captured, branch);
+      const note = `resumed on branch ${result.branch}: ${result.commits} commit(s), ${result.files} file(s); ${result.matches ? 'working tree matches the sender' : 'working tree differs from the sender'}`;
+      const acked = await c.ack(a.id, note);
+      show(
+        { artifact: acked, resume: result },
+        [
+          `Resumed ${a.name} v${a.version} from ${whoLabel(a.author)} on branch ${result.branch}.`,
+          `  ${result.commits} commit(s) applied, ${result.files} uncommitted file(s) restored.`,
+          result.matches
+            ? `  The working tree matches the sender's byte for byte (tree ${result.tree.slice(0, 12)}).`
+            : `  The working tree does NOT match the sender's (tree ${result.tree.slice(0, 12)} vs ${captured.state.tree.slice(0, 12)}).`,
+          ...result.warnings.map((w) => `  warning: ${w}`),
+          `  Acknowledged, so ${whoLabel(a.author)} sees the pickup.`,
+          '',
+          'The note:',
+          '',
+          a.content?.split('\n## Code state')[0].replace(/^<!--.*?-->\n*/, '').trim() ?? '',
+        ].join('\n'),
+      );
       return;
     }
 

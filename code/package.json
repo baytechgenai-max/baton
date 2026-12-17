@@ -42,11 +42,11 @@
     "@hono/node-server": "^2.1.11",
     "@modelcontextprotocol/ext-apps": "^2.0.4",
     "@modelcontextprotocol/server": "^2.4.0",
+    "baton-hub": "0.1.0",
     "baton-protocol": "0.1.0",
     "zod": "^4.2.0"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "^2.4.0",
-    "baton-hub": "0.1.0"
+    "@modelcontextprotocol/client": "^2.4.0"
   }
 }
