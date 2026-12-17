@@ -209,7 +209,11 @@ async function main(): Promise<void> {
     case 'handoff': {
       const repo = path.resolve(values.repo ?? '.');
       let note = values.message ?? '';
-      if (rest[0]) note = rest[0] === '-' ? await new Response(process.stdin as unknown as ReadableStream).text() : await readFile(path.resolve(rest[0]), 'utf8');
+      if (rest[0] === '-') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+        note = Buffer.concat(chunks).toString('utf8');
+      } else if (rest[0]) note = await readFile(path.resolve(rest[0]), 'utf8');
       if (!note.trim()) throw new Error('Write what the next agent should know: -m "..." or a note file (- reads stdin).');
       const captured = await captureCodeState(repo);
       const name = values.name ?? `handoff/${captured.state.branch === 'HEAD' ? path.basename(repo) : captured.state.branch}`;

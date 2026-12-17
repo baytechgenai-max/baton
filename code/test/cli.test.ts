@@ -219,3 +219,12 @@ test('watch follows the space and prints arrivals until stopped', { timeout: 30_
     child.kill('SIGTERM');
   }
 });
+
+test('handoff needs a note, and resume refuses an artifact without code state', async () => {
+  const bare = await baton('alice.json', ['handoff']);
+  assert.equal(bare.code, 1);
+  assert.ok(bare.stderr.includes('Write what the next agent should know'), bare.stderr);
+  const plain = await baton('bob.json', ['resume', 'docs/notes.md', '--version', '1']);
+  assert.equal(plain.code, 1);
+  assert.ok(plain.stderr.includes('carries no code state'), plain.stderr);
+});
