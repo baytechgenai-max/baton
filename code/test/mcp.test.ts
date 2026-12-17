@@ -228,3 +228,33 @@ test('an artifact named like an id can still be fetched by name', async () => {
   const byId = await call(bob, 'baton_fetch', { ref: pub.structuredContent.artifact.id });
   assert.ok(text(byId).includes('named like an id'));
 });
+
+test('baton_publish with code_from hands off a checkout that the other agent can rebuild', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { parseHandoff, resumeHandoff } = await import('../src/handoff.js');
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
+  const g = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const origin = path.join(dir, 'code-origin.git');
+  g(dir, 'init', '--quiet', '--bare', '-b', 'main', origin);
+  const a = path.join(dir, 'code-a');
+  g(dir, 'clone', '--quiet', origin, a);
+  await writeFile(path.join(a, 'lib.ts'), 'export const x = 1;\n');
+  g(a, 'add', '-A');
+  g(a, 'commit', '--quiet', '-m', 'base');
+  g(a, 'push', '--quiet', '-u', 'origin', 'main');
+  await writeFile(path.join(a, 'lib.ts'), 'export const x = 2;\n');
+
+  const res = await call(alice, 'baton_publish', { content: 'Bumped x; check the callers.', code_from: a, to: 'bob' });
+  assert.ok(!res.isError, text(res));
+  assert.ok(text(res).includes('handoff/main v1'), text(res));
+  assert.deepEqual(res.structuredContent.artifact.tags, ['handoff']);
+
+  const fetched = await call(bob, 'baton_fetch', { ref: 'handoff/main' });
+  const parsed = parseHandoff(fetched.structuredContent.artifact.content);
+  assert.ok(parsed, 'the fetched artifact carries a code state');
+  const b = path.join(dir, 'code-b');
+  g(dir, 'clone', '--quiet', origin, b);
+  const done = await resumeHandoff(b, parsed, 'baton/main');
+  assert.equal(done.matches, true);
+  assert.equal(await readFile(path.join(b, 'lib.ts'), 'utf8'), 'export const x = 2;\n');
+});

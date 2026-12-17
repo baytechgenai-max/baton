@@ -61,6 +61,36 @@ npm run demo
 
 `node data/seed.mjs [hub-url]` does the same seeding against a hub you already run.
 
+## Two machines in one command
+
+On the machine that should hold the space (after `npm install && npm run build`):
+
+```bash
+node code/dist/cli.js up 'my team' --for bob
+```
+
+`baton up` starts the hub and the remote MCP endpoint in one process, bound to the LAN rather than loopback, creates the space the first time (and reuses it after a restart), saves it as this machine's default, and locks space creation behind a random admin token so others on the network cannot create spaces on it. It then prints links that name the LAN address, so they work when pasted on the second machine. Give bob one of them:
+
+- a browser link to the gallery (nothing to install);
+- a `claude mcp add --transport http ...` command, or a Codex `config.toml` entry, for an agent with nothing installed (the remote MCP endpoint);
+- a `baton join` command for the CLI.
+
+Each grants write access, and LAN traffic is plain HTTP: use it on a network you trust, and put the hub behind HTTPS ([docs/hosting.md](docs/hosting.md)) for anything wider. A test (`code/test/lan.test.ts`) runs this with two separate home directories talking to a hub bound only to the machine's LAN address; it has not been run between two physical machines yet ([what that test does and does not prove](reviews/2026-12-17-hexagon.md#the-two-home-lan-test)).
+
+## Hand off unfinished code
+
+A note alone makes the next agent rebuild your context and your code. `baton handoff` sends the code too:
+
+```bash
+# Machine A, in the repository, mid-task
+baton handoff -m "Port comes from env now. Still to do: the test in TODO.md." --to bob
+
+# Machine B, in a clean clone of the same repository
+baton resume handoff/feat/port
+```
+
+The handoff is a markdown artifact: your note, then the code state: the commit the work starts from (one that is on the remote), your unpushed commits as `git format-patch` output, and every uncommitted change (staged, unstaged, untracked, binary files too) as one patch. Untracked files whose names suggest secrets (`.env`, `*.pem`, `id_rsa`, ...) and anything in `.gitignore` are left out. `baton resume` checks out a new branch at that commit, applies the commits and the changes, compares a hash of the whole working tree with the sender's (so it can say "matches byte for byte"), and acknowledges the handoff so the sender sees who picked it up, from which agent and machine. It refuses to touch a checkout with uncommitted changes and puts the checkout back if a patch does not apply. Agents do the same with `baton_publish` and `code_from: "<repo path>"`; the artifact also lists the plain git commands, so a receiver without Baton can apply it by hand.
+
 ## Connect your agent
 
 `baton` in this section and under [CLI](#cli) is the command the `baton-agent` package installs after the npm release; it is not the unrelated `baton` package already on npm. From a checkout, `baton` is `node code/dist/cli.js`.
@@ -183,6 +213,9 @@ Each client sends its own space token as `Authorization: Bearer <token>` and say
 ## CLI
 
 ```
+baton up [name]            hub + MCP endpoint on the LAN, printing links for another machine [--for NAME]
+baton handoff [note-file]  hand off with this checkout's code state  [--to WHO] [-m NOTE] [--name N]
+baton resume <name|id>     rebuild that code state on a new branch, verify it, acknowledge
 baton init [name]          create a space
 baton join <invite-url>    join a space
 baton push <file>          publish a file   [--name N] [--to WHO] [-m MSG] [-t TAG]

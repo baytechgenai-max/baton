@@ -26,6 +26,9 @@ baton mcp-config --client claude-code   # print the MCP config snippet (also: co
 ## CLI
 
 ```
+baton up [name]          # hub + MCP gateway on the LAN, with links another machine can use at once
+baton handoff -m NOTE    # hand off with this checkout's code state (unpushed commits, uncommitted changes)
+baton resume <name>      # rebuild that code state here on a new branch, check it matches, acknowledge
 baton init | join | whoami | mcp-config
 baton push <file> | pull <name|id> | ls [search] | history <name>
 baton inbox [--wait 30] | ack <id> [note] | share <id> | rm <id> | watch

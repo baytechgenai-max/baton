@@ -23,6 +23,18 @@ Use `baton_publish` with:
 
 Publish the artifact itself, not a description of it. For a local file, pass `path` instead of pasting the content.
 
+## Handing off unfinished code
+
+When the next agent (on this or another machine) should continue coding where you stopped, publish your note with `code_from` set to the repository path:
+
+- `content`: what you did, what is left, and anything surprising. The code state is added after it.
+- `code_from`: the git checkout. Baton attaches the commit the work starts from, your unpushed commits and every uncommitted change as patches (files whose names suggest secrets, such as `.env`, are left out).
+- `to`: who continues. The name defaults to `handoff/<branch>`.
+
+The receiver runs `baton resume handoff/<branch>` in a clean clone of the same repository: it rebuilds your working tree on a new branch, checks that it matches yours byte for byte, and acknowledges the handoff. Without the CLI, the artifact lists the git commands to apply the patches by hand. If you receive one, resume it before changing any code, then read the note.
+
+The commit the work starts from must be on the remote (pushed); the patches carry everything after it.
+
 ## Waiting for someone else
 
 `baton_inbox` with `wait_seconds` (up to 30) blocks until something arrives. Call it again to keep waiting; say so to the user rather than waiting silently for a long time.

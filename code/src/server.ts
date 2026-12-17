@@ -11,6 +11,7 @@ import type { GalleryContent } from 'baton-protocol';
 import { z } from 'zod';
 import { HubClient, HubError } from './client.js';
 import type { ArtifactMeta, Identity } from './client.js';
+import { captureCodeState, renderHandoff } from './handoff.js';
 import { VERSION } from './version.js';
 
 /** The gallery's resource URI without its version; see {@link uiResourceUri}. */
@@ -188,6 +189,13 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
         message: z.string().optional().describe('Short note for whoever picks this up: what it is and what to do next.'),
         tags: z.array(z.string()).optional().describe('Lowercase tags, e.g. ["plan", "pr:142"].'),
         parent: z.string().optional().describe('Id of the artifact this one was derived from.'),
+        code_from: z
+          .string()
+          .optional()
+          .describe(
+            'Path to a local git checkout. Attaches its code state (the base commit on the remote, unpushed commits and every uncommitted change as patches) ' +
+              'after your note in "content", so the receiver can rebuild the exact working tree with `baton resume <name>` on another machine. Name defaults to "handoff/<branch>".',
+          ),
       }),
     },
     (args) =>
@@ -195,7 +203,8 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
         let name = args.name;
         let content = args.content;
         let contentBase64: string | undefined;
-        if (args.path && opts.remote) {
+        let tags = args.tags;
+        if ((args.path || args.code_from) && opts.remote) {
           throw new Error('This Baton server is remote and cannot read your local files. Pass the content inline with "content" instead of "path".');
         }
         if (args.path) {
@@ -208,6 +217,13 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
           }
           name = name ?? path.basename(file);
         }
+        if (args.code_from) {
+          if (args.path) throw new Error('Give either "path" or "code_from", not both.');
+          const captured = await captureCodeState(path.resolve(args.code_from));
+          name = name ?? `handoff/${captured.state.branch === 'HEAD' ? path.basename(path.resolve(args.code_from)) : captured.state.branch}`;
+          content = renderHandoff({ name, note: content ?? args.message ?? '', captured });
+          tags = [...(tags ?? []), 'handoff'];
+        }
         if (!name) throw new Error('Provide "name" (or "path" to publish a local file).');
         if (content === undefined && contentBase64 === undefined) throw new Error('Provide "content" or "path".');
         const res = await client.publish({
@@ -216,7 +232,7 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
           content_base64: contentBase64,
           to: args.to,
           message: args.message,
-          tags: args.tags,
+          tags,
           parent: args.parent,
         });
         const verb = res.unchanged ? 'Unchanged (identical to the latest version)' : 'Published';
