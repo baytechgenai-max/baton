@@ -35,7 +35,7 @@ const alice = await connect('smoke-alice', 'agent-a', 'machine-a');
 const bob = await connect('smoke-bob', 'agent-b', 'machine-b');
 try {
   const { tools } = await alice.listTools();
-  assert.equal(tools.length, 10);
+  assert.equal(tools.length, 11);
   console.log(`mcp ok: ${tools.length} tools at ${mcp}`);
 
   const pub = await alice.callTool({ name: 'baton_publish', arguments: { name: 'smoke/hello.md', content: '# hello\n', to: 'smoke-bob' } });

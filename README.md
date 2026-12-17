@@ -177,6 +177,7 @@ The hub's own web UI is the same gallery, opened by an invite link: browse and s
 | `baton_list` | Search and filter artifacts, newest first. |
 | `baton_inbox` | Open handoffs addressed to you; `wait_seconds` blocks until one addressed to you arrives. |
 | `baton_ack` | Mark a handoff as picked up, with an optional note. |
+| `baton_resume` | Rebuild a handoff's code state in your local clone on a new branch, check it matches the sender's, and acknowledge it (local servers only). |
 | `baton_history` | Every version of a name, with who published it from where. |
 | `baton_share` | Create or revoke a public read-only link for one version. |
 | `baton_delete` | Delete one version. |

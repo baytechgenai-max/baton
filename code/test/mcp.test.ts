@@ -81,6 +81,7 @@ test('server exposes the Baton tools and the gallery app', async () => {
     'baton_inbox',
     'baton_list',
     'baton_publish',
+    'baton_resume',
     'baton_share',
     'baton_space',
   ]);
@@ -257,4 +258,42 @@ test('baton_publish with code_from hands off a checkout that the other agent can
   const done = await resumeHandoff(b, parsed, 'baton/main');
   assert.equal(done.matches, true);
   assert.equal(await readFile(path.join(b, 'lib.ts'), 'utf8'), 'export const x = 2;\n');
+});
+
+test('baton_resume rebuilds the handoff in the receiver\'s clone and acknowledges it', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
+  const g = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const origin = path.join(dir, 'resume-origin.git');
+  g(dir, 'init', '--quiet', '--bare', '-b', 'main', origin);
+  const a = path.join(dir, 'resume-a');
+  g(dir, 'clone', '--quiet', origin, a);
+  await writeFile(path.join(a, 'app.ts'), 'export const v = 1;\n');
+  g(a, 'add', '-A');
+  g(a, 'commit', '--quiet', '-m', 'base');
+  g(a, 'push', '--quiet', '-u', 'origin', 'main');
+  await writeFile(path.join(a, 'app.ts'), 'export const v = 2;\n');
+  await writeFile(path.join(a, 'new.ts'), 'export const n = 3;\n');
+  const pub = await call(alice, 'baton_publish', { name: 'handoff/resume-me', content: 'Finish v2.', code_from: a, to: 'bob' });
+  assert.ok(!pub.isError, text(pub));
+
+  const b = path.join(dir, 'resume-b');
+  g(dir, 'clone', '--quiet', origin, b);
+  const res = await call(bob, 'baton_resume', { ref: 'handoff/resume-me', repo: b });
+  assert.ok(!res.isError, text(res));
+  assert.match(text(res), /matches the sender's/);
+  assert.equal(res.structuredContent.resume.matches, true);
+  assert.equal(g(b, 'rev-parse', '--abbrev-ref', 'HEAD'), 'baton/resume-me');
+  assert.equal(await readFile(path.join(b, 'app.ts'), 'utf8'), 'export const v = 2;\n');
+  assert.equal(await readFile(path.join(b, 'new.ts'), 'utf8'), 'export const n = 3;\n');
+  // The sender sees the pickup.
+  const seen = await call(alice, 'baton_fetch', { ref: 'handoff/resume-me' });
+  assert.ok(JSON.stringify(seen.structuredContent.artifact.acks ?? seen.structuredContent.artifact).includes('bob'), text(seen));
+
+  // A plain note is refused with a pointer to baton_fetch; a dirty checkout is refused by git safety.
+  const plain = await call(alice, 'baton_publish', { name: 'notes/plain', content: 'just text' });
+  assert.ok(!plain.isError, text(plain));
+  const noCode = await call(bob, 'baton_resume', { ref: 'notes/plain', repo: b });
+  assert.equal(noCode.isError, true);
+  assert.match(text(noCode), /carries no code state/);
 });

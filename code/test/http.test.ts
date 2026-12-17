@@ -78,7 +78,7 @@ test('two remote clients hand work to each other over HTTP', async () => {
   const bob = await connect(`${gateway.url}?user=bob&agent=chatgpt&machine=phone`, token);
 
   const { tools } = await alice.listTools();
-  assert.equal(tools.length, 10);
+  assert.equal(tools.length, 11);
   // The gateway builds a server per request; each must advertise the same versioned URI.
   const uri = (tools.find((t) => t.name === 'baton_gallery') as any)._meta.ui.resourceUri as string;
   assert.equal(((await bob.listTools()).tools.find((t) => t.name === 'baton_gallery') as any)._meta.ui.resourceUri, uri);
