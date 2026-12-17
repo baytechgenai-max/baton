@@ -223,6 +223,38 @@ async function rehearseInstall() {
     else console.log(`baton-mcp: initialize (${tools.server}), tools/list (${tools.names.length} tools), tools/call baton_fetch: ${tools.fetched ? 'ok' : 'FAILED'}`);
     if (!tools.fetched) fail('baton-agent', 'baton_fetch over stdio did not return the published note');
 
+    // `baton up` from the installed agent loads the installed hub (baton-agent -> baton-hub).
+    const upHome = path.join(tmp, 'up-home');
+    const up = spawn(bin('baton'), ['up', 'rehearsal', '--json', '--port', '0', '--mcp-port', '0', '--host', '127.0.0.1', '--data', path.join(tmp, 'up-hub')], {
+      env: { ...env, HOME: upHome, USERPROFILE: upHome },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    try {
+      const info = await new Promise((resolve, reject) => {
+        let out = '';
+        let errOut = '';
+        up.stderr.on('data', (d) => (errOut += d));
+        up.stdout.on('data', (d) => {
+          out += d;
+          const nl = out.indexOf('\n');
+          if (nl >= 0) resolve(JSON.parse(out.slice(0, nl)));
+        });
+        up.once('exit', (code) => reject(new Error(`baton up exited with ${code}: ${errOut}`)));
+      });
+      const health = await (await fetch(info.mcp.replace(/\/mcp$/, '/healthz'))).json();
+      const hubInfo = await (await fetch(`${info.hub}/v1/hub`)).json();
+      if (!health.ok || !hubInfo) fail('baton-agent', '`baton up` started, but its hub or MCP endpoint did not answer');
+      else console.log(`baton up: hub and MCP endpoint answer (space ${info.space.id})`);
+    } catch (err) {
+      fail('baton-agent', `\`baton up\` failed: ${err.message}`);
+    } finally {
+      if (up.exitCode === null) {
+        const exited = new Promise((resolve) => up.once('exit', resolve));
+        up.kill('SIGINT');
+        await exited;
+      }
+    }
+
     // The declarations resolve for a consumer (types condition, the baton-protocol dependency).
     await writeFile(
       path.join(app, 'consumer.ts'),
