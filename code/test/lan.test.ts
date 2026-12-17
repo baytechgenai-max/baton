@@ -24,7 +24,8 @@ import { programArgs } from './entry.js';
  */
 
 const lan = lanAddresses()[0];
-const cli = programArgs('cli');
+// Children run in other directories (the people's clones), so tsx must resolve from here.
+const cli = programArgs('cli').map((a) => (a === 'tsx' ? import.meta.resolve('tsx') : a));
 
 let dir = '';
 let alice = '';
@@ -102,7 +103,7 @@ test('baton up serves only the LAN address and prints links that name it', { ski
   await assert.rejects(fetch(`http://127.0.0.1:${port}/v1/hub`));
   // Strangers on the LAN cannot create spaces on it.
   const res = await fetch(`${info.hub}/v1/spaces`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"name":"x"}' });
-  assert.equal(res.status, 401);
+  assert.equal(res.status, 403);
   // Alice's own config points at the hub; Bob has no config yet.
   const cfg = JSON.parse(await readFile(path.join(alice, '.baton', 'config.json'), 'utf8'));
   assert.equal(cfg.hub, info.localHub);
