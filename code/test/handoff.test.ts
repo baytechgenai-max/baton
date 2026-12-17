@@ -137,3 +137,13 @@ test('a checkout with nothing to carry still hands off its commit', async () => 
   assert.ok(!md.includes('<!-- baton:work -->'));
   assert.deepEqual(parseHandoff(md)?.state, captured.state);
 });
+
+test('resume reports a working tree that does not match the sender', async () => {
+  const captured = await captureCodeState(sender);
+  const receiver = await clone('receiver-mismatch');
+  const claimed = { ...captured, state: { ...captured.state, tree: '0'.repeat(40) } };
+  const res = await resumeHandoff(receiver, claimed, 'baton/mismatch');
+  assert.equal(res.matches, false);
+  assert.equal(res.tree, captured.state.tree, 'the rebuilt tree is still the real one');
+  assert.ok(res.warnings.some((w) => w.includes('differs from the sender')), res.warnings.join('; '));
+});
