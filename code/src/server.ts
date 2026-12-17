@@ -11,7 +11,7 @@ import type { GalleryContent } from 'baton-protocol';
 import { z } from 'zod';
 import { HubClient, HubError } from './client.js';
 import type { ArtifactMeta, Identity } from './client.js';
-import { captureCodeState, parseHandoff, renderHandoff, resumeHandoff } from './handoff.js';
+import { captureCodeState, fallbackCommitter, parseHandoff, renderHandoff, resumeHandoff } from './handoff.js';
 import { VERSION } from './version.js';
 
 /** The gallery's resource URI without its version; see {@link uiResourceUri}. */
@@ -37,6 +37,45 @@ export const UI_RESOURCE_META: McpUiResourceMeta = { permissions: { clipboardWri
 
 /** Page size of both gallery lists (the hub caps listings at 500). */
 export const GALLERY_LIMIT = 100;
+
+/**
+ * Size limits on every string and list a tool accepts. They are published in each tool's
+ * input schema (`maxLength` / `maxItems`), so hosts and models can see them, and input over a
+ * limit is refused at validation with the field named, before any work or hub call. Where the
+ * hub has its own limit the same number is used here (names 200, tags 20 of 40 characters,
+ * addressee 200, message 2000, ack note 1000), so what used to be cut short silently by the
+ * hub is now refused up front instead.
+ */
+export const INPUT_LIMITS = {
+  /** Artifact names (the hub's limit). */
+  name: 200,
+  /** A name or an id. */
+  ref: 200,
+  /** Artifact ids (`art_...`; the hub keeps 40 characters of a parent id). */
+  id: 64,
+  /** Inline content, in characters: the hub's default artifact limit is 25 MB. Bigger: `path`. */
+  content: 25 * 1024 * 1024,
+  /** Local file and directory paths. */
+  path: 4096,
+  /** Addressees (the hub's limit). */
+  to: 200,
+  /** The note for whoever picks it up (the hub's limit). */
+  message: 2000,
+  /** Tags per artifact and characters per tag (the hub's limits). */
+  tags: 20,
+  tag: 40,
+  /** An acknowledgement note (the hub's limit). */
+  note: 1000,
+  /** Search words. */
+  query: 500,
+  /** A user, agent or machine name, or `user/agent@machine`. */
+  author: 200,
+  /** An artifact kind such as "markdown". */
+  kind: 32,
+  /** A git branch name. */
+  branch: 255,
+} as const;
+const L = INPUT_LIMITS;
 
 const FALLBACK_UI =
   '<!doctype html><meta charset="utf-8"><body style="font:14px system-ui;padding:16px">' +
@@ -182,21 +221,24 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
         'Give inline "content" or a local file "path". Publishing an existing name creates a new version. ' +
         'Set "to" to hand it off (a user, an agent, user/agent, a machine, or * for everyone).',
       inputSchema: z.object({
-        name: z.string().optional().describe('Artifact name, path-like, e.g. "plans/auth-refactor.md". Defaults to the file name when "path" is given.'),
-        content: z.string().optional().describe('Inline UTF-8 content.'),
-        path: z.string().optional().describe('Local file to publish instead of inline content (text or binary).'),
-        to: z.string().optional().describe('Addressee(s) for a handoff, comma separated: "bob", "codex", "bob/codex", "bob@bob-linux" or "*".'),
-        message: z.string().optional().describe('Short note for whoever picks this up: what it is and what to do next.'),
-        tags: z.array(z.string()).optional().describe('Lowercase tags, e.g. ["plan", "pr:142"].'),
-        parent: z.string().optional().describe('Id of the artifact this one was derived from.'),
+        name: z.string().max(L.name).optional().describe('Artifact name, path-like, e.g. "plans/auth-refactor.md". Defaults to the file name when "path" is given.'),
+        content: z.string().max(L.content).optional().describe('Inline UTF-8 content (up to 25 MB; use "path" for bigger files).'),
+        path: z.string().max(L.path).optional().describe('Local file to publish instead of inline content (text or binary).'),
+        to: z.string().max(L.to).optional().describe('Addressee(s) for a handoff, comma separated: "bob", "codex", "bob/codex", "bob@bob-linux" or "*".'),
+        message: z.string().max(L.message).optional().describe('Short note for whoever picks this up: what it is and what to do next.'),
+        tags: z.array(z.string().max(L.tag)).max(L.tags).optional().describe('Lowercase tags, e.g. ["plan", "pr:142"].'),
+        parent: z.string().max(L.id).optional().describe('Id of the artifact this one was derived from.'),
         code_from: z
           .string()
+          .max(L.path)
           .optional()
           .describe(
             'Path to a local git checkout. Attaches its code state (the base commit on the remote, unpushed commits and every uncommitted change as patches) ' +
               'after your note in "content", so the receiver can rebuild the exact working tree with `baton resume <name>` on another machine. Name defaults to "handoff/<branch>".',
           ),
       }),
+      // Publishing adds a version; it never replaces or removes one.
+      annotations: { readOnlyHint: false, destructiveHint: false },
     },
     (args) =>
       run(async () => {
@@ -248,9 +290,9 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
         'Fetch an artifact from the shared Baton space by name (latest version unless "version" is given) or by id. ' +
         'Returns text content inline; pass "save_to" to download it (required for binary artifacts) to a local file.',
       inputSchema: z.object({
-        ref: z.string().describe('Artifact name (e.g. "plans/auth-refactor.md") or id (art_...).'),
+        ref: z.string().max(L.ref).describe('Artifact name (e.g. "plans/auth-refactor.md") or id (art_...).'),
         version: z.number().int().positive().optional().describe('Specific version; latest when omitted.'),
-        save_to: z.string().optional().describe('Local path to write the artifact to instead of returning its content.'),
+        save_to: z.string().max(L.path).optional().describe('Local path to write the artifact to instead of returning its content.'),
         overwrite: z.boolean().optional().describe('Allow save_to to replace an existing file.'),
         max_bytes: z.number().int().positive().optional().describe('Cap on inline content size. Default 100000.'),
       }),
@@ -286,12 +328,12 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
       title: 'List artifacts',
       description: 'List or search artifacts in the shared Baton space, newest first. Shows the latest version of each name.',
       inputSchema: z.object({
-        q: z.string().optional().describe('Search words matched against name, message, tags, author and a content preview.'),
-        prefix: z.string().optional().describe('Only names starting with this, e.g. "plans/".'),
-        tag: z.string().optional(),
-        author: z.string().optional().describe('A user, agent or machine name.'),
-        to: z.string().optional().describe('Only handoffs addressed to this name.'),
-        kind: z.string().optional().describe('markdown, code, html, json, image, svg, diff, csv, pdf, text or binary.'),
+        q: z.string().max(L.query).optional().describe('Search words matched against name, message, tags, author and a content preview.'),
+        prefix: z.string().max(L.name).optional().describe('Only names starting with this, e.g. "plans/".'),
+        tag: z.string().max(L.tag).optional(),
+        author: z.string().max(L.author).optional().describe('A user, agent or machine name.'),
+        to: z.string().max(L.to).optional().describe('Only handoffs addressed to this name.'),
+        kind: z.string().max(L.kind).optional().describe('markdown, code, html, json, image, svg, diff, csv, pdf, text or binary.'),
         all_versions: z.boolean().optional(),
         limit: z.number().int().positive().max(200).optional().describe('Default 30.'),
       }),
@@ -341,10 +383,10 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
         'checkout on a new branch, check the working tree matches the sender\'s, and acknowledge the handoff so its ' +
         'author sees the pickup. Refuses a checkout with uncommitted changes. Local servers only.',
       inputSchema: z.object({
-        ref: z.string().describe('Handoff name (e.g. "handoff/main") or id (art_...).'),
-        repo: z.string().describe('Path to your clone of the same repository (it must have no uncommitted changes).'),
+        ref: z.string().max(L.ref).describe('Handoff name (e.g. "handoff/main") or id (art_...).'),
+        repo: z.string().max(L.path).describe('Path to your clone of the same repository (it must have no uncommitted changes).'),
         version: z.number().int().positive().optional().describe('Specific version; latest when omitted.'),
-        branch: z.string().regex(/^[\w./-]+$/).optional().describe('Branch to create. Default baton/<handoff name>.'),
+        branch: z.string().max(L.branch).regex(/^[\w./-]+$/).optional().describe('Branch to create. Default baton/<handoff name>.'),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     },
@@ -359,7 +401,7 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
           throw new Error(`${a.name} v${a.version} carries no code state (it was not made with code_from or \`baton handoff\`). Use baton_fetch to read it.`);
         }
         const branch = args.branch ?? `baton/${a.name.replace(/^handoff\//, '').replace(/[^\w./-]+/g, '-')}`;
-        const result = await resumeHandoff(path.resolve(args.repo), captured, branch);
+        const result = await resumeHandoff(path.resolve(args.repo), captured, branch, { fallbackCommitter: fallbackCommitter(client.identity) });
         const note = `resumed on branch ${result.branch}: ${result.commits} commit(s), ${result.files} file(s); ${result.matches ? 'working tree matches the sender' : 'working tree differs from the sender'}`;
         const acked = await client.ack(a.id, note);
         const lines = [
@@ -380,9 +422,10 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
       title: 'Acknowledge a handoff',
       description: 'Mark an artifact as picked up, with an optional note for its author. Removes it from your inbox.',
       inputSchema: z.object({
-        id: z.string().describe('Artifact id (art_...).'),
-        note: z.string().optional().describe('Optional reply, e.g. "on it" or "done, see results/bench.md".'),
+        id: z.string().max(L.id).describe('Artifact id (art_...).'),
+        note: z.string().max(L.note).optional().describe('Optional reply, e.g. "on it" or "done, see results/bench.md".'),
       }),
+      annotations: { readOnlyHint: false, destructiveHint: false },
     },
     (args) =>
       run(async () => {
@@ -396,7 +439,7 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
     {
       title: 'Version history',
       description: 'List every version of an artifact name, newest first, with who published each one and from where.',
-      inputSchema: z.object({ name: z.string() }),
+      inputSchema: z.object({ name: z.string().max(L.name).describe('Artifact name.') }),
       annotations: { readOnlyHint: true },
     },
     (args) =>
@@ -414,9 +457,11 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
         'Create a public, read-only link to one artifact version that works without a space token, or revoke it. ' +
         'Anyone with the link can read the artifact, so only share what the user wants public.',
       inputSchema: z.object({
-        id: z.string().describe('Artifact id (art_...).'),
+        id: z.string().max(L.id).describe('Artifact id (art_...).'),
         revoke: z.boolean().optional().describe('Revoke the existing public link instead of creating one.'),
       }),
+      // A new link exposes the artifact to anyone who has it; a revoke breaks links already sent.
+      annotations: { readOnlyHint: false, destructiveHint: true },
     },
     (args) =>
       run(async () => {
@@ -434,7 +479,7 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
     {
       title: 'Delete an artifact version',
       description: 'Delete one artifact version from the shared space for everyone. Earlier versions of the same name stay available.',
-      inputSchema: z.object({ id: z.string().describe('Artifact id (art_...).') }),
+      inputSchema: z.object({ id: z.string().max(L.id).describe('Artifact id (art_...).') }),
       annotations: { destructiveHint: true },
     },
     (args) =>
@@ -474,8 +519,8 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
       description:
         'Show an interactive gallery of the shared space in the chat: browse and preview artifacts, see who published what from which agent and machine, and review open handoffs.',
       inputSchema: z.object({
-        q: z.string().optional().describe('Optional search to start with.'),
-        tag: z.string().optional().describe('Optional tag to start with.'),
+        q: z.string().max(L.query).optional().describe('Optional search to start with.'),
+        tag: z.string().max(L.tag).optional().describe('Optional tag to start with.'),
       }),
       annotations: { readOnlyHint: true },
       _meta: { ui: { resourceUri: ui.uri } },

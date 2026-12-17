@@ -20,13 +20,19 @@ export interface ToolCaller {
   callServerTool(params: { name: string; arguments?: Record<string, unknown> }): Promise<ToolResult>;
 }
 
+/** The text of a tool result (an error result's message), or `fallback` when it has none. */
+export function resultText(res: ToolResult, fallback: string): string {
+  const text = (Array.isArray(res.content) ? res.content : [])
+    .map((c) => (c && c.type === 'text' && typeof c.text === 'string' ? c.text : ''))
+    .join(' ')
+    .trim();
+  return text || fallback;
+}
+
 /** Call one tool; a tool-level error becomes an exception carrying the tool's own text. */
 export async function callTool(host: ToolCaller, name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
   const res = await host.callServerTool({ name, arguments: args });
-  if (res.isError) {
-    const text = (res.content ?? []).map((c) => (c.type === 'text' ? (c.text ?? '') : '')).join(' ').trim();
-    throw new Error(text || `${name} failed.`);
-  }
+  if (res.isError) throw new Error(resultText(res, `${name} failed.`));
   const data = res.structuredContent;
   return data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
 }

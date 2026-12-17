@@ -8,7 +8,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { startHub } from 'baton-hub';
 import type { RunningHub } from 'baton-hub';
 import { HubClient } from '../src/client.js';
-import { UI_BASE_URI, uiResourceUri } from '../src/server.js';
+import { INPUT_LIMITS, UI_BASE_URI, uiResourceUri } from '../src/server.js';
 import { programArgs } from './entry.js';
 
 /**
@@ -23,7 +23,8 @@ let token = '';
 let alice: Client;
 let bob: Client;
 
-async function connect(user: string, agent: string, machine: string): Promise<Client> {
+/** One MCP server process; `extra` adds environment variables, and an undefined value removes one. */
+async function connect(user: string, agent: string, machine: string, extra: Record<string, string | undefined> = {}): Promise<Client> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v !== undefined && !k.startsWith('BATON_')) env[k] = v;
@@ -36,6 +37,10 @@ async function connect(user: string, agent: string, machine: string): Promise<Cl
     BATON_MACHINE: machine,
     BATON_CONFIG: path.join(dir, 'no-such-config.json'),
   });
+  for (const [k, v] of Object.entries(extra)) {
+    if (v === undefined) delete env[k];
+    else env[k] = v;
+  }
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: programArgs('mcp'),
@@ -103,6 +108,30 @@ test('server exposes the Baton tools and the gallery app', async () => {
   assert.deepEqual(listed._meta?.ui?.permissions, { clipboardWrite: {} });
   assert.equal(listed._meta?.ui?.csp, undefined, 'no network origins are requested');
 });
+
+/** Every string and list in a JSON schema that has no maxLength / maxItems, as "tool.path". */
+function unbounded(schema: any, at: string, out: string[] = []): string[] {
+  if (!schema || typeof schema !== 'object') return out;
+  for (const alt of [...(schema.anyOf ?? []), ...(schema.oneOf ?? []), ...(schema.allOf ?? [])]) unbounded(alt, at, out);
+  if (schema.type === 'string' && schema.maxLength === undefined && schema.enum === undefined && schema.const === undefined) out.push(at);
+  if (schema.type === 'array') {
+    if (schema.maxItems === undefined) out.push(`${at} (list)`);
+    unbounded(schema.items, `${at}[]`, out);
+  }
+  for (const [k, v] of Object.entries(schema.properties ?? {})) unbounded(v, `${at}.${k}`, out);
+  return out;
+}
+
+/** The text of a refusal, whether it comes back as an error result or as a thrown protocol error. */
+async function refusal(client: Client, name: string, args: Record<string, unknown>): Promise<string> {
+  try {
+    const res = await call(client, name, args);
+    assert.ok(res.isError, `${name} accepted ${Object.keys(args).join(', ')}: ${text(res).slice(0, 200)}`);
+    return text(res);
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+}
 
 test('handoff from alice/claude-code to bob/codex and back', async () => {
   const empty = await call(bob, 'baton_inbox');
@@ -296,4 +325,73 @@ test('baton_resume rebuilds the handoff in the receiver\'s clone and acknowledge
   const noCode = await call(bob, 'baton_resume', { ref: 'notes/plain', repo: b });
   assert.equal(noCode.isError, true);
   assert.match(text(noCode), /carries no code state/);
+});
+
+test('baton_resume on a machine with no git identity commits as the Baton identity and says so', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
+  const g = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const origin = path.join(dir, 'anon-origin.git');
+  g(dir, 'init', '--quiet', '--bare', '-b', 'main', origin);
+  const a = path.join(dir, 'anon-a');
+  g(dir, 'clone', '--quiet', origin, a);
+  await writeFile(path.join(a, 'app.ts'), 'export const v = 1;\n');
+  g(a, 'add', '-A');
+  g(a, 'commit', '--quiet', '-m', 'base');
+  g(a, 'push', '--quiet', '-u', 'origin', 'main');
+  await writeFile(path.join(a, 'app.ts'), 'export const v = 2;\n');
+  g(a, 'commit', '--quiet', '-am', 'unpushed');
+  const pub = await call(alice, 'baton_publish', { name: 'handoff/anon', content: 'Carry on.', code_from: a, to: 'carol' });
+  assert.ok(!pub.isError, text(pub));
+
+  // Carol's agent runs where git has no identity (a container, a CI runner).
+  const global = path.join(dir, 'no-identity.gitconfig');
+  await writeFile(global, '[user]\n\tuseConfigOnly = true\n');
+  const carol = await connect('carol', 'claude-code', 'ci-box', {
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: global,
+    GIT_AUTHOR_NAME: undefined,
+    GIT_AUTHOR_EMAIL: undefined,
+    GIT_COMMITTER_NAME: undefined,
+    GIT_COMMITTER_EMAIL: undefined,
+    EMAIL: undefined,
+  });
+  try {
+    const b = path.join(dir, 'anon-b');
+    g(dir, 'clone', '--quiet', origin, b);
+    // Before 2026-12-17: an error result, "The commits did not apply: ... Committer identity unknown".
+    const res = await call(carol, 'baton_resume', { ref: 'handoff/anon', repo: b });
+    assert.ok(!res.isError, text(res));
+    assert.match(text(res), /matches the sender's/);
+    assert.match(text(res), /Warning: This machine has no git identity/);
+    const committer = res.structuredContent.resume.committer as string;
+    assert.match(committer, /^carol\/[^@]+@ci-box via Baton <carol@baton\.invalid>$/);
+    assert.equal(g(b, 'log', '-1', '--format=%s|%an|%cn <%ce>'), `unpushed|t|${committer}`);
+  } finally {
+    await carol.close();
+  }
+});
+
+test('every tool input has a published size limit, and input over one is refused before any work', async () => {
+  const { tools } = await alice.listTools();
+  // 27 strings and lists had no limit before 2026-12-17 (found by mcp-app-check).
+  assert.deepEqual(tools.flatMap((t) => unbounded(t.inputSchema, t.name)), []);
+  // So hosts can decide whether to ask before a call (baton_publish, baton_ack and baton_share said neither).
+  const unhinted = tools.filter((t) => t.annotations?.readOnlyHint === undefined && t.annotations?.destructiveHint === undefined);
+  assert.deepEqual(unhinted.map((t) => t.name), []);
+
+  // One field over its limit: refused with the field named, the input not echoed, nothing published.
+  const over = 'm'.repeat(INPUT_LIMITS.message + 1);
+  const msg = await refusal(alice, 'baton_publish', { name: 'limits/over.md', content: 'x', message: over });
+  assert.match(msg, /message/);
+  assert.ok(!msg.includes('m'.repeat(100)), 'the oversized value is not echoed back');
+  const listed = await call(alice, 'baton_list', { prefix: 'limits/' });
+  assert.ok(!text(listed).includes('limits/over.md'), text(listed));
+  // The gallery's own inputs too (what the in-chat search box sends).
+  assert.match(await refusal(alice, 'baton_gallery', { q: 'q'.repeat(INPUT_LIMITS.query + 1) }), /\bq\b/);
+  assert.match(await refusal(alice, 'baton_publish', { name: 'limits/tags.md', content: 'x', tags: Array.from({ length: INPUT_LIMITS.tags + 1 }, (_, i) => `t${i}`) }), /tags/);
+  // At the limit is fine: the hub's own message limit is the same number.
+  const at = await call(alice, 'baton_publish', { name: 'limits/at.md', content: 'x', message: 'm'.repeat(INPUT_LIMITS.message) });
+  assert.ok(!at.isError, text(at));
+  assert.equal(at.structuredContent.artifact.message.length, INPUT_LIMITS.message);
 });

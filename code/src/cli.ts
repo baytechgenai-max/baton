@@ -9,7 +9,7 @@ import { HubClient, HubError } from './client.js';
 import type { ArtifactEvent } from 'baton-protocol';
 import type { ArtifactMeta } from './client.js';
 import { configPath, loadConfig, parseInvite, writeConfigFile } from './config.js';
-import { captureCodeState, parseHandoff, renderHandoff, resumeHandoff } from './handoff.js';
+import { captureCodeState, fallbackCommitter, parseHandoff, renderHandoff, resumeHandoff } from './handoff.js';
 import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
 import { artifactLine, humanSize, readUpload, whoLabel } from './server.js';
@@ -257,7 +257,7 @@ async function main(): Promise<void> {
       const captured = a.text && a.content ? parseHandoff(a.content) : null;
       if (!captured) throw new Error(`${a.name} v${a.version} carries no code state (it was not made with \`baton handoff\`). Use \`baton pull\` to read it.`);
       const branch = values.branch ?? `baton/${a.name.replace(/^handoff\//, '').replace(/[^\w./-]+/g, '-')}`;
-      const result = await resumeHandoff(path.resolve(values.repo ?? '.'), captured, branch);
+      const result = await resumeHandoff(path.resolve(values.repo ?? '.'), captured, branch, { fallbackCommitter: fallbackCommitter(c.identity) });
       const note = `resumed on branch ${result.branch}: ${result.commits} commit(s), ${result.files} file(s); ${result.matches ? 'working tree matches the sender' : 'working tree differs from the sender'}`;
       const acked = await c.ack(a.id, note);
       show(

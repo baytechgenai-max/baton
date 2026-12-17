@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { captureCodeState, cleanRemote, parseHandoff, renderHandoff, resumeHandoff, sameRemote } from '../src/handoff.js';
+import { captureCodeState, cleanRemote, fallbackCommitter, parseHandoff, renderHandoff, resumeHandoff, sameRemote } from '../src/handoff.js';
 
 /**
  * Resumable handoffs against real git: a bare "origin", the sender's clone with pushed,
@@ -146,4 +146,64 @@ test('resume reports a working tree that does not match the sender', async () =>
   assert.equal(res.matches, false);
   assert.equal(res.tree, captured.state.tree, 'the rebuilt tree is still the real one');
   assert.ok(res.warnings.some((w) => w.includes('differs from the sender')), res.warnings.join('; '));
+});
+
+/**
+ * Run `fn` as on a machine with no git identity: no name or email in the environment, and a
+ * global config that forbids guessing them (`user.useConfigOnly`), so git refuses to commit
+ * just as it does on a fresh container or CI runner.
+ */
+async function withoutGitIdentity<T>(fn: () => Promise<T>): Promise<T> {
+  const keys = ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'EMAIL', 'GIT_CONFIG_GLOBAL'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  const global = path.join(dir, 'no-identity.gitconfig');
+  await writeFile(global, '[user]\n\tuseConfigOnly = true\n');
+  for (const k of keys) delete process.env[k];
+  process.env.GIT_CONFIG_GLOBAL = global;
+  try {
+    return await fn();
+  } finally {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+}
+
+test('resume on a machine with no git identity: refused up front, or committed as the fallback', async () => {
+  const captured = await captureCodeState(sender);
+  assert.equal(captured.state.commits, 1);
+  const receiver = await clone('receiver-anon');
+  const head = git(receiver, 'rev-parse', 'HEAD');
+
+  // Without a fallback: refused before anything is touched, with the command that fixes it.
+  // (Before 2026-12-17 git am failed half-way with "Committer identity unknown" and rolled back.)
+  await withoutGitIdentity(() =>
+    assert.rejects(resumeHandoff(receiver, captured, 'baton/anon'), (err: Error) => {
+      assert.match(err.message, /no git identity/);
+      assert.ok(err.message.includes('git config --global user.name'), err.message);
+      return true;
+    }),
+  );
+  assert.equal(git(receiver, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(git(receiver, 'rev-parse', 'HEAD'), head);
+  assert.equal(git(receiver, 'branch', '--list', 'baton/anon'), '');
+  assert.equal(git(receiver, 'status', '--porcelain'), '');
+
+  // With the Baton identity as the fallback (what the CLI and the MCP tool pass): the commits
+  // are rebuilt with the sender as author and the fallback as committer, and it says so.
+  const fallback = fallbackCommitter({ user: 'Bob Q', agent: 'codex', machine: 'ci-box' });
+  assert.deepEqual(fallback, { name: 'Bob Q/codex@ci-box via Baton', email: 'bob-q@baton.invalid' });
+  const res = await withoutGitIdentity(() => resumeHandoff(receiver, captured, 'baton/anon', { fallbackCommitter: fallback }));
+  assert.equal(res.matches, true, res.warnings.join('; '));
+  assert.equal(res.committer, 'Bob Q/codex@ci-box via Baton <bob-q@baton.invalid>');
+  assert.ok(res.warnings.some((w) => w.includes('no git identity') && w.includes('git config --global user.email')), res.warnings.join('; '));
+  assert.equal(git(receiver, 'log', '-1', '--format=%s|%an <%ae>|%cn <%ce>'), 'step one|Test <test@example.invalid>|Bob Q/codex@ci-box via Baton <bob-q@baton.invalid>');
+
+  // A machine that has an identity keeps using it: no fallback, no warning.
+  const known = await clone('receiver-known');
+  const plain = await resumeHandoff(known, captured, 'baton/known', { fallbackCommitter: fallback });
+  assert.equal(plain.committer, undefined);
+  assert.deepEqual(plain.warnings, []);
+  assert.equal(git(known, 'log', '-1', '--format=%cn'), 'Test');
 });

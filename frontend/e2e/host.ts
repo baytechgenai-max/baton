@@ -72,5 +72,9 @@ if (!silent) {
     context = { ...context, ...patch };
     bridge.setHostContext(context);
   };
+  // Tests hand the view a result directly, like a host passing on a failed call.
+  (window as unknown as { __sendResult: (result: Parameters<AppBridge['sendToolResult']>[0]) => void }).__sendResult = (result) => {
+    void bridge.sendToolResult(result);
+  };
 }
 iframe.srcdoc = await (await fetch('/mcp-app.html')).text();

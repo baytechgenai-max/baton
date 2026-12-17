@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,12 +22,17 @@ interface Result {
   stderr: string;
 }
 
-function baton(config: string, args: string[]): Promise<Result> {
+/** Run the CLI with `config`; `extra` adds environment variables, and an undefined value removes one. */
+function baton(config: string, args: string[], extra: Record<string, string | undefined> = {}): Promise<Result> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v !== undefined && !k.startsWith('BATON_')) env[k] = v;
   }
   env.BATON_CONFIG = path.join(dir, config);
+  for (const [k, v] of Object.entries(extra)) {
+    if (v === undefined) delete env[k];
+    else env[k] = v;
+  }
   return new Promise((resolve) => {
     execFile(process.execPath, [...cli, ...args], { env }, (err, stdout, stderr) => {
       resolve({ code: err ? 1 : 0, stdout, stderr });
@@ -229,4 +234,37 @@ test('handoff needs a note, and resume refuses an artifact without code state', 
   const plain = await baton('bob.json', ['resume', 'docs/notes.md', '--version', '1']);
   assert.equal(plain.code, 1);
   assert.ok(plain.stderr.includes('carries no code state'), plain.stderr);
+});
+
+test('resume on a machine with no git identity commits as the Baton identity and says so', async () => {
+  // The sender has a git identity; the receiver (a fresh container, a CI runner) has none.
+  const sender = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'Alice', GIT_AUTHOR_EMAIL: 'alice@example.invalid', GIT_COMMITTER_NAME: 'Alice', GIT_COMMITTER_EMAIL: 'alice@example.invalid' };
+  const g = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, env: { ...process.env, ...sender }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const origin = path.join(dir, 'anon-origin.git');
+  g(dir, 'init', '--quiet', '--bare', '-b', 'main', origin);
+  const a = path.join(dir, 'anon-a');
+  g(dir, 'clone', '--quiet', origin, a);
+  await writeFile(path.join(a, 'app.js'), 'run(1);\n');
+  g(a, 'add', '-A');
+  g(a, 'commit', '--quiet', '-m', 'base');
+  g(a, 'push', '--quiet', '-u', 'origin', 'main');
+  await writeFile(path.join(a, 'app.js'), 'run(2);\n');
+  g(a, 'commit', '--quiet', '-am', 'unpushed step');
+  await writeFile(path.join(a, 'todo.md'), '- finish\n');
+  const handed = await baton('alice.json', ['handoff', '--repo', a, '--name', 'handoff/anon', '-m', 'Finish todo.md.', '--to', 'bob'], sender);
+  assert.equal(handed.code, 0, handed.stderr);
+
+  const b = path.join(dir, 'anon-b');
+  g(dir, 'clone', '--quiet', origin, b);
+  const global = path.join(dir, 'no-identity.gitconfig');
+  await writeFile(global, '[user]\n\tuseConfigOnly = true\n');
+  const anon = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: global, GIT_AUTHOR_NAME: undefined, GIT_AUTHOR_EMAIL: undefined, GIT_COMMITTER_NAME: undefined, GIT_COMMITTER_EMAIL: undefined, EMAIL: undefined };
+  // Before 2026-12-17: exit 1, "The commits did not apply: ... Committer identity unknown".
+  const resumed = await baton('bob.json', ['resume', 'handoff/anon', '--repo', b], anon);
+  assert.equal(resumed.code, 0, resumed.stderr);
+  assert.ok(resumed.stdout.includes("matches the sender's byte for byte"), resumed.stdout);
+  assert.ok(resumed.stdout.includes('warning: This machine has no git identity'), resumed.stdout);
+  assert.ok(resumed.stdout.includes('bob/codex@b1 via Baton <bob@baton.invalid>'), resumed.stdout);
+  assert.equal(g(b, 'log', '-1', '--format=%s|%an|%cn <%ce>'), 'unpushed step|Alice|bob/codex@b1 via Baton <bob@baton.invalid>');
+  assert.equal(await readFile(path.join(b, 'todo.md'), 'utf8'), '- finish\n');
 });

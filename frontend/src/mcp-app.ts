@@ -2,7 +2,7 @@ import './styles.css';
 import { App, applyDocumentTheme, applyHostFonts, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import { connectWithDeadline, isStandalone } from './connect';
 import { clipboardPort, type Env } from './data/env';
-import { askAgentText, mcpSource, toSnapshot, viewingText } from './data/mcp-source';
+import { askAgentText, mcpSource, resultText, toSnapshot, viewingText } from './data/mcp-source';
 import { Gallery } from './gallery';
 import { errorText } from './render';
 import { applyTheme, readUiConfig, writeStored, type ThemeChoice } from './ui/config';
@@ -90,9 +90,21 @@ function applyContext(ctx: ReturnType<App['getHostContext']>): void {
 
 // Register handlers before connecting so the first tool result is not missed.
 app.ontoolresult = (params) => {
+  // A failed call (the hub is down, the token was revoked) arrives as an error result: text and
+  // no structuredContent. Say what failed and offer Retry; a gallery already on screen stays, with
+  // the error over it, instead of passing silently for current data.
+  if (params.isError) {
+    const text = `The gallery could not be loaded: ${resultText(params, 'the Baton tool failed.')}`;
+    const retry = (): void => void gallery.refresh();
+    gallery.showUnavailable(text, { label: 'Retry', run: retry });
+    gallery.notifyWithAction(text, 'Retry', retry, true);
+    return;
+  }
   const snapshot = toSnapshot(params.structuredContent);
   if (snapshot) gallery.setData(snapshot);
 };
+// Without this the App swallows an exception thrown in a handler; log it so it can be seen.
+app.onerror = (err) => console.error(err);
 // Notifications carry only the fields that changed (a theme toggle sends just
 // `theme`). Apply the merged context, or a theme-only change would read as
 // "no styles" and wipe the host palette.

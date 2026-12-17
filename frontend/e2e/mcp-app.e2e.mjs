@@ -308,6 +308,19 @@ try {
   assert.equal(await frame.locator('[data-role="artifact-item"]').count(), 100);
   assert.equal((await frame.locator('[data-role="cap-note"]').textContent()).trim(), 'Showing the newest 100 of 101.');
 
+  // A failed call reaches the view as an error result (text, no structuredContent). The view
+  // says what failed and offers Retry; the list on screen stays, and Retry loads it again.
+  // (Before 2026-12-17 the view dropped it: the old list passed for current data.)
+  const failure = 'Baton hub unreachable (e2e error result).';
+  await page.evaluate((text) => window.__sendResult({ isError: true, content: [{ type: 'text', text }] }), failure);
+  const status = frame.locator('[data-role="status"]');
+  await frame.waitForFunction((text) => document.querySelector('[data-role="status"]')?.textContent?.includes(text), failure, { timeout: 5000 });
+  assert.equal(await status.getAttribute('class'), 'status err');
+  assert.equal(await frame.locator('[data-role="artifact-item"]').count(), 100, 'the gallery on screen stays');
+  await status.locator('[data-role="status-action"]', { hasText: 'Retry' }).click();
+  await frame.waitForFunction(() => document.querySelector('[data-role="status"]')?.className === 'status');
+  assert.equal(await frame.locator('[data-role="artifact-item"]').count(), 100);
+
   const calls = await page.evaluate(() => window.__host.calls);
   for (const name of ['baton_gallery', 'baton_fetch', 'baton_history', 'baton_ack']) {
     assert.ok(calls.includes(name), `expected a ${name} call, got ${calls.join(', ')}`);

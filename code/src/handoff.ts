@@ -252,6 +252,8 @@ export interface ResumeResult {
   branch: string;
   /** Commits applied on top of the base. */
   commits: number;
+  /** Set when this checkout had no git identity and the rebuilt commits used the fallback committer. */
+  committer?: string;
   /** Files written from the work patch. */
   files: number;
   /** The rebuilt working tree hashes to the same tree as the sender's. */
@@ -260,11 +262,34 @@ export interface ResumeResult {
   warnings: string[];
 }
 
+export interface ResumeOptions {
+  /**
+   * Committer for the rebuilt commits when this checkout has no git identity (no user.name /
+   * user.email and none git can guess). Without it, such a checkout is refused before anything
+   * is touched, with the commands that set one.
+   */
+  fallbackCommitter?: { name: string; email: string };
+}
+
+/**
+ * The committer `baton resume` uses on a machine with no git identity: the Baton identity that
+ * resumes, at a reserved domain that can never receive mail, e.g.
+ * `bob/codex@bob-linux via Baton <bob@baton.invalid>`. The authors stay the sender's.
+ */
+export function fallbackCommitter(who: { user: string; agent: string; machine: string }): { name: string; email: string } {
+  const label = `${who.user}/${who.agent}@${who.machine}`.replace(/[<>\s]+/g, ' ').trim();
+  const local = who.user.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 64);
+  return { name: `${label} via Baton`, email: `${local || 'baton'}@baton.invalid` };
+}
+
+/** How to give this machine a git identity (printed when a resume is refused for want of one). */
+export const SET_GIT_IDENTITY = 'git config --global user.name "Your Name" && git config --global user.email "you@example.com"';
+
 /**
  * Rebuild the sender's working tree in `repoDir` on a new branch. Refuses to touch a
  * checkout with uncommitted changes, and never fetches from anywhere but `origin`.
  */
-export async function resumeHandoff(repoDir: string, captured: CapturedState, branch: string): Promise<ResumeResult> {
+export async function resumeHandoff(repoDir: string, captured: CapturedState, branch: string, opts: ResumeOptions = {}): Promise<ResumeResult> {
   const { state, commitsPatch, workPatch } = captured;
   const repo = await maybe(repoDir, ['rev-parse', '--show-toplevel']);
   if (!repo) throw new Error(`${repoDir} is not inside a git checkout. Clone ${state.remote || 'the repository'} first.`);
@@ -287,11 +312,26 @@ export async function resumeHandoff(repoDir: string, captured: CapturedState, br
   if (!found) {
     throw new Error(`Commit ${state.base.slice(0, 12)} is not in this checkout or its origin. The sender needs to push ${state.base_ref || 'it'} first.`);
   }
+  // Replaying commits needs a committer. Check before touching anything: on a machine with no
+  // git identity `git am` used to fail half-way ("Committer identity unknown") and roll back.
+  let committerEnv: NodeJS.ProcessEnv | undefined;
+  let committer: string | undefined;
+  if (commitsPatch && (await git(repo, ['var', 'GIT_COMMITTER_IDENT'], { okCodes: [1, 128] })).code !== 0) {
+    const fallback = opts.fallbackCommitter;
+    if (!fallback) {
+      throw new Error(`This machine has no git identity, so git cannot commit the ${state.commits} rebuilt commit(s). Set one, then run resume again: ${SET_GIT_IDENTITY}`);
+    }
+    committerEnv = { GIT_COMMITTER_NAME: fallback.name, GIT_COMMITTER_EMAIL: fallback.email };
+    committer = `${fallback.name} <${fallback.email}>`;
+    warnings.push(
+      `This machine has no git identity, so the rebuilt commit(s) name ${committer} as committer (the authors are the sender's). To commit as yourself from now on: ${SET_GIT_IDENTITY}`,
+    );
+  }
   const before = (await git(repo, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
   await git(repo, ['switch', '--quiet', '-c', branch, state.base]);
   try {
     if (commitsPatch) {
-      const am = await git(repo, ['am', '--quiet', '--keep-cr', '--committer-date-is-author-date'], { input: commitsPatch, okCodes: [1, 128] });
+      const am = await git(repo, ['am', '--quiet', '--keep-cr', '--committer-date-is-author-date'], { input: commitsPatch, env: committerEnv, okCodes: [1, 128] });
       if (am.code !== 0) {
         await git(repo, ['am', '--abort'], { okCodes: [1, 128] });
         throw new Error(`The commits did not apply: ${(am.stderr || am.stdout).trim().split('\n').slice(0, 3).join(' ')}`);
@@ -311,5 +351,5 @@ export async function resumeHandoff(repoDir: string, captured: CapturedState, br
   }
   const { tree } = await snapshot(repo, [], false);
   if (tree !== state.tree) warnings.push(`The rebuilt working tree (${tree.slice(0, 12)}) differs from the sender's (${state.tree.slice(0, 12)}).`);
-  return { branch, commits: state.commits, files: state.files.length, matches: tree === state.tree, tree, warnings };
+  return { branch, commits: state.commits, ...(committer ? { committer } : {}), files: state.files.length, matches: tree === state.tree, tree, warnings };
 }
