@@ -2,7 +2,7 @@
 // Cost of a resumable handoff (`baton handoff` / `baton resume`) on a repository of a
 // given size: capture the code state, render it, parse it back and rebuild it in a
 // fresh clone, with the working-tree hash check. Git does the work; this measures it.
-//   npm run build && node infra/bench-handoff.mjs [files] [changed] [commits]
+//   npm run build && node infra/bench-handoff.mjs [files] [changed] [commits] [new-files]
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -13,6 +13,7 @@ import { captureCodeState, parseHandoff, renderHandoff, resumeHandoff } from '..
 const FILES = Number(process.argv[2] ?? 2000);
 const CHANGED = Number(process.argv[3] ?? 50);
 const COMMITS = Number(process.argv[4] ?? 3);
+const NEW = Number(process.argv[5] ?? 1);
 const env = {
   ...process.env,
   GIT_CONFIG_NOSYSTEM: '1',
@@ -45,7 +46,8 @@ try {
     git(a, 'commit', '--quiet', '-am', `step ${c}`);
   }
   for (let i = 0; i < CHANGED; i++) await writeFile(path.join(a, `src/m${i % 40}`, `f${i}.js`), line.repeat(40) + '// uncommitted\n');
-  await writeFile(path.join(a, 'NEW.md'), 'new file\n');
+  await mkdir(path.join(a, 'new'), { recursive: true });
+  for (let i = 0; i < NEW; i++) await writeFile(path.join(a, 'new', `n${i}.md`), `new file ${i}\n`);
   const b = path.join(dir, 'b');
   git(dir, 'clone', '--quiet', origin, b);
 
@@ -59,7 +61,7 @@ try {
   t = performance.now();
   const res = await resumeHandoff(b, parsed, 'baton/main');
   const resume = performance.now() - t;
-  console.log(`repo: ${FILES} files, ${COMMITS} unpushed commit(s) of ${CHANGED} files, ${CHANGED + 1} uncommitted file(s)`);
+  console.log(`repo: ${FILES} files, ${COMMITS} unpushed commit(s) of ${CHANGED} files, ${CHANGED} changed and ${NEW} new uncommitted file(s)`);
   console.log(`artifact: ${(Buffer.byteLength(md) / 1024).toFixed(1)} KB markdown`);
   console.log(`capture ${capture.toFixed(0)} ms, render + parse ${roundTrip.toFixed(1)} ms, resume ${resume.toFixed(0)} ms; tree matches: ${res.matches}`);
   if (!res.matches) process.exitCode = 1;

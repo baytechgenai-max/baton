@@ -119,17 +119,23 @@ export function sameRemote(a: string, b: string): boolean {
 }
 
 /**
- * Hash the whole working tree (tracked files as they are on disk plus untracked ones,
- * .gitignore respected) without touching the real index: a throwaway index is filled
- * from HEAD and `git add -A`, then written as a tree.
+ * Snapshot the whole working tree (tracked files as they are on disk plus untracked ones,
+ * .gitignore respected, `exclude` left out) without touching the real index: a throwaway
+ * index is filled from HEAD and `git add -A`, then written as a tree. With `patch`, the
+ * same index also yields every change against HEAD as one binary patch and the changed
+ * paths: one git process for any number of new files.
  */
-async function workingTree(repo: string, exclude: string[]): Promise<string> {
+async function snapshot(repo: string, exclude: string[], patch: boolean): Promise<{ tree: string; patch: string; files: string[] }> {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'baton-index-'));
   const env = { GIT_INDEX_FILE: path.join(dir, 'index') };
   try {
     await git(repo, ['read-tree', 'HEAD'], { env });
     await git(repo, ['add', '-A', '--', '.', ...exclude.map((f) => `:(exclude,literal)${f}`)], { env });
-    return (await git(repo, ['write-tree'], { env })).stdout.trim();
+    const tree = (await git(repo, ['write-tree'], { env })).stdout.trim();
+    if (!patch) return { tree, patch: '', files: [] };
+    const diff = (await git(repo, ['diff', '--cached', '--binary', '--no-ext-diff', '--no-color', '--no-renames', 'HEAD'], { env })).stdout;
+    const files = (await git(repo, ['diff', '--cached', '--name-only', '--no-renames', '-z', 'HEAD'], { env })).stdout.split('\0').filter(Boolean).sort();
+    return { tree, patch: diff, files };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -157,18 +163,10 @@ export async function captureCodeState(repoDir: string): Promise<CapturedState> 
   const commitsPatch = base === head ? '' : (await git(repo, ['format-patch', '--stdout', '--binary', '--no-signature', `${base}..HEAD`])).stdout;
   const commits = base === head ? 0 : Number(await maybe(repo, ['rev-list', '--count', `${base}..HEAD`])) || 0;
 
-  // Uncommitted work: tracked changes against HEAD, then each untracked file as a new file.
-  const tracked = (await git(repo, ['diff', '--binary', '--no-ext-diff', '--no-color', 'HEAD'])).stdout;
-  const untrackedAll = (await git(repo, ['ls-files', '--others', '--exclude-standard', '-z'])).stdout.split('\0').filter(Boolean);
-  const skipped = untrackedAll.filter((f) => SECRET_NAME.test(f));
-  const untracked = untrackedAll.filter((f) => !SECRET_NAME.test(f));
-  let workPatch = tracked;
-  for (const file of untracked) {
-    const res = await git(repo, ['diff', '--binary', '--no-ext-diff', '--no-color', '--no-index', '--', '/dev/null', file], { okCodes: [1] });
-    workPatch += res.stdout;
-  }
-  const changed = (await git(repo, ['diff', '--name-only', '-z', 'HEAD'])).stdout.split('\0').filter(Boolean);
-  const files = [...new Set([...changed, ...untracked])].sort();
+  // Uncommitted work (staged, unstaged and untracked), all from one throwaway index.
+  const untracked = (await git(repo, ['ls-files', '--others', '--exclude-standard', '-z'])).stdout.split('\0').filter(Boolean);
+  const skipped = untracked.filter((f) => SECRET_NAME.test(f));
+  const { tree, patch: workPatch, files } = await snapshot(repo, skipped, true);
 
   const bytes = Buffer.byteLength(commitsPatch) + Buffer.byteLength(workPatch);
   if (bytes > MAX_PATCH_BYTES) {
@@ -176,7 +174,6 @@ export async function captureCodeState(repoDir: string): Promise<CapturedState> 
       `The code state is ${(bytes / 1024 / 1024).toFixed(1)} MB of patches (limit ${MAX_PATCH_BYTES / 1024 / 1024} MB). Commit and push the work, then hand off again.`,
     );
   }
-  const tree = await workingTree(repo, skipped);
   return {
     state: { v: 1, remote, branch, head, base, base_ref: baseRef, commits, tree, files, skipped },
     commitsPatch,
@@ -312,7 +309,7 @@ export async function resumeHandoff(repoDir: string, captured: CapturedState, br
     await git(repo, ['branch', '-D', '--quiet', branch], { okCodes: [1, 128] });
     throw err;
   }
-  const tree = await workingTree(repo, []);
+  const { tree } = await snapshot(repo, [], false);
   if (tree !== state.tree) warnings.push(`The rebuilt working tree (${tree.slice(0, 12)}) differs from the sender's (${state.tree.slice(0, 12)}).`);
   return { branch, commits: state.commits, files: state.files.length, matches: tree === state.tree, tree, warnings };
 }
