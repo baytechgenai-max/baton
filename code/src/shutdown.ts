@@ -1,6 +1,6 @@
 /**
- * Graceful shutdown on every platform. Mirrors baton-hub's `shutdown.ts`; the agent
- * package keeps no runtime import of the hub, so the two stay separately deployable.
+ * Graceful shutdown on every platform. Mirrors baton-hub's `shutdown.ts`; only `baton up`
+ * loads the hub (lazily), so the MCP server and the other commands never import it.
  *
  * POSIX service managers send SIGTERM and terminals send SIGINT. Windows never delivers
  * SIGTERM: there the signals are Ctrl+C (SIGINT), Ctrl+Break (SIGBREAK) and closing the
