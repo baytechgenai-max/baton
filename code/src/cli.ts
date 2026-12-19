@@ -9,7 +9,11 @@ import { HubClient, HubError, hubFetch } from './client.js';
 import type { ArtifactEvent } from 'baton-protocol';
 import type { ArtifactMeta } from './client.js';
 import { configPath, loadConfig, parseInvite, writeConfigFile } from './config.js';
-import { captureCodeState, fallbackCommitter, parseHandoff, renderHandoff, resumeHandoff } from './handoff.js';
+import { createInterface } from 'node:readline/promises';
+import { buildBrief, formatBrief, formatFor, parseBrief, renderBriefSection } from './brief.js';
+import type { BriefFormat } from './brief.js';
+import { captureCodeState, fallbackCommitter, handoffNote, parseHandoff, renderHandoff, resumeHandoff } from './handoff.js';
+import { AGENT_LABEL, findSessions, pickSession, readSession } from './session.js';
 import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
 import { artifactLine, humanSize, readUpload, whoLabel } from './server.js';
@@ -36,8 +40,12 @@ const HELP = [
   'Handoffs that carry code',
   '  handoff [note-file]    hand off with this checkout\'s code state: unpushed commits and uncommitted',
   '                         changes as patches  [--to WHO] [-m NOTE] [--name N] [--repo DIR]',
+  '                         --from-session [latest|ID|claude-code|codex|FILE.jsonl]: add a brief from your',
+  '                         Claude Code or Codex session (goal, plan, files, failed commands, open questions);',
+  '                         then --to names the receiving agent (codex|claude-code) [--to-user bob]',
+  '                         [--no-prompt] leave your prompts out  [-y, --yes] publish without asking',
   '  resume <name|id>       rebuild that code state here on a new branch and acknowledge the handoff',
-  '                         [--repo DIR] [--branch NAME]',
+  '                         [--repo DIR] [--branch NAME] [--format codex|claude-code] for the brief',
   '',
   'Artifacts',
   '  push <file>            publish a file          [--name N] [--to WHO] [-m MSG] [-t TAG]...',
@@ -57,8 +65,18 @@ const HELP = [
   'Environment: BATON_HUB, BATON_TOKEN, BATON_USER, BATON_AGENT, BATON_MACHINE, BATON_PIN.',
 ].join('\n');
 
+/** `--from-session` may be given without a value (it means `latest`). */
+function withSessionDefault(argv: string[]): string[] {
+  const out: string[] = [];
+  argv.forEach((a, i) => {
+    out.push(a);
+    if (a === '--from-session' && (i === argv.length - 1 || argv[i + 1]!.startsWith('-'))) out.push('latest');
+  });
+  return out;
+}
+
 const { values, positionals } = parseArgs({
-  args: process.argv.slice(2),
+  args: withSessionDefault(process.argv.slice(2)),
   allowPositionals: true,
   options: {
     hub: { type: 'string' },
@@ -89,6 +107,11 @@ const { values, positionals } = parseArgs({
     pin: { type: 'string' },
     repo: { type: 'string' },
     branch: { type: 'string' },
+    'from-session': { type: 'string' },
+    'to-user': { type: 'string' },
+    'no-prompt': { type: 'boolean' },
+    yes: { type: 'boolean', short: 'y' },
+    format: { type: 'string' },
     json: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' },
   },
@@ -266,25 +289,59 @@ async function main(): Promise<void> {
         for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
         note = Buffer.concat(chunks).toString('utf8');
       } else if (rest[0]) note = await readFile(path.resolve(rest[0]), 'utf8');
-      if (!note.trim()) throw new Error('Write what the next agent should know: -m "..." or a note file (- reads stdin).');
+      const fromSession = values['from-session'];
+      if (!fromSession && (values['to-user'] || values['no-prompt'])) throw new Error('--to-user and --no-prompt go with --from-session.');
+      if (!fromSession && !note.trim()) throw new Error('Write what the next agent should know: -m "..." or a note file (- reads stdin), or add --from-session.');
       const captured = await captureCodeState(repo);
+      let brief;
+      let to = values.to;
+      if (fromSession) {
+        const root = [captured.root ?? repo, repo];
+        const session = await pickSession(await findSessions(root), fromSession, repo);
+        const rec = await readSession(session);
+        // The receiving agent: --to, or by default the other of the two.
+        const target = values.to ?? (session.agent === 'claude-code' ? 'codex' : 'claude-code');
+        brief = buildBrief(rec, { root, noPrompts: values['no-prompt'], target });
+        to = values['to-user'] ? `${values['to-user']}/${target}` : target;
+        // The sender sees exactly what leaves this machine before it is published.
+        console.error(
+          [
+            `Brief from your ${AGENT_LABEL[session.agent]} session ${session.id.slice(0, 8)} (${new Date(session.modified).toISOString().slice(0, 16).replace('T', ' ')} UTC), for ${to}:`,
+            '',
+            renderBriefSection(brief).replace(/^<!--.*?-->\n/, ''),
+          ].join('\n'),
+        );
+        if (!values.yes) {
+          if (!process.stdin.isTTY || rest[0] === '-') {
+            throw new Error('Nothing published. Check the brief above, then run again with --yes to publish it (add --no-prompt to leave your prompts out).');
+          }
+          const rl = createInterface({ input: process.stdin, output: process.stderr });
+          const answer = (await rl.question(`Publish this brief${brief.prompts_omitted ? '' : ' (it includes your prompts)'} with the code? [y/N] `)).trim().toLowerCase();
+          rl.close();
+          if (answer !== 'y' && answer !== 'yes') throw new Error('Nothing published.');
+        }
+        if (!note.trim()) note = `Handoff from a ${AGENT_LABEL[session.agent]} session, for ${target}: the brief below has the goal, plan and open items.`;
+      }
       const name = values.name ?? `handoff/${captured.state.branch === 'HEAD' ? path.basename(repo) : captured.state.branch}`;
       const c = await client();
       const res = await c.publish({
         name,
-        content: renderHandoff({ name, note, captured }),
-        to: values.to,
+        content: renderHandoff({ name, note, captured, brief }),
+        to,
         message: values.message ?? note.trim().split('\n')[0].slice(0, 200),
-        tags: [...(values.tag ?? []), 'handoff'],
+        tags: [...(values.tag ?? []), 'handoff', ...(brief ? ['session'] : [])],
       });
       const s = captured.state;
       show(
-        { artifact: res.artifact, code_state: s },
+        { artifact: res.artifact, code_state: s, ...(brief ? { brief } : {}) },
         [
           `${res.unchanged ? 'Unchanged (identical to the latest version)' : 'Handed off'}: ${artifactLine(res.artifact)}`,
           `  code: ${s.branch} at ${s.head.slice(0, 12)}, starts from ${s.base.slice(0, 12)}${s.base_ref ? ` (${s.base_ref})` : ' (not on a remote: the receiver needs this commit)'}, ${s.commits} unpushed commit(s), ${s.files.length} uncommitted file(s)`,
           s.skipped.length ? `  left out (names suggest secrets): ${s.skipped.join(', ')}` : '',
-          `  the receiver runs: baton resume ${name}`,
+          brief
+            ? `  brief: ${brief.prompts_omitted ? 'prompts left out' : 'goal'}, ${brief.plan.length} plan step(s), ${brief.files.length} file(s), ${brief.failed.length} failing command(s), ${brief.questions.length} open question(s); ${brief.masked} secret(s) masked`
+            : '',
+          `  the receiver runs: baton resume ${name}${brief ? `   (their agent can call baton_resume)` : ''}`,
         ]
           .filter(Boolean)
           .join('\n'),
@@ -294,6 +351,7 @@ async function main(): Promise<void> {
 
     case 'resume': {
       const ref = need(rest[0], 'handoff name or id');
+      if (values.format !== undefined && values.format !== 'codex' && values.format !== 'claude-code') throw new Error('--format must be codex or claude-code.');
       const c = await client();
       const a = await c.fetchRef(ref, values.version === undefined ? undefined : Number(values.version), { content: true, max_bytes: 16 * 1024 * 1024 });
       const captured = a.text && a.content ? parseHandoff(a.content) : null;
@@ -302,8 +360,11 @@ async function main(): Promise<void> {
       const result = await resumeHandoff(path.resolve(values.repo ?? '.'), captured, branch, { fallbackCommitter: fallbackCommitter(c.identity) });
       const note = `resumed on branch ${result.branch}: ${result.commits} commit(s), ${result.files} file(s); ${result.matches ? 'working tree matches the sender' : 'working tree differs from the sender'}`;
       const acked = await c.ack(a.id, note);
+      const brief = parseBrief(a.content!);
+      const sent = handoffNote(a.content!);
+      const format: BriefFormat = (values.format as BriefFormat | undefined) ?? formatFor(brief?.target);
       show(
-        { artifact: acked, resume: result },
+        { artifact: acked, resume: result, ...(brief ? { brief } : {}) },
         [
           `Resumed ${a.name} v${a.version} from ${whoLabel(a.author)} on branch ${result.branch}.`,
           `  ${result.commits} commit(s) applied, ${result.files} uncommitted file(s) restored.`,
@@ -313,9 +374,9 @@ async function main(): Promise<void> {
           ...result.warnings.map((w) => `  warning: ${w}`),
           `  Acknowledged, so ${whoLabel(a.author)} sees the pickup.`,
           '',
-          'The note:',
-          '',
-          a.content?.split('\n## Code state')[0].replace(/^<!--.*?-->\n*/, '').trim() ?? '',
+          ...(brief
+            ? [formatBrief(brief, format, { from: whoLabel(a.author), note: sent, branch: result.branch, matches: result.matches }).trimEnd()]
+            : ['The note:', '', sent]),
         ].join('\n'),
       );
       return;

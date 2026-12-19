@@ -2,6 +2,8 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { renderBriefSection } from './brief.js';
+import type { SessionBrief } from './brief.js';
 
 /**
  * Resumable handoffs: the code state that travels with a handoff note.
@@ -42,6 +44,8 @@ export interface CapturedState {
   state: CodeState;
   commitsPatch: string;
   workPatch: string;
+  /** The checkout's top folder, on the sender's machine only (never written into the handoff). */
+  root?: string;
 }
 
 /** Largest total patch carried in one handoff (commits + working tree). Bigger: commit and push instead. */
@@ -178,6 +182,7 @@ export async function captureCodeState(repoDir: string): Promise<CapturedState> 
     state: { v: 1, remote, branch, head, base, base_ref: baseRef, commits, tree, files, skipped },
     commitsPatch,
     workPatch,
+    root: repo,
   };
 }
 
@@ -189,12 +194,14 @@ function fence(body: string): string {
 
 const MARK = 'baton-handoff:v1';
 
-/** The handoff as markdown: the note first, then resume steps, then the patches. */
-export function renderHandoff(input: { name: string; note: string; captured: CapturedState }): string {
+/** The handoff as markdown: the note first, then the session brief (if any), then resume steps, then the patches. */
+export function renderHandoff(input: { name: string; note: string; captured: CapturedState; brief?: SessionBrief }): string {
   const { state, commitsPatch, workPatch } = input.captured;
   const header = JSON.stringify(state).replace(/--/g, '-\\u002d');
   const short = (sha: string): string => sha.slice(0, 12);
-  const lines: string[] = [`<!-- ${MARK} ${header} -->`, '', input.note.trim() || '_No note was written for this handoff._', '', '## Code state', ''];
+  const lines: string[] = [`<!-- ${MARK} ${header} -->`, '', input.note.trim() || '_No note was written for this handoff._', ''];
+  if (input.brief) lines.push(renderBriefSection(input.brief));
+  lines.push('## Code state', '');
   lines.push(`| | |`, `| --- | --- |`);
   lines.push(`| Repository | ${state.remote ? `\`${state.remote}\`` : '(no remote)'} |`);
   lines.push(`| Branch | \`${state.branch}\` |`);
@@ -232,6 +239,14 @@ function block(md: string, marker: string): string {
   const end = close < 0 ? md.lastIndexOf(`\n${open[1]}`) : close;
   if (end < bodyStart - 1) return '';
   return md.slice(bodyStart, end) + '\n';
+}
+
+/** The sender's note in a handoff written by `renderHandoff` (without the brief and the code state). */
+export function handoffNote(md: string): string {
+  const body = md.replace(/^<!--.*?-->\n*/, '');
+  const ends = ['\n<!-- baton-session:', '\n## Code state'].map((m) => body.indexOf(m)).filter((i) => i >= 0);
+  const note = (ends.length ? body.slice(0, Math.min(...ends)) : body).trim();
+  return note === '_No note was written for this handoff._' ? '' : note;
 }
 
 /** Read a handoff written by `renderHandoff`; null if the text is not one. */
