@@ -19,7 +19,7 @@ baton mcp-config --client claude-code   # print the MCP config snippet (also: co
 
 ## MCP server
 
-`baton-mcp` speaks stdio by default. Its ten tools are `baton_publish`, `baton_fetch`, `baton_list`, `baton_inbox`, `baton_ack`, `baton_history`, `baton_share`, `baton_delete`, `baton_space` and `baton_gallery`. `baton_gallery` opens the gallery inside the chat as an MCP App.
+`baton-mcp` speaks stdio by default. Its eleven tools are `baton_publish`, `baton_fetch`, `baton_list`, `baton_inbox`, `baton_resume`, `baton_ack`, `baton_history`, `baton_share`, `baton_delete`, `baton_space` and `baton_gallery`. `baton_gallery` opens the gallery inside the chat as an MCP App.
 
 `baton-mcp --http --port 8788` serves the same tools over Streamable HTTP at `/mcp` for remote clients. Each client sends its own space token as a bearer token. In this mode the tools that read or write local files are refused. The gateway keeps the MCP SDK's 4 MB request limit, so a remote client can publish about 4 MB of inline text at most (larger requests get HTTP 413), while the hub accepts up to 25 MB; local agents publish files directly with `baton_publish {path}` or `baton push`.
 

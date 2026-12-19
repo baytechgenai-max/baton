@@ -1,6 +1,6 @@
 # Baton — product status
 
-The single top-level status file, updated in place. Last updated: 2026-12-17. History lives in `logs/` (the former `PROGRESS.md` is archived at `logs/2026-12-05-progress-archive.md`).
+The single top-level status file, updated in place. Last updated: 2026-12-19. History lives in `logs/` (the former `PROGRESS.md` is archived at `logs/2026-12-05-progress-archive.md`).
 
 ## Snapshot
 
