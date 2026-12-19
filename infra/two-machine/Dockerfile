@@ -5,7 +5,7 @@
 # each container has its own filesystem, home directory, hostname and network namespace.
 FROM node:24-bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git openssl iproute2 ca-certificates \
+ && apt-get install -y --no-install-recommends git openssl iproute2 iptables ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 COPY pkgs/ /opt/baton-pkgs/
 RUN mkdir -p /opt/baton \

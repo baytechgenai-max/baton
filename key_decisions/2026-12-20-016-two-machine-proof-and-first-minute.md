@@ -21,7 +21,9 @@ Baton's claim is "across machines", and until tonight every test ran on one netw
 
 Proves: the printed link names the hub's bridge address and works from another network namespace; the certificate on the wire (read by `openssl` on Bob's machine) is the one the line pins; a wrong fingerprint, a missing pin and plain HTTP are refused and save nothing; code state (an unpushed commit, staged, unstaged and untracked changes, a binary) arrives byte for byte by an independent `sha256sum` of every file on both sides, and a secret-named file and the session's reasoning, tool output and secrets do not; provenance carries the real container hostnames; the pickup reaches Alice; the same works in the other direction; on a hub without `--tls`, an agent with only the MCP client package and the printed Claude Code line publishes as `bob/claude-code`; a machine on another network cannot resolve or reach the hub, and the same container joins once connected to it (the control).
 
-Does not prove: two kernels or two physical machines (the containers share the Docker VM's kernel), NAT, Wi-Fi client isolation, packet loss, latency, clock skew, macOS or Windows on the receiving side, or a real Codex or Claude Code process (Bob's agent is `baton-mcp --agent codex` over stdio, driven by the script).
+Also (added later the same night): a third person behind a NAT router on a third network, with netem delay and loss both ways, joins pinned, is woken on a long-poll she opened from behind the NAT, and resumes byte for byte.
+
+Does not prove: two kernels or two physical machines (the containers share the Docker VM's kernel), real Wi-Fi (client isolation), the internet (the NAT and loss are emulated with iptables and netem), clock skew, macOS or Windows on the receiving side, or a real Codex or Claude Code process (Bob's agent is `baton-mcp --agent codex` over stdio, driven by the script).
 
 ## Consequences
 

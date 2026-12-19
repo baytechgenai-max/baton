@@ -12,6 +12,8 @@
 //                codex` over stdio, driven by this script in place of Codex itself
 //   git-host     `git daemon`, the shared origin both clone from
 //   home-hub     `baton up home --for bob` without --tls: the zero-install agent path
+//   cafe-router  on the hub's network and a third one; NATs (MASQUERADE) and adds netem delay/loss
+//   carol-cafe   Carol on that third network, routed through the router, her link 80 ms ± 20 ms, 1 % loss
 //   stranger     the same image on a second bridge network, with the same join line
 // Each container has its own filesystem and network namespace; all traffic between them
 // crosses a Linux bridge (veth pairs, the bridge, iptables), not loopback, and not the host
@@ -41,7 +43,10 @@
 //   8. zero install: on a second hub without --tls, Bob's agent uses only the printed
 //      `claude mcp add --transport http` URL and headers (the MCP client package, no Baton)
 //      to publish; the hub's machine sees it from bob;
-//   9. negative: the stranger on the other network cannot resolve or reach the hub, and the
+//   9. Carol behind NAT on a lossy link: joins pinned, waits on her inbox (long-poll she opened),
+//      Alice hands off while she waits, it wakes, she resumes byte for byte, Alice sees the
+//      pickup, and the router's NAT counters show the traffic went through it;
+//  10. negative: the stranger on the other network cannot resolve or reach the hub, and the
 //      join line times out there; connected to the hub's network (the control), the same
 //      line works.
 //
@@ -203,7 +208,17 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
   const image = `${prefix}:local`;
   const net = `${prefix}-lan`;
   const otherNet = `${prefix}-elsewhere`;
-  const c = { hub: `${prefix}-hub`, plain: `${prefix}-plain`, alice: `${prefix}-alice`, bob: `${prefix}-bob`, git: `${prefix}-git`, stranger: `${prefix}-stranger` };
+  const c = {
+    hub: `${prefix}-hub`,
+    plain: `${prefix}-plain`,
+    alice: `${prefix}-alice`,
+    bob: `${prefix}-bob`,
+    git: `${prefix}-git`,
+    router: `${prefix}-router`,
+    carol: `${prefix}-carol`,
+    stranger: `${prefix}-stranger`,
+  };
+  const cafeNet = `${prefix}-cafe`;
   const ctx = await mkdtemp(path.join(os.tmpdir(), 'baton-two-machine-'));
   const t0 = performance.now();
 
@@ -235,14 +250,22 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
     await timed('start', async () => {
       await must('network create', docker(['network', 'create', '--driver', 'bridge', net]));
       await must('network create', docker(['network', 'create', '--driver', 'bridge', otherNet]));
-      const run = (name, host, network, cmd = []) => must(`start ${host}`, docker(['run', '-d', '--name', name, '--hostname', host, '--network', network, '--network-alias', host, image, ...cmd]));
+      await must('network create', docker(['network', 'create', '--driver', 'bridge', cafeNet]));
+      const run = (name, host, network, cmd = [], extra = []) =>
+        must(`start ${host}`, docker(['run', '-d', '--name', name, '--hostname', host, '--network', network, '--network-alias', host, ...extra, image, ...cmd]));
       await run(c.git, 'git-host', net, ['sh', '-c', 'git init --quiet --bare -b main /srv/git/app.git && git -C /srv/git/app.git config daemon.receivepack true && exec git daemon --reuseaddr --base-path=/srv/git --export-all --enable=receive-pack /srv/git']);
-      await run(c.hub, 'team-hub', net, ['baton', 'up', 'team', '--tls', '--for', 'alice,bob']);
+      await run(c.hub, 'team-hub', net, ['baton', 'up', 'team', '--tls', '--for', 'alice,bob,carol']);
       // A second hub without --tls, for the zero-install path (an agent with nothing but a URL and headers).
       await run(c.plain, 'home-hub', net, ['baton', 'up', 'home', '--for', 'bob']);
       await run(c.alice, 'alice-laptop', net);
       await run(c.bob, 'bob-desktop', net);
       await run(c.stranger, 'stranger', otherNet);
+      // Carol is in a cafe: her own network behind a NAT router, on a slow and lossy link.
+      await run(c.router, 'cafe-router', net, [], ['--cap-add', 'NET_ADMIN', '--sysctl', 'net.ipv4.ip_forward=1']);
+      await must('router joins the cafe network', docker(['network', 'connect', cafeNet, c.router]));
+      const gitIp = (await docker(['inspect', '-f', `{{(index .NetworkSettings.Networks "${net}").IPAddress}}`, c.git])).stdout.trim();
+      // Name resolution as public DNS would give it; the route there goes through the router (set up below).
+      await run(c.carol, 'carol-cafe', cafeNet, [], ['--cap-add', 'NET_ADMIN', '--add-host', `git-host:${gitIp}`]);
     });
 
     // The hub's printed text, as a person would read it.
@@ -470,6 +493,66 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
       check('the zero-install line names the agent: bob/claude-code', art?.author?.agent === 'claude-code', JSON.stringify(art?.author));
     });
 
+    // ---------------------------------------------------------------- Carol behind NAT, on a lossy link
+    await timed('nat', async () => {
+      const ipOn = async (container, network) => (await docker(['inspect', '-f', `{{(index .NetworkSettings.Networks "${network}").IPAddress}}`, container])).stdout.trim();
+      const [routerLan, routerCafe, carolIp, hubIp] = await Promise.all([ipOn(c.router, net), ipOn(c.router, cafeNet), ipOn(c.carol, cafeNet), ipOn(c.hub, net)]);
+      const ifaceFor = async (container, ip) => /^\d+:\s+(\S+?)(?:@\S+)?\s+inet\s/.exec((await sh(container, `ip -4 -o addr show | grep ' ${ip}/'`)).stdout)?.[1];
+      const [lanIf, cafeIf] = await Promise.all([ifaceFor(c.router, routerLan), ifaceFor(c.router, routerCafe)]);
+      const netem = 'delay 80ms 20ms loss 1%';
+      await must('router NAT', sh(c.router, `iptables -t nat -A POSTROUTING -o ${lanIf} -j MASQUERADE && tc qdisc add dev ${cafeIf} root netem ${netem}`));
+      await must('carol route', sh(c.carol, `ip route replace default via ${routerCafe} && tc qdisc add dev eth0 root netem ${netem}`));
+      const route = (await sh(c.carol, `ip route get ${hubIp}`)).stdout.trim();
+      evidence.nat = { router_lan: routerLan, router_cafe: routerCafe, carol: carolIp, hub: hubIp, netem: `${netem}, both directions`, route };
+      check("Carol's route to the hub goes through the cafe router (a different subnet, NAT)", route.includes(`via ${routerCafe}`) && carolIp.split('.').slice(0, 2).join('.') !== hubIp.split('.').slice(0, 2).join('.'), route);
+
+      const carolLine = /^\s+(baton join https:\/\/\S+ --user carol --pin sha256:\S+)\s*$/m.exec(printed)?.[1];
+      const joined = carolLine ? await ex(c.carol, carolLine.split(' ')) : { code: 1, stdout: '', stderr: 'no line for carol', ms: 0 };
+      evidence.nat.join_ms = Math.round(joined.ms);
+      check('Carol joins from behind NAT on a lossy link with her printed line, pinned', joined.code === 0 && /as carol\/.*certificate pinned/.test(joined.stdout), joined.stderr || joined.stdout);
+      await must('carol clone', sh(c.carol, 'git config --global user.name Carol && git config --global user.email carol@example.invalid && git clone --quiet git://git-host/app.git /root/app'));
+
+      // Carol waits (long-poll, a connection she opened from behind NAT); Alice sends while she waits.
+      const waiting = docker(['exec', c.carol, 'baton', 'inbox', '--wait', '25', '--json'], { timeout: 90_000 });
+      await new Promise((r) => setTimeout(r, 3000));
+      const sentAt = performance.now();
+      const handed = await ex(c.alice, ['baton', 'handoff', '--name', 'handoff/for-carol', '--to', 'carol', '-m', 'Same branch, for Carol to review.'], { cwd: aliceRepo });
+      const doneAt = performance.now();
+      const w = await waiting;
+      const arrivedAt = performance.now();
+      const names = (() => {
+        try {
+          return JSON.parse(w.stdout).artifacts.map((a) => a.name);
+        } catch {
+          return [];
+        }
+      })();
+      evidence.nat.handoff_ms = Math.round(doneAt - sentAt);
+      evidence.nat.longpoll_after_publish_ms = Math.round(arrivedAt - doneAt);
+      check('Alice hands off to Carol while Carol is waiting', handed.code === 0, handed.stderr || handed.stdout);
+      check("Carol's waiting inbox wakes with it (long-poll through NAT)", w.code === 0 && names.includes('handoff/for-carol'), w.stderr || w.stdout);
+
+      const r = await ex(c.carol, ['baton', 'resume', 'handoff/for-carol'], { cwd: '/root/app' });
+      evidence.nat.resume_ms = Math.round(r.ms);
+      check('Carol resumes it byte for byte over the lossy link', r.code === 0 && /matches the sender's byte for byte/.test(r.stdout), r.stderr || r.stdout);
+      const carolDigest = await digest(c.carol, '/root/app');
+      check('independent digest: Carol\'s tree equals Alice\'s, .env aside', carolDigest === aliceDigestNoEnv, `${carolDigest} vs ${aliceDigestNoEnv}`);
+      const hist = await ex(c.alice, ['baton', 'history', 'handoff/for-carol', '--json']);
+      const v1 = JSON.parse(hist.stdout || '{}').versions?.[0];
+      const pulled = v1 ? await ex(c.alice, ['baton', 'pull', v1.id, '--json']) : { stdout: '{}' };
+      const ack = JSON.parse(pulled.stdout || '{}').acks?.[0];
+      check('Alice sees Carol\'s pickup from carol-cafe', ack?.by?.user === 'carol' && ack?.by?.machine === 'carol-cafe', JSON.stringify(ack));
+      // The traffic really went through the router's NAT.
+      const counters = (await sh(c.router, 'iptables -t nat -L POSTROUTING -v -n -x')).stdout;
+      const masq = Number(/^\s*(\d+)\s+\d+\s+MASQUERADE/m.exec(counters)?.[1] ?? 0);
+      evidence.nat.masqueraded_connections = masq; // the rule sees the first packet of each connection
+      // The link really was slow and lossy: netem's own counters on Carol's interface.
+      const qdisc = (await sh(c.carol, 'tc -s qdisc show dev eth0')).stdout.trim();
+      evidence.nat.carol_qdisc = qdisc;
+      check("netem is on Carol's link and carried her traffic", /netem .*delay 80ms\s+20ms loss 1%/.test(qdisc) && Number(/Sent (\d+) bytes/.exec(qdisc)?.[1] ?? 0) > 0, qdisc);
+      check('the router masqueraded Carol\'s connections (NAT counters above zero)', masq > 0, counters);
+    });
+
     // ---------------------------------------------------------------- the stranger
     await timed('stranger', async () => {
       const dns = await sh(c.stranger, 'getent hosts team-hub || echo none');
@@ -495,7 +578,7 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
       log(`kept: containers and networks named ${prefix}*, image ${image}, build context ${ctx}`);
     } else {
       await docker(['rm', '-f', ...Object.values(c)]);
-      await docker(['network', 'rm', net, otherNet]);
+      await docker(['network', 'rm', net, otherNet, cafeNet]);
       await docker(['rmi', '-f', image]);
       await rm(ctx, { recursive: true, force: true });
     }

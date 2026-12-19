@@ -16,7 +16,7 @@ Agent `r5-baton`, branch `r5/r5-baton`, night of 2026-12-19 → 20 (HKT). Brief:
   | bob | `bob-desktop` | `<prefix>-lan` | his clone, git identity and home; `baton-mcp --agent codex` over stdio, driven by the script |
   | stranger | `stranger` | `<prefix>-elsewhere` | the same image on a second bridge network |
 
-  35 checks (31 in the first runs; the zero-install step added 4); each step timed. `--keep` leaves everything for inspection; otherwise containers, both networks, the image and the build context are removed, also after a failure (checked with `docker ps -a`, `docker network ls`, `docker images` after runs: nothing left).
+  44 checks (31 in the first runs; the zero-install step added 4, Carol behind NAT 9); each step timed. `--keep` leaves everything for inspection; otherwise containers, both networks, the image and the build context are removed, also after a failure (checked with `docker ps -a`, `docker network ls`, `docker images` after runs: nothing left).
 - `infra/two-machine/two-machine.test.mjs` (`npm run test:two-machine`): one subtest per check. Two skip-path tests run every time: `DOCKER_HOST` at a socket that does not exist, and a `PATH` without `docker`.
 - CI: the `docker` job runs `npm run test:two-machine` after the compose smoke test (not run tonight: nothing outward-facing).
 - `infra/check-scripts.mjs` now also parses `infra/two-machine/*.mjs` (35 scripts).
@@ -68,9 +68,25 @@ The machine part of Bob's first minute (join, clone, connect, inbox, resume) is 
 
 A second hub container (`home-hub`) runs `baton up home --for bob` without `--tls`. On Bob's machine a 9-line script that uses only `@modelcontextprotocol/client` (what Claude Code would do with the printed `claude mcp add --transport http ...` line: the URL and every `--header` on it) publishes `notes/from-bob.md` to `ops`; the hub's own CLI sees it from bob. The first run recorded the author as **`bob/remote@remote`**: the printed Claude Code line carried `Authorization` and `X-Baton-User` but no agent, so the gateway fell back to `remote` (the Codex and JSON snippets already set `X-Baton-Agent`). The line now adds `--header "X-Baton-Agent: claude-code"`; the rerun recorded `bob/claude-code@remote` (machine stays `remote`: the gateway cannot know it). Check "the zero-install line names the agent" fails on the old line (run at 23:11, evidence `author: { agent: 'remote' }`); `cli.test.ts` asserts the header.
 
+### Behind NAT on a lossy link (added at 23:20)
+
+Two more containers: `cafe-router` (on the hub's network and a third bridge network `<prefix>-cafe`, `NET_ADMIN`, `ip_forward=1`, `iptables -t nat -A POSTROUTING -o <lan if> -j MASQUERADE`, `tc qdisc ... netem delay 80ms 20ms loss 1%` towards the cafe) and `carol-cafe` (on the cafe network only, default route via the router, the same netem on her side; `git-host` resolved by `--add-host` as public DNS would). The hub runs `--for alice,bob,carol`. Run at 23:24 HKT (load ~60):
+
+| What | Result |
+| --- | --- |
+| Carol's route to the hub | `172.19.0.3 via 172.21.0.2 dev eth0 src 172.21.0.3` (her subnet 172.21/16, the hub's 172.19/16) |
+| Carol's pinned join with her printed line | ok, 2,576 ms (Bob's on the plain bridge: 408 ms) |
+| `baton inbox --wait 25` opened by Carol, then Alice's `baton handoff --to carol` (322 ms) | the waiting inbox returned with `handoff/for-carol` 133 ms after the publish returned |
+| `baton resume handoff/for-carol` | "matches the sender's byte for byte", 1,046 ms; independent digest equal to Alice's |
+| Alice's view | ack by `carol` from `carol-cafe` |
+| Router NAT counter | 5 connections masqueraded (the rule counts each connection's first packet) |
+| Carol's netem | `delay 80ms 20ms loss 1%`, sent 13,316 bytes in 66 packets, 1 dropped |
+
+44 checks in all; the first run of this version (23:20, cold image build 80 s) and the second (23:24) were both green.
+
 ### What it does not prove
 
-Same kernel for all five; no NAT, Wi-Fi isolation, loss, latency or clock skew; Linux on both ends (no macOS or Windows receiver); Bob's agent is `baton-mcp --agent codex` driven over stdio, not a Codex process; Alice's session is a synthetic transcript in Claude Code's file shape.
+Same kernel for all eight; the NAT and the loss are emulated (iptables, netem), not real Wi-Fi or the internet; no clock skew; Linux on both ends (no macOS or Windows receiver); Bob's agent is `baton-mcp --agent codex` driven over stdio, not a Codex process; Alice's session is a synthetic transcript in Claude Code's file shape.
 
 ## 2. The second person's first minute (fit to user)
 
@@ -137,7 +153,7 @@ Ranked: relaypoint, nextleg, passdown, staffel, trailnote, passel.
 | 3. Product-market fit | 2 | 2 | No new user evidence. |
 | 4. Technical innovation | 6 | 6 | Unchanged features; the new part is the proof harness (packed install, per-file digests on both sides, fingerprint read off the wire, a network-boundary negative with a control). |
 | 5. Performance | 8 | 8 | New numbers across namespaces: Bob's join 0.18–1.07 s, `baton_resume` 0.05–0.23 s, Alice's handoff with a session brief 0.23–1.4 s, the whole journey 30–100 s of which the image build and the stranger's deliberate timeouts are most. |
-| 6. Solving real problems | 6 | 7 | The core claim ("across machines") now holds across a real network boundary with the packaged install: code state (commit, staged, unstaged, untracked, binary) identical by an independent checksum, secrets and session internals stay home, TLS pinned, pickup back to the sender, both directions. Not yet: two kernels or physical machines, NAT, Wi-Fi. |
+| 6. Solving real problems | 6 | 7 | The core claim ("across machines") now holds across a real network boundary with the packaged install: code state (commit, staged, unstaged, untracked, binary) identical by an independent checksum, secrets and session internals stay home, TLS pinned, pickup back to the sender, both directions, and through an emulated NAT on a delayed, lossy link with a long-poll woken from behind it. Not yet: two kernels or physical machines, real Wi-Fi or the internet. |
 
 ## Gates
 
