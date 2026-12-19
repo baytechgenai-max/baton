@@ -24,6 +24,7 @@ import type {
   SpaceOverview,
 } from 'baton-protocol';
 import type { HubConfig } from './config.js';
+import { formatFingerprint, isUntrustedCertError, parsePin, pinMismatch, pinnedFetch } from './tls.js';
 
 // The hub's wire types, from baton-protocol (types only). Re-exported so existing imports keep working.
 export type {
@@ -78,19 +79,24 @@ interface RequestOptions {
 /** Thin, dependency-free client for the Baton hub REST API. */
 export class HubClient {
   private info?: Promise<HubInfo>;
+  private readonly fetchImpl: typeof fetch;
 
+  /** `fetchImpl` defaults to fetch, or to a fetch pinned to `cfg.pin` when the config has one. */
   constructor(
     readonly cfg: HubConfig,
-    private readonly fetchImpl: typeof fetch = fetch,
-  ) {}
+    fetchImpl?: typeof fetch,
+  ) {
+    this.fetchImpl = fetchImpl ?? hubFetch(cfg);
+  }
 
   get identity(): Identity {
     return { user: this.cfg.user, agent: this.cfg.agent, machine: this.cfg.machine };
   }
 
   /** Create a space on a hub. No space token needed; an admin token only if the hub is locked. */
-  static async createSpace(hub: string, name: string, adminToken?: string, fetchImpl: typeof fetch = fetch): Promise<CreatedSpace> {
-    const client = new HubClient({ hub: hub.replace(/[/]+$/, ''), token: adminToken ?? '', user: '', agent: '', machine: '' }, fetchImpl);
+  static async createSpace(hub: string, name: string, adminToken?: string, fetchImpl?: typeof fetch, pin?: string): Promise<CreatedSpace> {
+    const cfg: HubConfig = { hub: hub.replace(/[/]+$/, ''), token: adminToken ?? '', user: '', agent: '', machine: '', ...(pin ? { pin } : {}) };
+    const client = new HubClient(cfg, fetchImpl);
     return client.request<CreatedSpace>('POST', '/v1/spaces', { json: { name }, auth: Boolean(adminToken) });
   }
 
@@ -190,6 +196,13 @@ export class HubClient {
 
   private async send(method: string, path: string, opts: RequestOptions): Promise<Response> {
     const url = new URL(this.cfg.hub + path);
+    if (this.cfg.pin && url.protocol !== 'https:') {
+      throw new HubError(
+        0,
+        'pin_needs_https',
+        `This space is pinned to a certificate, but the hub address ${this.cfg.hub} is plain HTTP, so the token would travel unencrypted. Not connecting. Use the https:// line that \`baton up --tls\` printed.`,
+      );
+    }
     for (const [k, v] of Object.entries(opts.query ?? {})) {
       if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
     }
@@ -213,10 +226,38 @@ export class HubClient {
         signal: AbortSignal.timeout(opts.timeoutMs ?? 30000),
       });
     } catch (err) {
+      const mismatch = pinMismatch(err);
+      if (mismatch) {
+        throw new HubError(
+          0,
+          'pin_mismatch',
+          `The hub at ${this.cfg.hub} presented a certificate with SHA-256 fingerprint ${mismatch.actual ? formatFingerprint(mismatch.actual) : '(none)'}, ` +
+            `but this space is pinned to ${formatFingerprint(mismatch.expected)}. Not connecting, and the token was not sent: someone may be ` +
+            'intercepting the connection, or the hub made a new certificate. If its owner confirms a new one, join again with the line `baton up --tls` prints now.',
+        );
+      }
+      if (isUntrustedCertError(err)) {
+        throw new HubError(
+          0,
+          'untrusted_certificate',
+          `The hub at ${this.cfg.hub} uses a certificate this machine does not trust (a hub started with \`baton up --tls\` makes its own). ` +
+            'Join with the whole line it printed, including --pin sha256:..., so the client checks that exact certificate.',
+        );
+      }
       const reason = err instanceof Error ? err.message : String(err);
       throw new HubError(0, 'unreachable', `Cannot reach the Baton hub at ${this.cfg.hub} (${reason}). Is it running?`);
     }
   }
+}
+
+/**
+ * The fetch a client of this hub should use: pinned to the configured certificate
+ * fingerprint, or the global fetch when there is no pin.
+ */
+export function hubFetch(cfg: Pick<HubConfig, 'pin'>): typeof fetch {
+  if (!cfg.pin) return fetch;
+  if (!parsePin(cfg.pin)) throw new HubError(0, 'bad_pin', `The configured certificate pin is not a SHA-256 fingerprint: ${cfg.pin}`);
+  return pinnedFetch(cfg.pin);
 }
 
 function readQuery(opts: ReadOptions): Record<string, string | number | undefined> {

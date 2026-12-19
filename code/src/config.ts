@@ -12,6 +12,11 @@ export interface HubConfig {
   user: string;
   agent: string;
   machine: string;
+  /**
+   * SHA-256 fingerprint (64 hex digits) the hub's certificate must have: set for a hub
+   * started with `baton up --tls`. The client then accepts that certificate only.
+   */
+  pin?: string;
 }
 
 interface ConfigFile {
@@ -20,6 +25,7 @@ interface ConfigFile {
   user?: string;
   agent?: string;
   machine?: string;
+  pin?: string;
 }
 
 export const DEFAULT_HUB = 'http://127.0.0.1:8787';
@@ -150,18 +156,23 @@ export function parseInvite(invite: string): { hub: string; token: string } | nu
 
 /**
  * Resolve configuration. Precedence: explicit overrides, then environment
- * (BATON_HUB, BATON_TOKEN, BATON_USER, BATON_AGENT, BATON_MACHINE), then
- * ~/.baton/config.json, then defaults derived from the OS.
+ * (BATON_HUB, BATON_TOKEN, BATON_USER, BATON_AGENT, BATON_MACHINE, BATON_PIN), then
+ * ~/.baton/config.json, then defaults derived from the OS. The saved pin applies only
+ * to the saved hub: pointing at another hub with --hub or BATON_HUB does not carry it.
  */
 export async function loadConfig(overrides: ConfigFile = {}): Promise<HubConfig> {
   const file = await readConfigFile();
   const env = process.env;
   const pick = (o: string | undefined, e: string | undefined, f: string | undefined, d: string): string => o || e || f || d;
+  const trim = (url: string): string => url.replace(/[/]+$/, '');
+  const hub = trim(pick(overrides.hub, env.BATON_HUB, file.hub, DEFAULT_HUB));
+  const pin = overrides.pin || env.BATON_PIN || (file.hub && trim(file.hub) === hub ? file.pin : undefined);
   return {
-    hub: pick(overrides.hub, env.BATON_HUB, file.hub, DEFAULT_HUB).replace(/[/]+$/, ''),
+    hub,
     token: pick(overrides.token, env.BATON_TOKEN, file.token, ''),
     user: pick(overrides.user, env.BATON_USER, file.user, defaultUser()),
     agent: pick(overrides.agent, env.BATON_AGENT, file.agent, 'unknown'),
     machine: pick(overrides.machine, env.BATON_MACHINE, file.machine, defaultMachine()),
+    ...(pin ? { pin } : {}),
   };
 }

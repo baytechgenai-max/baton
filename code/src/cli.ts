@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { HubClient, HubError } from './client.js';
+import { HubClient, HubError, hubFetch } from './client.js';
 import type { ArtifactEvent } from 'baton-protocol';
 import type { ArtifactMeta } from './client.js';
 import { configPath, loadConfig, parseInvite, writeConfigFile } from './config.js';
@@ -14,6 +14,7 @@ import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
 import { artifactLine, humanSize, readUpload, whoLabel } from './server.js';
 import { SseParser } from './sse.js';
+import { parsePin } from './tls.js';
 import { VERSION } from './version.js';
 
 const HELP = [
@@ -25,8 +26,9 @@ const HELP = [
   '  up [name]              start a hub and MCP gateway on this machine, reachable over the LAN, and print',
   '                         links a second person or agent can use at once [--for NAME] [--port 8787]',
   '                         [--mcp-port 8788] [--host 0.0.0.0] [--public-host ADDR] [--data DIR]',
+  '                         [--tls]: HTTPS with the hub\'s own certificate; the printed line pins it',
   '  init [name]            create a space on the hub and save it as your default',
-  '  join <invite-url>      join a space someone invited you to',
+  '  join <invite-url>      join a space someone invited you to [--pin sha256:...] for a `baton up --tls` hub',
   '  whoami                 show the space, your identity and its members',
   '  mcp-config             print the MCP client config snippet for this machine',
   '                         [--client claude-code|codex|cursor|vscode] [--agent NAME] [--remote https://host/mcp]',
@@ -49,10 +51,10 @@ const HELP = [
   '  watch                  follow the space live: publishes, pickups and deletes [--json]',
   '',
   'Global options',
-  '  --hub URL  --token T  --user U  --agent A  --machine M  --json  -h, --help',
+  '  --hub URL  --token T  --user U  --agent A  --machine M  --pin FINGERPRINT  --json  -h, --help',
   '',
   `Config file: ${configPath()} (override with BATON_CONFIG).`,
-  'Environment: BATON_HUB, BATON_TOKEN, BATON_USER, BATON_AGENT, BATON_MACHINE.',
+  'Environment: BATON_HUB, BATON_TOKEN, BATON_USER, BATON_AGENT, BATON_MACHINE, BATON_PIN.',
 ].join('\n');
 
 const { values, positionals } = parseArgs({
@@ -83,6 +85,8 @@ const { values, positionals } = parseArgs({
     host: { type: 'string' },
     'public-host': { type: 'string' },
     data: { type: 'string' },
+    tls: { type: 'boolean' },
+    pin: { type: 'string' },
     repo: { type: 'string' },
     branch: { type: 'string' },
     json: { type: 'boolean' },
@@ -132,10 +136,19 @@ function givenIdentity(): { user?: string; agent?: string; machine?: string } {
   return who;
 }
 
+/** The --pin flag as 64 hex digits, or undefined; a malformed value is an error, not ignored. */
+function pinFlag(): string | undefined {
+  if (values.pin === undefined) return undefined;
+  const pin = parsePin(values.pin);
+  if (!pin) throw new Error(`--pin must be the hub certificate's SHA-256 fingerprint (64 hex digits, colons optional), e.g. sha256:AB:CD:...; got "${values.pin}".`);
+  return pin;
+}
+
 async function client(extra: { hub?: string; token?: string } = {}): Promise<HubClient> {
   const cfg = await loadConfig({
     hub: extra.hub ?? values.hub,
     token: extra.token ?? values.token,
+    pin: pinFlag(),
     user: values.user,
     agent: values.agent,
     machine: values.machine,
@@ -172,15 +185,44 @@ async function main(): Promise<void> {
         host: values.host,
         publicHost: values['public-host'],
         name: values.name ?? rest[0],
+        tls: values.tls,
       });
-      // This machine's own agents and CLI talk to the hub directly.
-      const file = await writeConfigFile({ hub: state.localHub, token: state.token, ...givenIdentity() });
+      // This machine's own agents and CLI talk to the hub directly (pinned too, with --tls).
+      const file = await writeConfigFile({ hub: state.localHub, token: state.token, pin: state.tls ? parsePin(state.tls.pin)! : undefined, ...givenIdentity() });
       const who = values.for ?? 'teammate';
       const join = joinSnippets(state, who);
       const mcpEntry = fileURLToPath(new URL('./mcp.js', import.meta.url));
       if (values.json) {
         const { close: _close, ...info } = state;
         console.log(JSON.stringify({ ...info, config: file, join }));
+      } else if (state.tls) {
+        const t = state.tls;
+        console.log(
+          [
+            `Baton is up over HTTPS: space "${state.space.name}" (${state.space.id})${state.created ? ', created now' : ''}.`,
+            `  hub, for other machines:  ${state.hub}`,
+            `  hub, for this machine:    ${state.localHub}   (saved as your default in ${file})`,
+            `  certificate: ${t.created ? (t.renewed ? 'NEW (the old one expired or was unreadable: hand out the line below again)' : 'made now') : 'the same as last time'}, self-signed, kept in ${path.dirname(t.certFile)}, valid until ${t.expires.slice(0, 10)}`,
+            `  SHA-256 fingerprint: ${t.fingerprint}`,
+            state.addresses.length > 1 ? `  other LAN addresses: ${state.addresses.slice(1).join(', ')} (choose with --public-host)` : '',
+            '',
+            'Your agent on this machine:',
+            `  claude mcp add baton -- node ${mcpEntry} --agent claude-code`,
+            '',
+            `Give this line to ${who} (it grants write access; their baton accepts only this hub's certificate):`,
+            `    ${join.cli}`,
+            `  then their agent: baton mcp-config --client claude-code   (or codex, cursor, vscode)`,
+            '',
+            'Browser (it warns that it does not know the certificate: continue only if the SHA-256 fingerprint it shows is the one above):',
+            `    ${state.invite}`,
+            state.readInvite ? `  read-only: ${state.readInvite}` : '',
+            `MCP over HTTPS: ${state.mcp} (an agent with nothing installed cannot pin this certificate, so that path is not offered with --tls; see docs/hosting.md)`,
+            '',
+            'Ctrl-C stops the hub; the space, its artifacts and the certificate stay in ' + state.dataDir + ' for next time.',
+          ]
+            .filter((l, i, all) => l !== '' || all[i - 1] !== '')
+            .join('\n'),
+        );
       } else {
         console.log(
           [
@@ -193,7 +235,7 @@ async function main(): Promise<void> {
             'Your agent on this machine:',
             `  claude mcp add baton -- node ${mcpEntry} --agent claude-code`,
             '',
-            `Give ONE of these to ${who} (each grants write access; LAN traffic is plain HTTP, so use a network you trust):`,
+            `Give ONE of these to ${who} (each grants write access; LAN traffic is plain HTTP, so use a network you trust, or run \`baton up --tls\`):`,
             '  Browser, nothing to install:',
             `    ${state.invite}`,
             '  Claude Code on their machine, nothing to install:',
@@ -281,7 +323,7 @@ async function main(): Promise<void> {
 
     case 'init': {
       const cfg = await loadConfig({ hub: values.hub });
-      const made = await HubClient.createSpace(cfg.hub, values.name ?? rest[0] ?? 'my space', process.env.BATON_ADMIN_TOKEN);
+      const made = await HubClient.createSpace(cfg.hub, values.name ?? rest[0] ?? 'my space', process.env.BATON_ADMIN_TOKEN, undefined, pinFlag() ?? cfg.pin);
       const file = await writeConfigFile({ hub: cfg.hub, token: made.token, ...givenIdentity() });
       show(
         made,
@@ -307,10 +349,15 @@ async function main(): Promise<void> {
       const invite = parseInvite(need(rest[0], 'invite URL'));
       if (!invite) throw new Error('That does not look like a Baton invite link (expected https://hub.example/#t=...).');
       const hub = values.hub ?? invite.hub;
-      // Verify before saving, so a bad link never replaces a working config.
-      const s = await (await client({ hub, token: invite.token })).space();
-      const file = await writeConfigFile({ hub, token: invite.token, ...givenIdentity() });
-      show(s, `Joined space "${s.space.name}" (${s.space.id}) on ${hub} as ${whoLabel(s.you)}, access: ${s.role}\nSaved to ${file}`);
+      const pin = pinFlag();
+      // Verify before saving, so a bad link (or a certificate that is not the pinned one) never replaces a working config.
+      const s = await new HubClient({ ...(await client({ hub, token: invite.token })).cfg, pin }).space();
+      // The pin is saved with the hub, or cleared when this hub has none.
+      const file = await writeConfigFile({ hub, token: invite.token, pin, ...givenIdentity() });
+      show(
+        s,
+        `Joined space "${s.space.name}" (${s.space.id}) on ${hub} as ${whoLabel(s.you)}, access: ${s.role}${pin ? ', certificate pinned' : ''}\nSaved to ${file}`,
+      );
       return;
     }
 
@@ -466,6 +513,7 @@ async function main(): Promise<void> {
         user: values.user,
         agent: values.agent ?? 'cli',
         machine: values.machine,
+        pin: pinFlag(),
       });
       if (!cfg.token) throw new Error('No space token configured. Run `baton join <invite-url>` or set BATON_TOKEN.');
       const c = new HubClient(cfg);
@@ -481,7 +529,7 @@ async function main(): Promise<void> {
       // Reconnect whenever the stream drops, so a laptop sleeping or a hub restart is not fatal.
       for (;;) {
         try {
-          const res = await fetch(`${cfg.hub}/v1/events`, { headers });
+          const res = await hubFetch(cfg)(`${cfg.hub}/v1/events`, { headers });
           if (!res.ok || !res.body) throw new Error(`the hub answered ${res.status}`);
           const reader = res.body.getReader();
           const decoder = new TextDecoder();

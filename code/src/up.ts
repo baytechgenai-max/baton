@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { HubClient } from './client.js';
 import { startGateway } from './http.js';
+import { loadOrCreateCert, parsePin, pinLabel } from './tls.js';
 
 /**
  * `baton up`: one command that makes a space usable by a second person or machine.
@@ -16,6 +17,10 @@ import { startGateway } from './http.js';
  * and returns links that name the LAN address, so they work when pasted on another
  * machine: a browser invite, a `baton join` link, and an MCP endpoint a second agent
  * can add with nothing installed.
+ *
+ * With `tls`, both servers speak HTTPS with a certificate the hub makes for itself (kept
+ * in `<data>/tls/`), and the links carry its SHA-256 fingerprint so the other machine's
+ * client accepts that certificate and no other. See key_decisions 013.
  */
 
 export interface UpOptions {
@@ -33,6 +38,8 @@ export interface UpOptions {
   name?: string;
   /** Network interfaces, for tests. Default os.networkInterfaces(). */
   interfaces?: NodeJS.Dict<os.NetworkInterfaceInfo[]>;
+  /** Serve HTTPS with the hub's own self-signed certificate; clients pin its fingerprint. */
+  tls?: boolean;
 }
 
 export interface UpState {
@@ -54,6 +61,8 @@ export interface UpState {
   /** Every LAN address found, in preference order. */
   addresses: string[];
   dataDir: string;
+  /** With `tls`: the certificate's SHA-256 fingerprint (`AB:CD:...`), its file, and whether this run made it. */
+  tls?: { fingerprint: string; pin: string; certFile: string; created: boolean; renewed: boolean; expires: string };
   close: () => Promise<void>;
 }
 
@@ -143,26 +152,35 @@ export async function up(opts: UpOptions): Promise<UpState> {
     await writeSaved(stateFile, saved);
   }
 
-  const hubUrl = `http://${urlHost(publicHost)}:${port}`;
-  const hub = await startHub({ dataDir: opts.dataDir, port, host, adminToken: saved.admin_token, publicUrl: hubUrl });
+  let cert: Awaited<ReturnType<typeof loadOrCreateCert>> | undefined;
+  if (opts.tls) {
+    const names = [publicHost, ...addresses, localHost, '127.0.0.1', '::1', 'localhost', os.hostname()];
+    cert = await loadOrCreateCert(path.join(opts.dataDir, 'tls'), names);
+  }
+  const pin = cert ? (parsePin(cert.fingerprint) as string) : undefined;
+  const scheme = cert ? 'https' : 'http';
+  const tlsFiles = cert ? { cert: cert.cert, key: cert.key } : undefined;
+
+  const hubUrl = `${scheme}://${urlHost(publicHost)}:${port}`;
+  const hub = await startHub({ dataDir: opts.dataDir, port, host, adminToken: saved.admin_token, publicUrl: hubUrl, tls: tlsFiles });
   let gateway: Awaited<ReturnType<typeof startGateway>> | undefined;
   try {
-    const localHub = `http://${urlHost(localHost)}:${hub.port}`;
-    gateway = await startGateway({ hub: localHub, port: mcpPort, host });
+    const localHub = `${scheme}://${urlHost(localHost)}:${hub.port}`;
+    gateway = await startGateway({ hub: localHub, port: mcpPort, host, tls: tlsFiles, hubPin: pin });
 
     // Reuse the space from an earlier run when its token still works on this hub.
     let space: { id: string; name: string } | undefined;
     let created = false;
     if (saved.token) {
       try {
-        const s = await new HubClient({ hub: localHub, token: saved.token, user: 'baton-up', agent: 'cli', machine: os.hostname() }).space();
+        const s = await new HubClient({ hub: localHub, token: saved.token, user: 'baton-up', agent: 'cli', machine: os.hostname(), ...(pin ? { pin } : {}) }).space();
         if (s.role === 'write') space = { id: s.space.id, name: s.space.name };
       } catch {
         space = undefined;
       }
     }
     if (!space) {
-      const made = await HubClient.createSpace(localHub, opts.name ?? 'my space', saved.admin_token);
+      const made = await HubClient.createSpace(localHub, opts.name ?? 'my space', saved.admin_token, undefined, pin);
       space = { id: made.space.id, name: made.space.name };
       saved.space_id = made.space.id;
       saved.space_name = made.space.name;
@@ -181,12 +199,24 @@ export async function up(opts: UpOptions): Promise<UpState> {
       created,
       localHub,
       hub: hubUrl,
-      mcp: `http://${urlHost(publicHost)}:${gateway.port}/mcp`,
+      mcp: `${scheme}://${urlHost(publicHost)}:${gateway.port}/mcp`,
       invite: `${hubUrl}/#t=${token}`,
       readInvite: saved.read_token ? `${hubUrl}/#t=${saved.read_token}` : '',
       token,
       addresses,
       dataDir: opts.dataDir,
+      ...(cert && pin
+        ? {
+            tls: {
+              fingerprint: cert.fingerprint,
+              pin: pinLabel(pin),
+              certFile: path.join(opts.dataDir, 'tls', 'cert.pem'),
+              created: cert.created,
+              renewed: cert.renewed,
+              expires: cert.notAfter.toISOString(),
+            },
+          }
+        : {}),
       close: closeAll,
     };
   } catch (err) {
@@ -199,9 +229,25 @@ export async function up(opts: UpOptions): Promise<UpState> {
 /**
  * What a second machine runs to connect its agent with nothing installed (remote MCP
  * gateway). `who` is the name that machine's person should appear under.
+ *
+ * With TLS the zero-install snippets are not offered: an agent host would refuse the
+ * self-signed certificate, and it has no way to pin one. The second machine runs
+ * `baton join ... --pin ...` (the `cli` line) and connects its agent to its own
+ * `baton-mcp`, which reads the pin from the config `baton join` wrote.
  */
-export function joinSnippets(state: Pick<UpState, 'mcp' | 'token' | 'invite'>, who: string): { claudeCode: string; codex: string; json: string; cli: string } {
+export function joinSnippets(
+  state: Pick<UpState, 'mcp' | 'token' | 'invite'> & { tls?: Pick<NonNullable<UpState['tls']>, 'pin'> },
+  who: string,
+): { claudeCode: string; codex: string; json: string; cli: string } {
   const user = who.replace(/[^\w.@-]/g, '') || 'teammate';
+  if (state.tls) {
+    return {
+      claudeCode: 'claude mcp add baton -- baton-mcp --agent claude-code',
+      codex: ['[mcp_servers.baton]', 'command = "baton-mcp"', 'args = ["--agent", "codex"]'].join('\n'),
+      json: JSON.stringify({ mcpServers: { baton: { command: 'baton-mcp', args: ['--agent', 'claude-code'] } } }, null, 2),
+      cli: `baton join ${state.invite} --user ${user} --pin ${state.tls.pin}`,
+    };
+  }
   const headers = { Authorization: `Bearer ${state.token}`, 'X-Baton-User': user, 'X-Baton-Agent': 'claude-code' };
   return {
     claudeCode: `claude mcp add --transport http baton ${state.mcp} --header "Authorization: Bearer ${state.token}" --header "X-Baton-User: ${user}"`,

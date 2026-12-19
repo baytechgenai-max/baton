@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Server, ServerOptions } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import { serve } from '@hono/node-server';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { HubClient } from './client.js';
@@ -32,6 +33,10 @@ export interface GatewayOptions {
   requestTimeoutMs?: number;
   /** On close, how long in-flight tool calls get to finish before connections are cut. Default 5 s. */
   closeGraceMs?: number;
+  /** SHA-256 fingerprint the hub's certificate must have (a hub started with `baton up --tls`). */
+  hubPin?: string;
+  /** Serve the MCP endpoint over HTTPS with this certificate and key (PEM). */
+  tls?: { cert: string; key: string };
 }
 
 export interface RunningGateway {
@@ -91,6 +96,7 @@ export async function startGateway(opts: GatewayOptions): Promise<RunningGateway
       user: pick('user', 'anonymous'),
       agent: pick('agent', 'remote'),
       machine: pick('machine', 'remote'),
+      ...(opts.hubPin ? { pin: opts.hubPin } : {}),
     };
     return scope.run(cfg, () => handler.fetch(request));
   };
@@ -104,7 +110,10 @@ export async function startGateway(opts: GatewayOptions): Promise<RunningGateway
     connectionsCheckingInterval: Math.max(10, Math.min(1000, Math.floor(headersTimeout / 4))),
   };
   const { server, port } = await new Promise<{ server: Server; port: number }>((resolve, reject) => {
-    const s = serve({ fetch: fetchHandler, port: opts.port ?? 8788, hostname: host, serverOptions }, (info) => {
+    const listen = opts.tls
+      ? { fetch: fetchHandler, port: opts.port ?? 8788, hostname: host, createServer: createHttpsServer, serverOptions: { ...serverOptions, cert: opts.tls.cert, key: opts.tls.key } }
+      : { fetch: fetchHandler, port: opts.port ?? 8788, hostname: host, serverOptions };
+    const s = serve(listen, (info) => {
       resolve({ server: s as unknown as Server, port: info.port });
     });
     (s as unknown as Server).once('error', reject);
@@ -144,7 +153,7 @@ export async function startGateway(opts: GatewayOptions): Promise<RunningGateway
 
   const shown = host === '0.0.0.0' || host === '::' ? 'localhost' : host;
   return {
-    url: `http://${shown}:${port}/mcp`,
+    url: `${opts.tls ? 'https' : 'http'}://${shown}:${port}/mcp`,
     port,
     close: () => (closing ??= close()),
   };

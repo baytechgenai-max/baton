@@ -31,6 +31,7 @@ let dir = '';
 let alice = '';
 let bob = '';
 let upProc: ChildProcess | undefined;
+let tlsProc: ChildProcess | undefined;
 let info: any;
 const clients: Client[] = [];
 
@@ -88,10 +89,12 @@ before(async () => {
 
 after(async () => {
   await Promise.allSettled(clients.map((c) => c.close()));
-  if (upProc && upProc.exitCode === null) {
-    const exited = new Promise((resolve) => upProc!.once('exit', resolve));
-    upProc.kill('SIGINT');
-    await exited;
+  for (const proc of [upProc, tlsProc]) {
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
+      const exited = new Promise((resolve) => proc.once('exit', resolve));
+      proc.kill('SIGINT');
+      await exited;
+    }
   }
   if (dir) await rm(dir, { recursive: true, force: true });
 });
@@ -174,4 +177,47 @@ test('a handoff with code crosses homes over the LAN and is resumed byte for byt
   const ack = JSON.parse(detail.stdout).acks[0];
   assert.deepEqual(ack.by, { user: 'bob', agent: 'codex', machine: 'bob-box' });
   assert.ok(ack.note.includes('working tree matches the sender'), ack.note);
+});
+
+test('over the LAN with --tls: the printed line joins with the pinned certificate, and plain HTTP gets nothing', { skip: lan ? false : 'no LAN IPv4 address on this machine' }, async () => {
+  const carol = path.join(dir, 'home-carol');
+  execFileSync('mkdir', ['-p', carol]);
+  tlsProc = spawn(
+    process.execPath,
+    [...cli, 'up', 'tls team', '--tls', '--json', '--host', lan, '--port', '0', '--mcp-port', '0', '--data', path.join(alice, 'hub-tls'), '--for', 'carol', '--user', 'alice'],
+    { env: { ...homeEnv(alice, 'alice'), BATON_CONFIG: path.join(alice, 'tls-config.json') }, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  let out = '';
+  let err = '';
+  tlsProc.stderr?.on('data', (d) => (err += d));
+  const t: any = await new Promise((resolve, reject) => {
+    tlsProc!.stdout!.on('data', (d) => {
+      out += d;
+      const nl = out.indexOf('\n');
+      if (nl >= 0) resolve(JSON.parse(out.slice(0, nl)));
+    });
+    tlsProc!.once('exit', (code) => reject(new Error(`baton up --tls exited with ${code}: ${err}`)));
+  });
+  for (const url of [t.hub, t.mcp, t.invite]) {
+    assert.equal(new URL(url).hostname, lan, url);
+    assert.equal(new URL(url).protocol, 'https:', url);
+  }
+  assert.ok(t.join.cli.endsWith(`--pin ${t.tls.pin}`), t.join.cli);
+  // Nothing answers plain HTTP on the hub's LAN port.
+  await assert.rejects(fetch(`http://${lan}:${new URL(t.hub).port}/v1/hub`));
+  // Carol, in her own home, runs the printed line, then publishes over it.
+  const joined = await baton(carol, 'carol', t.join.cli.split(' ').slice(1));
+  assert.equal(joined.code, 0, joined.stderr);
+  assert.match(joined.stdout, /certificate pinned/);
+  await writeFile(path.join(carol, 'hi.md'), 'hi over TLS\n');
+  const pushed = await baton(carol, 'carol', ['push', path.join(carol, 'hi.md'), '--to', 'alice']);
+  assert.equal(pushed.code, 0, pushed.stderr);
+  // Alice's own (pinned) config for the TLS hub sees it.
+  const inbox = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+    execFile(process.execPath, [...cli, 'inbox', '--json'], { env: { ...homeEnv(alice, 'alice'), BATON_CONFIG: path.join(alice, 'tls-config.json') } }, (e, stdout, stderr) =>
+      resolve({ code: e ? 1 : 0, stdout, stderr }),
+    );
+  });
+  assert.equal(inbox.code, 0, inbox.stderr);
+  assert.ok(JSON.parse(inbox.stdout).artifacts.some((a: any) => a.name === 'hi.md' && a.author.user === 'carol'), inbox.stdout);
 });

@@ -2,6 +2,7 @@ import { setMaxListeners } from 'node:events';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import type { Server, ServerOptions } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
@@ -33,6 +34,11 @@ export interface HubOptions {
    * publish throughput; see key_decisions/2026-12-11-007-fsync-durability.md.
    */
   fsync?: boolean;
+  /**
+   * Serve HTTPS with this certificate and key (PEM) instead of plain HTTP. `baton up --tls`
+   * passes its self-signed certificate here; clients pin its fingerprint.
+   */
+  tls?: { cert: string; key: string };
 }
 
 /**
@@ -94,8 +100,11 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
 
   const host = opts.host ?? '127.0.0.1';
   const { server, port } = await new Promise<{ server: Server; port: number }>((resolve, reject) => {
+    const serverOptions = serverTimeouts(opts.timeouts);
     const s = serve(
-      { fetch: app.fetch, port: opts.port ?? 8787, hostname: host, serverOptions: serverTimeouts(opts.timeouts) },
+      opts.tls
+        ? { fetch: app.fetch, port: opts.port ?? 8787, hostname: host, createServer: createHttpsServer, serverOptions: { ...serverOptions, cert: opts.tls.cert, key: opts.tls.key } }
+        : { fetch: app.fetch, port: opts.port ?? 8787, hostname: host, serverOptions },
       (info) => {
         resolve({ server: s as unknown as Server, port: info.port });
       },
@@ -139,7 +148,7 @@ export async function startHub(opts: HubOptions): Promise<RunningHub> {
 
   const shown = host === '0.0.0.0' || host === '::' ? 'localhost' : host;
   return {
-    url: opts.publicUrl ?? `http://${shown}:${port}`,
+    url: opts.publicUrl ?? `${opts.tls ? 'https' : 'http'}://${shown}:${port}`,
     port,
     store,
     close: () => (closing ??= close()),
