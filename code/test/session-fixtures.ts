@@ -80,6 +80,8 @@ export function claudeSession(cwd: string, id = '5f0c2a9e-1111-4222-8333-9444455
     // A question answered before the latest prompt is not open.
     assistant([use('t10', 'AskUserQuestion', { questions: [{ question: 'Use yargs or parseArgs?', header: 'Parser', multiSelect: false, options: [] }] })]),
     result('t10', false, 'User answered: parseArgs'),
+    // Asked, never answered, then the user moved on with a new prompt: not open either.
+    assistant([use('t12', 'AskUserQuestion', { questions: [{ question: 'Which port range is allowed here?', header: 'Range', multiSelect: false, options: [] }] })]),
     user('<task-notification>LEAK-REMINDER</task-notification>'),
     user('Also accept PORT from the environment.'),
     assistant([use('t11', 'AskUserQuestion', { questions: [{ question: 'Should --port accept 0 for a random port?', header: 'Port', multiSelect: false, options: [] }] })]),
