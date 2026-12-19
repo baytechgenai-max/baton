@@ -13,6 +13,7 @@ import { createInterface } from 'node:readline/promises';
 import { buildBrief, formatBrief, formatFor, parseBrief, renderBriefSection } from './brief.js';
 import type { BriefFormat } from './brief.js';
 import { captureCodeState, fallbackCommitter, handoffNote, parseHandoff, renderHandoff, resumeHandoff } from './handoff.js';
+import type { CodeState } from './handoff.js';
 import { AGENT_LABEL, findSessions, pickSession, readSession } from './session.js';
 import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
@@ -188,15 +189,23 @@ export async function waitingFor(c: HubClient, limit: number): Promise<{ artifac
  * with the command that picks it up, and how to connect an agent. A second person's first
  * minute should not need the README.
  */
-export function joinNextSteps(waiting: { artifacts: ArtifactMeta[]; total: number } | undefined): string[] {
+export function joinNextSteps(waiting: { artifacts: ArtifactMeta[]; total: number; code?: Record<string, CodeState> } | undefined): string[] {
   const out: string[] = [''];
   if (waiting && waiting.artifacts.length > 0) {
     out.push(`Waiting for you: ${waiting.total} handoff${waiting.total === 1 ? '' : 's'}${waiting.total > waiting.artifacts.length ? ` (the newest ${waiting.artifacts.length} below; \`baton inbox\` lists them)` : ''}`);
     for (const a of waiting.artifacts) {
       out.push(`  ${a.name} v${a.version} from ${whoLabel(a.author)}${a.to ? ` to ${a.to}` : ''}${a.message ? `: "${a.message.split('\n')[0]!.slice(0, 100)}"` : ''}`);
       const agent = /^[^/@,]+\/([^@,]+)/.exec(a.to ?? '')?.[1];
-      if (a.tags.includes('handoff')) {
+      const state = waiting.code?.[a.id];
+      if (a.tags.includes('handoff') && state) {
+        const parts = [`${state.commits} unpushed commit${state.commits === 1 ? '' : 's'}`, `${state.files.length} changed file${state.files.length === 1 ? '' : 's'}`];
+        out.push(`    carries code: branch ${state.branch}, ${parts.join(', ')}${state.remote ? `, from ${state.remote}` : ''}`);
+        out.push(`    in your clone of it (no uncommitted changes), run  baton resume ${a.name}`);
+        if (state.remote) out.push(`    no clone yet:  git clone ${state.remote}`);
+      } else if (a.tags.includes('handoff')) {
         out.push(`    carries code: in your clone of the same repository (no uncommitted changes), run  baton resume ${a.name}`);
+      }
+      if (a.tags.includes('handoff')) {
         if (agent && agent !== 'cli') out.push(`    or ask your ${agent} to resume ${a.name} (it calls baton_resume once it is connected, below)`);
       } else {
         out.push(`    read it:  baton pull ${a.name}    then  baton ack ${a.id}  so they see you picked it up`);
@@ -512,9 +521,23 @@ async function main(): Promise<void> {
       // The pin is saved with the hub, or cleared when this hub has none.
       const file = await writeConfigFile({ hub, token: invite.token, pin, ...givenIdentity() });
       // The first minute on the second machine: what is already waiting, and the command for it.
-      let waiting: { artifacts: ArtifactMeta[]; total: number } | undefined;
+      let waiting: { artifacts: ArtifactMeta[]; total: number; code: Record<string, CodeState> } | undefined;
       try {
-        waiting = await waitingFor(await client({ hub, token: invite.token }), 5);
+        const c = await client({ hub, token: invite.token });
+        const found = await waitingFor(c, 5);
+        // For a handoff that carries code: which repository and branch, read from its header,
+        // so the person knows what to clone before `baton resume`.
+        const code: Record<string, CodeState> = {};
+        await Promise.all(
+          found.artifacts
+            .filter((a) => a.tags.includes('handoff'))
+            .map(async (a) => {
+              const d = await c.get(a.id, { content: true, max_bytes: 64 * 1024 }).catch(() => undefined);
+              const state = d?.content ? parseHandoff(d.content)?.state : undefined;
+              if (state) code[a.id] = state;
+            }),
+        );
+        waiting = { ...found, code };
       } catch {
         waiting = undefined; // read-only or an older hub: joining still worked
       }

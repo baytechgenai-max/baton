@@ -332,6 +332,14 @@ test('resume on a machine with no git identity commits as the Baton identity and
   const handed = await baton('alice.json', ['handoff', '--repo', a, '--name', 'handoff/anon', '-m', 'Finish todo.md.', '--to', 'bob'], sender);
   assert.equal(handed.code, 0, handed.stderr);
 
+  // Bob joining from a second machine is told which repository and branch to clone before resuming.
+  const second = await baton('bob-laptop.json', ['join', invite, '--user', 'bob', '--machine', 'b2']);
+  assert.equal(second.code, 0, second.stderr);
+  assert.match(second.stdout, /handoff\/anon v1 from alice\/cli@a1 to bob: "Finish todo\.md\."/);
+  assert.match(second.stdout, /carries code: branch main, 1 unpushed commit, 1 changed file, from \S*anon-origin\.git/);
+  assert.match(second.stdout, /no clone yet: {2}git clone \S*anon-origin\.git/);
+  assert.match(second.stdout, /run {2}baton resume handoff\/anon/);
+
   const b = path.join(dir, 'anon-b');
   g(dir, 'clone', '--quiet', origin, b);
   const global = path.join(dir, 'no-identity.gitconfig');

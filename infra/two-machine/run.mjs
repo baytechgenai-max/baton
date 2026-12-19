@@ -351,12 +351,19 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
     evidence.bob_join_output = bobJoin.stdout;
     check(
       "Bob's join says what is waiting and the command to pick it up",
-      /Waiting for you: 1 handoff/.test(bobJoin.stdout) && bobJoin.stdout.includes('from alice/cli@alice-laptop') && bobJoin.stdout.includes('baton resume handoff/feat/port') && /baton mcp-config --client/.test(bobJoin.stdout),
+      /Waiting for you: 1 handoff/.test(bobJoin.stdout) &&
+        bobJoin.stdout.includes('from alice/cli@alice-laptop to bob/codex') &&
+        bobJoin.stdout.includes('carries code: branch feat/port, 1 unpushed commit, 4 changed files, from git://git-host/app.git') &&
+        bobJoin.stdout.includes('baton resume handoff/feat/port') &&
+        bobJoin.stdout.includes('no clone yet:  git clone git://git-host/app.git') &&
+        /baton mcp-config --client/.test(bobJoin.stdout),
       bobJoin.stdout,
     );
+    // Bob clones with the command his join output printed, run as printed from his home folder.
     const bobRepo = '/root/app';
+    const cloneCmd = /no clone yet: {2}(git clone \S+)/.exec(bobJoin.stdout)?.[1] ?? 'git clone git://git-host/app.git';
     await timed('bob_clone', () =>
-      must('bob clone', sh(c.bob, `git config --global user.name "Bob" && git config --global user.email bob@example.invalid && git clone --quiet git://git-host/app.git ${bobRepo}`)),
+      must('bob clone', sh(c.bob, `git config --global user.name "Bob" && git config --global user.email bob@example.invalid && cd /root && ${cloneCmd} 2>&1`)),
     );
 
     const codex = mcpInContainer(c.bob, ['--agent', 'codex']);
