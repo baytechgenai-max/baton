@@ -30,6 +30,11 @@
 //   - Text between <!-- name-clash --> and <!-- /name-clash -->: it explains the clash with
 //     those projects, so it is removed instead of renamed.
 //   - Binary files (screenshots, the demo video): listed as follow-ups to re-record.
+//   - Files that are not valid UTF-8 (a binary with an unlisted extension, a Latin-1 text):
+//     decoding and re-encoding them would corrupt bytes, so they are listed for a look by hand.
+//   - Symbolic links: never followed, moved or rewritten (a link can point outside the
+//     repository); listed. Nothing is ever written outside the repository root, checked on
+//     the real path of every file and folder before it is written or moved.
 //
 // The environment prefix is renamed by default. That is safe now because nothing is
 // published or deployed with it: every place that sets a BATON_ variable is in this
@@ -37,7 +42,7 @@
 // same pass. Once someone runs a hub with BATON_ variables outside the repository, a
 // rename would silently drop their settings; then use --keep-env (or read both prefixes).
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -106,9 +111,34 @@ function listFiles() {
   return files.sort();
 }
 
-const all = listFiles();
+const rootReal = realpathSync(root);
+/** True when `abs` (a file or folder) really sits inside the repository: no link on its way leads out. */
+function inside(abs) {
+  let real;
+  try {
+    real = realpathSync(abs);
+  } catch {
+    // Not there yet (a move's destination): judge by the nearest folder that exists.
+    const parent = path.dirname(abs);
+    return parent !== abs && inside(parent);
+  }
+  return real === rootReal || real.startsWith(rootReal + path.sep);
+}
+/** Refuse to write or move anything that is a link or resolves outside the repository. */
+function guard(abs, what) {
+  if (isLink(abs) || !inside(abs)) throw new Error(`rename: refusing to ${what} ${path.relative(root, abs)}: it is a symbolic link or leads outside ${root}`);
+}
+
+const listed = listFiles();
+// Symbolic links (git tracks them as files): never read through, rewritten or moved.
+const links = listed.filter((f) => isLink(path.join(root, f)));
+const all = listed.filter((f) => !links.includes(f) && inside(path.join(root, f)));
+const outsideRoot = listed.filter((f) => !links.includes(f) && !all.includes(f));
 const candidates = all.filter((f) => !HISTORY.test(f) && !SKIP_FILES.has(f) && !BINARY.test(f));
 const binaries = all.filter((f) => BINARY.test(f) && !HISTORY.test(f));
+// Text is decoded strictly: a file that is not valid UTF-8 is skipped, not re-encoded.
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const notUtf8 = [];
 
 // --- The text transform ------------------------------------------------------------------
 
@@ -217,7 +247,14 @@ for (const file of candidates) {
   const abs = path.join(root, file);
   const buf = readFileSync(abs);
   if (buf.subarray(0, 8192).includes(0)) continue;
-  const text = buf.toString('utf8');
+  let text;
+  try {
+    text = UTF8.decode(buf);
+  } catch {
+    // Listed only when it mentions the name (it would have been rewritten).
+    if (buf.toString('latin1').toLowerCase().includes(from)) notUtf8.push(file);
+    continue;
+  }
   if (text.toLowerCase().includes(lower)) collisions.push(file);
   const next = transform(text, file);
   if (next !== text) changes.push({ file, text, next });
@@ -288,6 +325,9 @@ console.log(`  environment prefix: ${keepEnv ? `kept as ${FROM_UPPER}_ (--keep-e
 if (scope) console.log(`  packages: ${PACKAGES.map((p) => `${from}-${p} -> ${scoped(`${name}-${p}`)}`).join(', ')} (the private frontend workspace is not scoped)`);
 for (const p of pathRenames) console.log(`  move ${p.from} -> ${p.to}`);
 if (oddCase.length) console.log(`  left as is, unusual capitalisation: ${oddCase.join('; ')}`);
+if (notUtf8.length) console.log(`  skipped, not valid UTF-8 (rewriting would corrupt them; check by hand): ${notUtf8.join(', ')}`);
+if (links.length) console.log(`  skipped, symbolic links (never followed, rewritten or moved; check where they point): ${links.join(', ')}`);
+if (outsideRoot.length) console.log(`  skipped, inside a linked folder that leads outside the repository: ${outsideRoot.join(', ')}`);
 console.log('Not changed, on purpose:');
 console.log('  logs/, reviews/, key_decisions/, STATUS.md (dated records; add a STATUS row about the rename yourself)');
 console.log(`  other projects' names (${from}-cli, ${from}-ai, ${from}hq) and the live demo URL (${from}-hub-demo.pages.dev)`);
@@ -310,8 +350,13 @@ if (!write) {
 
 for (const { file, next } of changes) {
   if (file.endsWith('.json')) JSON.parse(next); // never write a broken manifest
-  writeFileSync(path.join(root, file), next);
+  guard(path.join(root, file), 'write');
 }
+for (const p of pathRenames) {
+  guard(path.join(root, p.from), 'move');
+  guard(path.join(root, p.to), 'move to');
+}
+for (const { file, next } of changes) writeFileSync(path.join(root, file), next);
 for (const p of pathRenames) {
   mkdirSync(path.dirname(path.join(root, p.to)), { recursive: true });
   renameSync(path.join(root, p.from), path.join(root, p.to));
