@@ -123,6 +123,28 @@ By default an acknowledged write survives a crash or kill of the hub process, an
 
 ## MCP tools
 
-The `baton-mcp` server exposes the same operations as tools, so an agent needs no HTTP knowledge: `baton_publish`, `baton_fetch`, `baton_list`, `baton_inbox`, `baton_ack`, `baton_history`, `baton_share`, `baton_delete`, `baton_space`, and `baton_gallery` (an MCP App that renders the gallery in chat). See `README.md` for the summary of each.
+The `baton-mcp` server exposes the same operations as tools, so an agent needs no HTTP knowledge: `baton_publish`, `baton_fetch`, `baton_list`, `baton_inbox`, `baton_resume`, `baton_ack`, `baton_history`, `baton_share`, `baton_delete`, `baton_space`, and `baton_gallery` (an MCP App that renders the gallery in chat). See `README.md` for the summary of each.
+
+`baton_resume` takes `ref`, `repo`, and optionally `version`, `branch` and `format` (`auto`, `codex` or `claude-code`; `auto` writes for the calling agent's name, else for the agent the sender named). Its structured content is `{ artifact, resume, brief? }`: `resume` is `{ branch, commits, files, matches, tree, warnings, committer? }`, and `brief` is present when the handoff carries a session brief.
+
+### Session briefs in a handoff
+
+`baton handoff --from-session` adds a session brief to the handoff markdown, between the note and `## Code state`: an HTML comment `<!-- baton-session:v1 {json} -->` (any `--` inside the JSON is written `-\u002d`) followed by a readable `## Session brief` section. The JSON (`SessionBrief`, `code/src/brief.ts`):
+
+| Field | Meaning |
+| --- | --- |
+| `v` | `1` |
+| `agent` | `claude-code` or `codex`: whose session it was |
+| `session`, `started`, `ended` | session id (up to 100 characters) and its time span (ISO, UTC) |
+| `target` | the receiving agent the sender named (`--to`) |
+| `goal`, `latest` | the first prompt and the latest one (if different), up to 2,000 characters each; absent with `--no-prompt`, which sets `prompts_omitted: true` |
+| `prompts`, `commands`, `tool_calls` | counts |
+| `plan`, `plan_tool` | up to 40 `{ step, status }` (`pending`, `in_progress`, `completed`) and the tool they came from |
+| `files`, `files_outside` | up to 60 `{ path, change }` (`edited`, `created`, `deleted`), relative to the repository; files outside it are only counted |
+| `failed` | up to 5 `{ command, exit? }`: commands whose most recent run failed |
+| `questions` | up to 5 open questions the agent asked |
+| `masked`, `truncated` | how many secrets were masked; whether anything was cut to fit (32 KB in all) |
+
+A receiver checks every field again (types, enums, the same caps) before using it, since the artifact comes from someone else. What goes in and what never does: [decision 015](../key_decisions/2026-12-19-015-session-brief-privacy.md).
 
 `baton_gallery`'s structured content is `GalleryContent` in `baton-protocol`: `space` (as `GET /v1/space`), `artifacts` (the latest version of each matching name, at most `limit`), `limit`, `inbox` (a capped page of your open handoffs), `inbox_total` (their real count), `seq`, and `query` (`q` and `tag` the gallery was opened with).

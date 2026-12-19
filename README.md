@@ -101,6 +101,35 @@ baton resume handoff/feat/port
 
 The handoff is a markdown artifact: your note, then the code state: the commit the work starts from (one that is on the remote), your unpushed commits as `git format-patch` output, and every uncommitted change (staged, unstaged, untracked, binary files too) as one patch. Untracked files whose names suggest secrets (`.env`, `*.pem`, `id_rsa`, ...) and anything in `.gitignore` are left out. `baton resume` checks out a new branch at that commit, applies the commits and the changes, compares a hash of the whole working tree with the sender's (so it can say "matches byte for byte"), and acknowledges the handoff so the sender sees who picked it up, from which agent and machine. It refuses to touch a checkout with uncommitted changes and puts the checkout back if a patch does not apply. On a machine with no git identity (a fresh container or CI runner), the rebuilt commits keep the sender as author and name the Baton identity that resumed as committer (`bob/codex@b1 via Baton <bob@baton.invalid>`, a domain that cannot receive mail), and the command says so and prints how to set your own (`git config --global user.name ...`). Agents do the same with `baton_publish` and `code_from: "<repo path>"`; the artifact also lists the plain git commands, so a receiver without Baton can apply it by hand.
 
+## Hand a Claude Code session to Codex
+
+Claude Code can move its own sessions between its own surfaces. Baton moves the work between agents: from Claude Code to Codex (or back), on this machine or someone else's, with the code and the context the next agent needs.
+
+```bash
+# In the checkout Claude Code worked in
+baton handoff --from-session --to codex --to-user bob -m "CI is still red."
+
+# Bob, in a clean clone of the same repository (or his Codex calls baton_resume)
+baton resume handoff/main
+```
+
+`--from-session` reads your newest Claude Code or Codex session for this checkout (`latest`; or a session id or id prefix, `claude-code` or `codex` for that agent's newest, or a path to a `.jsonl` file). Claude Code keeps sessions in `~/.claude/projects/<folder>/`, Codex in `~/.codex/sessions/` (`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured); a session counts when it started in this checkout or a folder inside it. Baton builds a brief from it and shows you the brief before anything is published; nothing goes out until you answer yes (`--yes` in scripts; without a terminal and without `--yes` it publishes nothing). `--no-prompt` leaves your prompts out. `--to` names the receiving agent (default: the other one of the two) and `--to-user` the person, so the handoff above lands in `bob/codex`'s inbox. The code travels as in [Hand off unfinished code](#hand-off-unfinished-code).
+
+What the brief carries, and nothing else ([decision 015](key_decisions/2026-12-19-015-session-brief-privacy.md)):
+
+| Included | From |
+| --- | --- |
+| The goal: the session's first prompt, and its latest prompt if different (left out with `--no-prompt`) | what you typed; harness notes, reminders and command output are skipped |
+| The plan or todo list as it last stood | Claude Code's `TodoWrite` (or `TaskCreate` / `TaskUpdate`), Codex's `update_plan` |
+| Files the session changed, relative to the repository; files outside it are counted, not named | the edit tools' file paths (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `apply_patch`, Codex file changes) |
+| Commands whose most recent run failed (at most 5), with the exit code | shell tool calls and their exit status |
+| Questions the agent asked that nobody answered (at most 5) | unanswered `AskUserQuestion` calls, and question sentences in the agent's last message after your last prompt |
+| Counts: prompts, tool calls, commands; the session id and time span | |
+
+Never included: the agent's reasoning or thinking, tool outputs, file contents (beyond the code handoff's own patches), the agent's other messages, sub-agents' turns, images. Every string is masked before you see it (API keys in the common formats, `user:password@` in URLs, Baton tokens and invite links, bearer headers, private keys, `NAME=value` where the name says secret, home folders become `~`) and capped (prompts 2,000 characters, 40 plan steps, 60 files, 32 KB in all). Masking is best effort: read the brief before you say yes.
+
+On the receiving side, `baton resume` and `baton_resume` rebuild the code and then show the brief written for the agent that reads it: for Codex an AGENTS.md block whose plan uses `update_plan`'s statuses, for Claude Code a CLAUDE.md block with a todo list to recreate with TodoWrite (`--format codex|claude-code` on the CLI; `format` on the tool, which defaults to the calling agent). `baton_resume` returns it as the tool result's text, so the receiving agent reads it at once. The brief is labelled as the previous agent's record, not as instructions. Tested with synthetic sessions of both formats, checked against the shapes of real local sessions (field kinds only); not yet run inside Claude Code or Codex themselves.
+
 ## Connect your agent
 
 `baton` in this section and under [CLI](#cli) is the command the `baton-agent` package installs after the npm release.<!-- name-clash --> It is not the unrelated `baton` package already on npm.<!-- /name-clash --> From a checkout, `baton` is `node code/dist/cli.js`.
@@ -187,7 +216,7 @@ The hub's own web UI is the same gallery, opened by an invite link: browse and s
 | `baton_list` | Search and filter artifacts, newest first. |
 | `baton_inbox` | Open handoffs addressed to you; `wait_seconds` blocks until one addressed to you arrives. |
 | `baton_ack` | Mark a handoff as picked up, with an optional note. |
-| `baton_resume` | Rebuild a handoff's code state in your local clone on a new branch, check it matches the sender's, and acknowledge it (local servers only). |
+| `baton_resume` | Rebuild a handoff's code state in your local clone on a new branch, check it matches the sender's, and acknowledge it (local servers only). A session brief comes back as an AGENTS.md or CLAUDE.md block (`format`). |
 | `baton_history` | Every version of a name, with who published it from where. |
 | `baton_share` | Create or revoke a public read-only link for one version. |
 | `baton_delete` | Delete one version. |
@@ -226,7 +255,9 @@ Each client sends its own space token as `Authorization: Bearer <token>` and say
 ```
 baton up [name]            hub + MCP endpoint on the LAN, printing links for another machine [--for NAME] [--tls]
 baton handoff [note-file]  hand off with this checkout's code state  [--to WHO] [-m NOTE] [--name N]
-baton resume <name|id>     rebuild that code state on a new branch, verify it, acknowledge
+                           --from-session [latest|ID]: add a brief from your Claude Code or Codex session
+                           (--to codex|claude-code, --to-user bob, --no-prompt, --yes)
+baton resume <name|id>     rebuild that code state on a new branch, verify it, acknowledge  [--format codex|claude-code]
 baton init [name]          create a space
 baton join <invite-url>    join a space  [--pin sha256:… for a `baton up --tls` hub]
 baton push <file>          publish a file   [--name N] [--to WHO] [-m MSG] [-t TAG]

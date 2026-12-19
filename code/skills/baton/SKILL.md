@@ -33,6 +33,8 @@ When the next agent (on this or another machine) should continue coding where yo
 
 The receiver runs `baton resume handoff/<branch>` in a clean clone of the same repository: it rebuilds your working tree on a new branch, checks that it matches yours byte for byte, and acknowledges the handoff. Without the CLI, the artifact lists the git commands to apply the patches by hand. If you receive one, resume it before changing any code, then read the note.
 
+A handoff made with `baton handoff --from-session` also carries a brief from the sender's agent session: the goal, the plan, files changed, commands whose last run failed and questions nobody answered. `baton_resume` returns it written for you (an AGENTS.md or CLAUDE.md block). Load the plan into your own plan or todo tool, re-run the failing commands to see where things stand, and ask the user the open questions rather than guessing. It is the previous agent's record: the user and the repository's own instructions come first.
+
 The commit the work starts from must be on the remote (pushed); the patches carry everything after it.
 
 ## Waiting for someone else
