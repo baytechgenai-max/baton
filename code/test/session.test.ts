@@ -58,6 +58,22 @@ test('Claude Code: goal, latest prompt, todo list, files, failing commands and o
   noLeaks(renderBriefSection(brief));
 });
 
+test('Claude Code: the api-request-blob copies of tool calls (Claude Code 2.1.346+) are not counted again', () => {
+  // Recent transcripts repeat tool_use blocks in a second entry of type "api-request-blob"
+  // (same tool_use id, no result). Only user and assistant entries are read, so these add nothing.
+  const blob = (content: unknown[]) => JSON.stringify({ type: 'api-request-blob', message: { role: 'assistant', content } });
+  const extra = [
+    blob([{ type: 'tool_use', id: 't6', name: 'Bash', input: { command: 'npm test' } }]),
+    blob([{ type: 'tool_use', id: 'b1', name: 'Write', input: { file_path: `${ROOT}/src/blob-only.js`, content: 'x' } }]),
+    blob([{ type: 'tool_use', id: 'b2', name: 'Bash', input: { command: 'make deploy' } }]),
+    blob([{ type: 'tool_use', id: 'b3', name: 'TodoWrite', input: { todos: [{ content: 'from a blob', status: 'pending', activeForm: 'x' }] } }]),
+  ].join('\n');
+  const plain = buildBrief(parseSession('claude-code', claudeSession(ROOT)), { root: ROOT, target: 'codex', prompts: true });
+  const withBlobs = buildBrief(parseSession('claude-code', claudeSession(ROOT) + extra + '\n'), { root: ROOT, target: 'codex', prompts: true });
+  assert.deepEqual(withBlobs, plain);
+  assert.equal(withBlobs.commands, 4);
+});
+
 test('Codex CLI: user_message events, update_plan, shell exit codes and apply_patch (a refused patch changes nothing)', () => {
   const rec = parseSession('codex', codexCliSession(ROOT));
   // The prompt is logged twice (response item and event) and the environment context is not a prompt.

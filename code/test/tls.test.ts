@@ -257,6 +257,34 @@ test('baton up --tls prints one line that a second machine runs as is', async ()
   assert.equal(new URL(owner.hub).protocol, 'https:');
 });
 
+test('baton up --tls --for hana,ivan prints one pinned line per person', async () => {
+  const child = spawn(
+    process.execPath,
+    [...cli, 'up', 'pair', '--tls', '--host', LOOP, '--public-host', LOOP, '--port', '0', '--mcp-port', '0', '--data', path.join(dir, 'hub3'), '--for', 'hana,ivan'],
+    { env: { ...process.env, BATON_CONFIG: path.join(dir, 'owner3.json') }, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  children.push(child);
+  let out = '';
+  let err = '';
+  child.stderr?.on('data', (d) => (err += d));
+  const printed = await new Promise<string>((resolve, reject) => {
+    child.stdout!.on('data', (d) => {
+      out += d;
+      if (out.includes('Ctrl-C stops the hub')) resolve(out);
+    });
+    child.once('exit', (c) => reject(new Error(`baton up --tls exited with ${c}: ${err}`)));
+  });
+  const fingerprint = /SHA-256 fingerprint: ((?:[0-9A-F]{2}:){31}[0-9A-F]{2})/.exec(printed)?.[1];
+  assert.ok(fingerprint, printed);
+  const lines = printed.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('baton join https://'));
+  assert.deepEqual(lines.map((l) => /--user (\S+)/.exec(l)?.[1]), ['hana', 'ivan']);
+  for (const l of lines) assert.ok(l.endsWith(`--pin sha256:${fingerprint}`), l);
+  assert.equal(printed.includes('claude mcp add --transport http'), false);
+  const joined = await baton('ivan.json', lines[1]!.split(' ').slice(1));
+  assert.equal(joined.code, 0, joined.stderr);
+  assert.match(joined.stdout, /as ivan\/.*certificate pinned/);
+});
+
 test('a restart keeps the certificate, so a machine that joined earlier keeps working', async () => {
   assert.ok(state);
   const before = state.tls!.fingerprint;

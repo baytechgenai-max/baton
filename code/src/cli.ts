@@ -28,7 +28,7 @@ const HELP = [
   '',
   'Setup',
   '  up [name]              start a hub and MCP gateway on this machine, reachable over the LAN, and print',
-  '                         links a second person or agent can use at once [--for NAME] [--port 8787]',
+  '                         links others can use at once [--for NAME[,NAME...]] [--port 8787]',
   '                         [--mcp-port 8788] [--host 0.0.0.0] [--public-host ADDR] [--data DIR]',
   '                         [--tls]: HTTPS with the hub\'s own certificate; the printed line pins it',
   '  init [name]            create a space on the hub and save it as your default',
@@ -153,6 +153,62 @@ function lines(artifacts: ArtifactMeta[], empty: string): string {
   return artifacts.length === 0 ? empty : artifacts.map(artifactLine).join('\n');
 }
 
+/** `--for alice,bob` as names (at least one; `teammate` when none is given). */
+export function forPeople(flag: string | undefined): string[] {
+  const names = [...new Set((flag ?? '').split(',').map((n) => n.trim().replace(/[^\w.@-]/g, '')).filter(Boolean))];
+  if (names.length > 20) throw new Error('--for takes at most 20 names.');
+  return names.length > 0 ? names : ['teammate'];
+}
+
+/**
+ * Open handoffs for this person: their inbox (addressed to them, this agent or everyone) plus
+ * the open ones addressed to one of their other agents or machines (`bob/codex`, `bob@desktop`).
+ * A person joining by CLI is `bob/cli`, and `baton handoff --from-session --to-user bob` addresses
+ * `bob/codex`, so the inbox alone would tell Bob that nothing is waiting for him.
+ */
+export async function waitingFor(c: HubClient, limit: number): Promise<{ artifacts: ArtifactMeta[]; total: number }> {
+  const me = c.identity;
+  const u = me.user.toLowerCase();
+  const [inbox, listed] = await Promise.all([c.inbox(0, 100), c.list({ limit: 500 })]);
+  const forMyAgents = (to: string | undefined): boolean =>
+    (to ?? '')
+      .split(',')
+      .map((t) => t.trim().toLowerCase())
+      .some((t) => t.startsWith(`${u}/`) || t.startsWith(`${u}@`));
+  const byId = new Map(inbox.artifacts.map((a) => [a.id, a] as const));
+  for (const a of listed.artifacts) {
+    if (a.ack_count === 0 && a.author.user.toLowerCase() !== u && forMyAgents(a.to)) byId.set(a.id, a);
+  }
+  const all = [...byId.values()].sort((x, y) => (x.created_at < y.created_at ? 1 : x.created_at > y.created_at ? -1 : 0));
+  return { artifacts: all.slice(0, limit), total: Math.max(all.length, inbox.total ?? 0) };
+}
+
+/**
+ * What `baton join` prints after joining: the handoffs already waiting for this person, each
+ * with the command that picks it up, and how to connect an agent. A second person's first
+ * minute should not need the README.
+ */
+export function joinNextSteps(waiting: { artifacts: ArtifactMeta[]; total: number } | undefined): string[] {
+  const out: string[] = [''];
+  if (waiting && waiting.artifacts.length > 0) {
+    out.push(`Waiting for you: ${waiting.total} handoff${waiting.total === 1 ? '' : 's'}${waiting.total > waiting.artifacts.length ? ` (the newest ${waiting.artifacts.length} below; \`baton inbox\` lists them)` : ''}`);
+    for (const a of waiting.artifacts) {
+      out.push(`  ${a.name} v${a.version} from ${whoLabel(a.author)}${a.to ? ` to ${a.to}` : ''}${a.message ? `: "${a.message.split('\n')[0]!.slice(0, 100)}"` : ''}`);
+      const agent = /^[^/@,]+\/([^@,]+)/.exec(a.to ?? '')?.[1];
+      if (a.tags.includes('handoff')) {
+        out.push(`    carries code: in your clone of the same repository (no uncommitted changes), run  baton resume ${a.name}`);
+        if (agent && agent !== 'cli') out.push(`    or ask your ${agent} to resume ${a.name} (it calls baton_resume once it is connected, below)`);
+      } else {
+        out.push(`    read it:  baton pull ${a.name}    then  baton ack ${a.id}  so they see you picked it up`);
+      }
+    }
+  } else if (waiting) {
+    out.push('Nothing is waiting for you yet. `baton inbox --wait 30` waits for the next handoff; `baton watch` follows the space.');
+  }
+  out.push('Connect your agent to this space:  baton mcp-config --client claude-code   (or codex, cursor, vscode)');
+  return out;
+}
+
 /** Identity flags that were given explicitly, for saving into the config file. */
 function givenIdentity(): { user?: string; agent?: string; machine?: string } {
   const who: { user?: string; agent?: string; machine?: string } = {};
@@ -215,12 +271,49 @@ async function main(): Promise<void> {
       });
       // This machine's own agents and CLI talk to the hub directly (pinned too, with --tls).
       const file = await writeConfigFile({ hub: state.localHub, token: state.token, pin: state.tls ? parsePin(state.tls.pin)! : undefined, ...givenIdentity() });
-      const who = values.for ?? 'teammate';
+      // --for alice,bob: one line per person, so nobody forwards a line that makes them someone else.
+      const people = forPeople(values.for);
+      const who = people[0]!;
       const join = joinSnippets(state, who);
+      const joins = Object.fromEntries(people.map((p) => [p, joinSnippets(state, p)]));
       const mcpEntry = fileURLToPath(new URL('./mcp.js', import.meta.url));
       if (values.json) {
         const { close: _close, ...info } = state;
-        console.log(JSON.stringify({ ...info, config: file, join }));
+        console.log(JSON.stringify({ ...info, config: file, join, joins }));
+      } else if (people.length > 1) {
+        const t = state.tls;
+        console.log(
+          [
+            `Baton is up${t ? ' over HTTPS' : ''}: space "${state.space.name}" (${state.space.id})${state.created ? ', created now' : ''}.`,
+            `  hub, for other machines:  ${state.hub}`,
+            `  hub, for this machine:    ${state.localHub}   (saved as your default in ${file})`,
+            t ? '' : `  MCP, for other machines:  ${state.mcp}`,
+            t ? `  certificate: ${t.created ? (t.renewed ? 'NEW (the old one expired or was unreadable: hand out the lines below again)' : 'made now') : 'the same as last time'}, self-signed, kept in ${path.dirname(t.certFile)}, valid until ${t.expires.slice(0, 10)}` : '',
+            t ? `  SHA-256 fingerprint: ${t.fingerprint}` : '',
+            state.addresses.length > 1 ? `  other LAN addresses: ${state.addresses.slice(1).join(', ')} (choose with --public-host)` : '',
+            '',
+            'Your agent on this machine:',
+            `  claude mcp add baton -- node ${mcpEntry} --agent claude-code`,
+            '',
+            t
+              ? 'Give each person their own line (each grants write access and names them; their baton accepts only this hub\'s certificate):'
+              : 'Give each person their own lines (each grants write access and names them; LAN traffic is plain HTTP, so use a network you trust, or run `baton up --tls`):',
+            ...people.flatMap((p) =>
+              t
+                ? [`  ${p}:`, `    ${joins[p]!.cli}`]
+                : [`  ${p}, Claude Code with nothing to install:`, `    ${joins[p]!.claudeCode}`, `  ${p}, Baton CLI:`, `    ${joins[p]!.cli}`],
+            ),
+            t ? '  then each agent: baton mcp-config --client claude-code   (or codex, cursor, vscode)' : '  Codex and other clients: baton mcp-config after `baton join`, or `baton up --for NAME` for one person\'s full snippets.',
+            '',
+            `Browser${t ? ' (it warns that it does not know the certificate: continue only if the SHA-256 fingerprint it shows is the one above)' : ', nothing to install'}:`,
+            `    ${state.invite}`,
+            state.readInvite ? `  read-only: ${state.readInvite}` : '',
+            '',
+            `Ctrl-C stops the hub; the space, its artifacts${t ? ' and the certificate' : ''} stay in ${state.dataDir} for next time.`,
+          ]
+            .filter((l, i, all) => l !== '' || all[i - 1] !== '')
+            .join('\n'),
+        );
       } else if (state.tls) {
         const t = state.tls;
         console.log(
@@ -418,10 +511,18 @@ async function main(): Promise<void> {
       const s = await new HubClient({ ...(await client({ hub, token: invite.token })).cfg, pin }).space();
       // The pin is saved with the hub, or cleared when this hub has none.
       const file = await writeConfigFile({ hub, token: invite.token, pin, ...givenIdentity() });
-      show(
-        s,
-        `Joined space "${s.space.name}" (${s.space.id}) on ${hub} as ${whoLabel(s.you)}, access: ${s.role}${pin ? ', certificate pinned' : ''}\nSaved to ${file}`,
-      );
+      // The first minute on the second machine: what is already waiting, and the command for it.
+      let waiting: { artifacts: ArtifactMeta[]; total: number } | undefined;
+      try {
+        waiting = await waitingFor(await client({ hub, token: invite.token }), 5);
+      } catch {
+        waiting = undefined; // read-only or an older hub: joining still worked
+      }
+      show({ ...s, ...(waiting ? { inbox: waiting } : {}) }, [
+        `Joined space "${s.space.name}" (${s.space.id}) on ${hub} as ${whoLabel(s.you)}, access: ${s.role}${pin ? ', certificate pinned' : ''}`,
+        `Saved to ${file}`,
+        ...joinNextSteps(waiting),
+      ].join('\n'));
       return;
     }
 

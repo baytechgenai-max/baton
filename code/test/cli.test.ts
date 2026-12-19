@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -102,6 +102,83 @@ test('join, push, inbox, pull and ack across two configs', async () => {
   const [after, emptied] = await Promise.all([baton('alice.json', ['ls']), baton('bob.json', ['inbox'])]);
   assert.ok(after.stdout.includes('picked up by 1'), after.stdout);
   assert.ok(emptied.stdout.includes('Inbox is empty for bob/codex@b1'));
+});
+
+test('join says what is already waiting and the command that picks each up', async () => {
+  // Alice sends before Carol has joined: the usual order (hand off, then send the line).
+  const note = path.join(dir, 'review.md');
+  await writeFile(note, '# Review\n\nplease\n');
+  const plain = await baton('alice.json', ['push', note, '--name', 'docs/review.md', '--to', 'carol', '-m', 'have a look']);
+  assert.equal(plain.code, 0, plain.stderr);
+  const code = await baton('alice.json', ['push', note, '--name', 'handoff/feat/x', '--to', 'carol', '-m', 'continue feat/x', '-t', 'handoff']);
+  assert.equal(code.code, 0, code.stderr);
+  // Addressed to Carol's Codex, as `baton handoff --from-session --to-user carol` does: Carol
+  // joins by CLI (carol/cli), and it is still hers.
+  const forCodex = await baton('alice.json', ['push', note, '--name', 'handoff/feat/y', '--to', 'carol/codex', '-m', 'for your Codex', '-t', 'handoff']);
+  assert.equal(forCodex.code, 0, forCodex.stderr);
+  // Not Carol's: someone else's agent, and one Carol picked up already is not listed either.
+  const other = await baton('alice.json', ['push', note, '--name', 'handoff/feat/z', '--to', 'carolyn/codex', '-t', 'handoff']);
+  assert.equal(other.code, 0, other.stderr);
+
+  const joined = await baton('carol.json', ['join', invite, '--user', 'carol', '--machine', 'c1']);
+  assert.equal(joined.code, 0, joined.stderr);
+  assert.match(joined.stdout, /Waiting for you: 3 handoffs/);
+  assert.match(joined.stdout, /handoff\/feat\/y v1 from alice\/cli@a1 to carol\/codex: "for your Codex"/);
+  assert.match(joined.stdout, /or ask your codex to resume handoff\/feat\/y/);
+  assert.equal(joined.stdout.includes('handoff/feat/z'), false, joined.stdout);
+  assert.match(joined.stdout, /handoff\/feat\/x v1 from alice\/cli@a1 to carol: "continue feat\/x"/);
+  assert.match(joined.stdout, /run {2}baton resume handoff\/feat\/x/);
+  assert.match(joined.stdout, /baton pull docs\/review\.md {4}then {2}baton ack art_/);
+  assert.match(joined.stdout, /Connect your agent to this space: {2}baton mcp-config --client claude-code/);
+  // The same, for scripts.
+  const json = JSON.parse((await baton('carol2.json', ['join', invite, '--user', 'carol', '--json'])).stdout);
+  assert.equal(json.inbox.total, 3);
+  assert.deepEqual(json.inbox.artifacts.map((a: { name: string }) => a.name).sort(), ['docs/review.md', 'handoff/feat/x', 'handoff/feat/y']);
+
+  // Nothing waiting: say how to wait for the first one.
+  const dave = await baton('dave.json', ['join', invite, '--user', 'dave']);
+  assert.equal(dave.code, 0, dave.stderr);
+  assert.match(dave.stdout, /Nothing is waiting for you yet\. `baton inbox --wait 30`/);
+});
+
+test('baton up --for alice,bob prints one line per person, each naming that person', { timeout: 120_000 }, async () => {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith('BATON_')) env[k] = v;
+  env.BATON_CONFIG = path.join(dir, 'team-owner.json');
+  const child = spawn(
+    process.execPath,
+    [...cli, 'up', 'team', '--host', '127.0.0.1', '--public-host', '127.0.0.1', '--port', '0', '--mcp-port', '0', '--data', path.join(dir, 'team-hub'), '--for', 'frank, gina,frank'],
+    { env, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  try {
+    let out = '';
+    let err = '';
+    child.stderr?.on('data', (d) => (err += d));
+    const printed = await new Promise<string>((resolve, reject) => {
+      child.stdout!.on('data', (d) => {
+        out += d;
+        if (out.includes('Ctrl-C stops the hub')) resolve(out);
+      });
+      child.once('exit', (c) => reject(new Error(`baton up exited with ${c}: ${err}`)));
+    });
+    assert.match(printed, /Give each person their own lines/);
+    const lines = printed.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('baton join '));
+    // One line per name, duplicates dropped.
+    assert.deepEqual(lines.map((l) => /--user (\S+)/.exec(l)?.[1]), ['frank', 'gina']);
+    assert.equal(printed.match(/claude mcp add --transport http/g)?.length, 2);
+    assert.match(printed, /X-Baton-User: frank"/);
+    assert.match(printed, /X-Baton-User: gina"/);
+    // Each runs their own line as printed and is who the line says.
+    for (const [who, line] of [['frank', lines[0]!], ['gina', lines[1]!]] as const) {
+      const joined = await baton(`${who}.json`, line.split(' ').slice(1));
+      assert.equal(joined.code, 0, joined.stderr);
+      assert.match(joined.stdout, new RegExp(` as ${who}/`));
+    }
+  } finally {
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    child.kill('SIGINT');
+    await exited;
+  }
 });
 
 test('share, history and rm', async () => {

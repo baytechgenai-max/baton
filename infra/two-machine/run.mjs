@@ -6,7 +6,7 @@
 //
 // Containers (one image, built from infra/two-machine/Dockerfile with the three packed
 // packages installed offline):
-//   team-hub     `baton up team --tls --for bob`, exactly as a person would type it
+//   team-hub     `baton up team --tls --for alice,bob`, exactly as a person would type it
 //   alice-laptop Alice: her own clone, git identity, home, and a Claude Code session file
 //   bob-desktop  Bob: his own clone, git identity and home; his agent is Codex (baton-mcp)
 //   git-host     `git daemon`, the shared origin both clone from
@@ -19,14 +19,15 @@
 // The journey (each step timed):
 //   1. the hub prints its join line; the certificate the hub serves on the wire (openssl,
 //      from Bob's machine) has the fingerprint the line pins;
-//   2. Alice joins with that line under her own name, makes an unpushed commit, staged,
+//   2. Alice joins with her line, makes an unpushed commit, staged,
 //      unstaged and untracked changes (a binary and an `.env` too), and runs
 //      `baton handoff --from-session -y --to-user bob`: code state plus a brief from her
 //      Claude Code session, addressed to bob/codex;
 //   3. negative: on Bob's machine the line with one fingerprint digit changed is refused
 //      (pin_mismatch, nothing saved), the line without --pin is refused, plain HTTP gets
 //      nothing;
-//   4. Bob joins with the printed line, unchanged;
+//   4. Bob joins with the printed line, unchanged; it tells him what is waiting and the
+//      command that picks it up;
 //   5. Bob's Codex (`baton-mcp --agent codex` over stdio, on Bob's machine) sees the handoff
 //      in baton_inbox and runs baton_resume in Bob's clone: commits and changes rebuilt,
 //      Baton's tree check passes, the brief arrives as an AGENTS.md block, and an
@@ -231,7 +232,7 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
       await must('network create', docker(['network', 'create', '--driver', 'bridge', otherNet]));
       const run = (name, host, network, cmd = []) => must(`start ${host}`, docker(['run', '-d', '--name', name, '--hostname', host, '--network', network, '--network-alias', host, image, ...cmd]));
       await run(c.git, 'git-host', net, ['sh', '-c', 'git init --quiet --bare -b main /srv/git/app.git && git -C /srv/git/app.git config daemon.receivepack true && exec git daemon --reuseaddr --base-path=/srv/git --export-all --enable=receive-pack /srv/git']);
-      await run(c.hub, 'team-hub', net, ['baton', 'up', 'team', '--tls', '--for', 'bob']);
+      await run(c.hub, 'team-hub', net, ['baton', 'up', 'team', '--tls', '--for', 'alice,bob']);
       await run(c.alice, 'alice-laptop', net);
       await run(c.bob, 'bob-desktop', net);
       await run(c.stranger, 'stranger', otherNet);
@@ -249,8 +250,9 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
     });
     evidence.hub_output = printed;
     const line = /^\s+(baton join (https:\/\/\S+) --user bob --pin (sha256:\S+))\s*$/m.exec(printed);
+    const aliceLine = /^\s+(baton join https:\/\/\S+ --user alice --pin sha256:\S+)\s*$/m.exec(printed)?.[1];
     const fingerprint = /SHA-256 fingerprint: (\S+)/.exec(printed)?.[1];
-    if (!check('baton up --tls prints a join line with a pinned fingerprint', line && fingerprint, printed)) return finish();
+    if (!check('baton up --tls --for alice,bob prints a pinned join line for each of them', line && aliceLine && fingerprint, printed)) return finish();
     const [, joinLine, invite, pin] = line;
     const hubUrl = new URL(invite);
 
@@ -307,9 +309,9 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
       const folder = aliceRepo.replace(/[^A-Za-z0-9]/g, '-');
       await must('alice session', sh(c.alice, `mkdir -p /root/.claude/projects/${folder} && cat > /root/.claude/projects/${folder}/${sessionId}.jsonl`, { input: claudeSession(aliceRepo, sessionId) }));
     });
-    // Alice joins with the same line, under her own name.
-    const aliceJoin = await timed('alice_join', () => ex(c.alice, joinLine.replace('--user bob', '--user alice').split(' ')));
-    check('Alice joins with the printed line (her own --user) over TLS', aliceJoin.code === 0 && /certificate pinned/.test(aliceJoin.stdout), aliceJoin.stderr || aliceJoin.stdout);
+    // Alice joins with her own printed line.
+    const aliceJoin = await timed('alice_join', () => ex(c.alice, aliceLine.split(' ')));
+    check('Alice joins with her printed line over TLS, as alice', aliceJoin.code === 0 && /certificate pinned/.test(aliceJoin.stdout), aliceJoin.stderr || aliceJoin.stdout);
     const handed = await timed('alice_handoff', () =>
       ex(c.alice, ['baton', 'handoff', '--from-session', '-y', '--to-user', 'bob', '-m', 'PORT comes from env now; the test is next. See the plan.', '--json'], { cwd: aliceRepo }),
     );
@@ -345,6 +347,12 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
     // ---------------------------------------------------------------- Bob
     const bobJoin = await timed('bob_join', () => ex(c.bob, joinLine.split(' ')));
     check('Bob joins with the printed line, unchanged', bobJoin.code === 0 && /as bob\//.test(bobJoin.stdout) && /certificate pinned/.test(bobJoin.stdout), bobJoin.stderr || bobJoin.stdout);
+    evidence.bob_join_output = bobJoin.stdout;
+    check(
+      "Bob's join says what is waiting and the command to pick it up",
+      /Waiting for you: 1 handoff/.test(bobJoin.stdout) && bobJoin.stdout.includes('from alice/cli@alice-laptop') && bobJoin.stdout.includes('baton resume handoff/feat/port') && /baton mcp-config --client/.test(bobJoin.stdout),
+      bobJoin.stdout,
+    );
     const bobRepo = '/root/app';
     await timed('bob_clone', () =>
       must('bob clone', sh(c.bob, `git config --global user.name "Bob" && git config --global user.email bob@example.invalid && git clone --quiet git://git-host/app.git ${bobRepo}`)),
