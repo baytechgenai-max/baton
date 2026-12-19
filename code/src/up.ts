@@ -250,7 +250,8 @@ export function joinSnippets(
   }
   const headers = { Authorization: `Bearer ${state.token}`, 'X-Baton-User': user, 'X-Baton-Agent': 'claude-code' };
   return {
-    claudeCode: `claude mcp add --transport http baton ${state.mcp} --header "Authorization: Bearer ${state.token}" --header "X-Baton-User: ${user}"`,
+    // The agent header too: without it the gateway records the agent (and machine) as "remote".
+    claudeCode: `claude mcp add --transport http baton ${state.mcp} --header "Authorization: Bearer ${state.token}" --header "X-Baton-User: ${user}" --header "X-Baton-Agent: claude-code"`,
     codex: [
       '[mcp_servers.baton]',
       `url = "${state.mcp}"`,

@@ -11,6 +11,7 @@
 //   bob-desktop  Bob: his own clone, git identity and home; his agent is `baton-mcp --agent
 //                codex` over stdio, driven by this script in place of Codex itself
 //   git-host     `git daemon`, the shared origin both clone from
+//   home-hub     `baton up home --for bob` without --tls: the zero-install agent path
 //   stranger     the same image on a second bridge network, with the same join line
 // Each container has its own filesystem and network namespace; all traffic between them
 // crosses a Linux bridge (veth pairs, the bridge, iptables), not loopback, and not the host
@@ -37,7 +38,10 @@
 //   6. Alice sees the pickup: bob / codex @ bob-desktop;
 //   7. the other way: Bob hands his follow-up back with `baton handoff --to alice`, Alice
 //      resumes it in a fresh clone with `baton resume`, trees equal, Bob sees the pickup;
-//   8. negative: the stranger on the other network cannot resolve or reach the hub, and the
+//   8. zero install: on a second hub without --tls, Bob's agent uses only the printed
+//      `claude mcp add --transport http` URL and headers (the MCP client package, no Baton)
+//      to publish; the hub's machine sees it from bob;
+//   9. negative: the stranger on the other network cannot resolve or reach the hub, and the
 //      join line times out there; connected to the hub's network (the control), the same
 //      line works.
 //
@@ -199,7 +203,7 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
   const image = `${prefix}:local`;
   const net = `${prefix}-lan`;
   const otherNet = `${prefix}-elsewhere`;
-  const c = { hub: `${prefix}-hub`, alice: `${prefix}-alice`, bob: `${prefix}-bob`, git: `${prefix}-git`, stranger: `${prefix}-stranger` };
+  const c = { hub: `${prefix}-hub`, plain: `${prefix}-plain`, alice: `${prefix}-alice`, bob: `${prefix}-bob`, git: `${prefix}-git`, stranger: `${prefix}-stranger` };
   const ctx = await mkdtemp(path.join(os.tmpdir(), 'baton-two-machine-'));
   const t0 = performance.now();
 
@@ -234,6 +238,8 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
       const run = (name, host, network, cmd = []) => must(`start ${host}`, docker(['run', '-d', '--name', name, '--hostname', host, '--network', network, '--network-alias', host, image, ...cmd]));
       await run(c.git, 'git-host', net, ['sh', '-c', 'git init --quiet --bare -b main /srv/git/app.git && git -C /srv/git/app.git config daemon.receivepack true && exec git daemon --reuseaddr --base-path=/srv/git --export-all --enable=receive-pack /srv/git']);
       await run(c.hub, 'team-hub', net, ['baton', 'up', 'team', '--tls', '--for', 'alice,bob']);
+      // A second hub without --tls, for the zero-install path (an agent with nothing but a URL and headers).
+      await run(c.plain, 'home-hub', net, ['baton', 'up', 'home', '--for', 'bob']);
       await run(c.alice, 'alice-laptop', net);
       await run(c.bob, 'bob-desktop', net);
       await run(c.stranger, 'stranger', otherNet);
@@ -420,6 +426,48 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
       check('independent digest: Alice\'s review clone equals Bob\'s tree', a && a === b, `${a} vs ${b}`);
       const hist = name ? await ex(c.bob, ['baton', 'history', name, '--json']) : { stdout: '{}' };
       check('Bob sees Alice\'s pickup', JSON.parse(hist.stdout || '{}').versions?.[0]?.ack_count === 1, hist.stdout);
+    });
+
+    // ---------------------------------------------------------------- zero install, plain HTTP
+    await timed('zero_install', async () => {
+      let text = '';
+      for (let i = 0; i < 240 && !/Ctrl-C stops the hub/.test(text); i++) {
+        text = (await docker(['logs', c.plain])).stdout;
+        if (!/Ctrl-C stops the hub/.test(text)) await new Promise((r) => setTimeout(r, 250));
+      }
+      const lineText = /^\s*(claude mcp add --transport http .*)$/m.exec(text)?.[1] ?? '';
+      const url = /--transport http baton (http:\/\/\S+)/.exec(lineText)?.[1];
+      // Every header the line sets, sent as Claude Code would send them.
+      const headers = Object.fromEntries([...lineText.matchAll(/--header "([^:"]+): ([^"]*)"/g)].map((h) => [h[1].toLowerCase(), h[2]]));
+      if (!check('baton up (no --tls) prints a zero-install Claude Code line for bob', url && headers.authorization && headers['x-baton-user'] === 'bob', text)) return;
+      // What Claude Code would do with that line, from Bob's machine, using nothing Baton installs
+      // there (the MCP client package and Node only). The script reads the line's values from env.
+      const agent = [
+        "import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';",
+        'const t = new StreamableHTTPClientTransport(new URL(process.env.URL), { requestInit: { headers: JSON.parse(process.env.HEADERS) } });',
+        "const client = new Client({ name: 'claude-code', version: '0' });",
+        'await client.connect(t);',
+        "const pub = await client.callTool({ name: 'baton_publish', arguments: { name: 'notes/from-bob.md', content: '# From Bob\\n\\nsent with nothing installed\\n', to: 'ops', message: 'zero-install test' } });",
+        "const inbox = await client.callTool({ name: 'baton_inbox', arguments: {} });",
+        'console.log(JSON.stringify({ published: !pub.isError, text: pub.content.map((x) => x.text).join(" ") }));',
+        'await client.close();',
+      ].join('\n');
+      await must('agent script', sh(c.bob, 'cat > /opt/baton/zero-install-agent.mjs', { input: agent }));
+      const r = await ex(c.bob, ['node', '/opt/baton/zero-install-agent.mjs'], { env: [`URL=${url}`, `HEADERS=${JSON.stringify(headers)}`] });
+      let out;
+      try {
+        out = JSON.parse(r.stdout.trim().split('\n').pop());
+      } catch {
+        out = undefined;
+      }
+      check("Bob's agent publishes through the printed URL and headers over plain HTTP", r.code === 0 && out?.published, r.stderr || r.stdout);
+      const seen = await ex(c.plain, ['baton', 'ls', '--json']);
+      const art = (JSON.parse(seen.stdout || '{}').artifacts ?? []).find((a) => a.name === 'notes/from-bob.md');
+      evidence.zero_install = { url, author: art?.author, to: art?.to };
+      check('the hub machine sees it from bob, addressed to ops', art?.author?.user === 'bob' && art?.to === 'ops', seen.stdout + seen.stderr);
+      // The provenance the line gives: before 2026-12-20 it carried no agent header, so a Claude
+      // Code that joined this way was recorded as bob/remote@remote.
+      check('the zero-install line names the agent: bob/claude-code', art?.author?.agent === 'claude-code', JSON.stringify(art?.author));
     });
 
     // ---------------------------------------------------------------- the stranger

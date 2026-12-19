@@ -167,7 +167,7 @@ test('baton up --for alice,bob prints one line per person, each naming that pers
     assert.deepEqual(lines.map((l) => /--user (\S+)/.exec(l)?.[1]), ['frank', 'gina']);
     assert.equal(printed.match(/claude mcp add --transport http/g)?.length, 2);
     assert.match(printed, /X-Baton-User: frank"/);
-    assert.match(printed, /X-Baton-User: gina"/);
+    assert.match(printed, /X-Baton-User: gina" --header "X-Baton-Agent: claude-code"/);
     // Each runs their own line as printed and is who the line says.
     for (const [who, line] of [['frank', lines[0]!], ['gina', lines[1]!]] as const) {
       const joined = await baton(`${who}.json`, line.split(' ').slice(1));
