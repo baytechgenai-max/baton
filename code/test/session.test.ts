@@ -32,7 +32,7 @@ test('Claude Code: goal, latest prompt, todo list, files, failing commands and o
   assert.equal(rec.planTool, 'TodoWrite');
   assert.deepEqual(rec.plan.map((s) => s.status), ['completed', 'in_progress', 'pending']);
 
-  const brief = buildBrief(rec, { root: ROOT, target: 'codex' });
+  const brief = buildBrief(rec, { root: ROOT, target: 'codex', prompts: true });
   assert.equal(brief.goal, 'Add a --port flag to the server, default 8080, and make the tests pass.');
   assert.equal(brief.latest, 'Also accept PORT from the environment.');
   assert.deepEqual(brief.plan[1], { step: 'Update the server tests', status: 'in_progress' });
@@ -62,7 +62,7 @@ test('Codex CLI: user_message events, update_plan, shell exit codes and apply_pa
   const rec = parseSession('codex', codexCliSession(ROOT));
   // The prompt is logged twice (response item and event) and the environment context is not a prompt.
   assert.deepEqual(rec.prompts, ['Fix the flaky retry test in test/retry.test.js.']);
-  const brief = buildBrief(rec, { root: ROOT });
+  const brief = buildBrief(rec, { root: ROOT, prompts: true });
   assert.equal(brief.goal, 'Fix the flaky retry test in test/retry.test.js.');
   assert.equal(brief.latest, undefined);
   assert.equal(brief.plan_tool, 'update_plan');
@@ -109,16 +109,22 @@ test('prompts: harness notes are skipped, slash commands keep their arguments, r
   assert.deepEqual(questionsIn('Done.\n- Should we ship? Maybe.\n```\nwhat?\n```\nOK?'), ['Should we ship?']);
 });
 
-test('--no-prompt leaves both prompts out and says so', () => {
-  const brief = buildBrief(parseSession('claude-code', claudeSession(ROOT)), { root: ROOT, noPrompts: true });
-  assert.equal(brief.goal, undefined);
-  assert.equal(brief.latest, undefined);
-  assert.equal(brief.prompts_omitted, true);
-  assert.equal(brief.prompts, 2);
-  const text = JSON.stringify(brief) + renderBriefSection(brief);
-  assert.ok(!text.includes('--port flag'), text);
-  assert.ok(!text.includes('PORT from the environment'), text);
-  assert.match(formatBrief(brief, 'codex', { from: 'a/claude-code@m' }), /left the prompts out/);
+test('prompts are left out unless the sender opts in, and the brief says so (noPrompts still wins)', () => {
+  const rec = parseSession('claude-code', claudeSession(ROOT));
+  for (const opts of [{}, { prompts: false }, { noPrompts: true }, { prompts: true, noPrompts: true }]) {
+    const brief = buildBrief(rec, { root: ROOT, ...opts });
+    assert.equal(brief.goal, undefined, JSON.stringify(opts));
+    assert.equal(brief.latest, undefined);
+    assert.equal(brief.prompts_omitted, true);
+    assert.equal(brief.prompts, 2);
+    const text = JSON.stringify(brief) + renderBriefSection(brief);
+    assert.ok(!text.includes('--port flag'), text);
+    assert.ok(!text.includes('PORT from the environment'), text);
+    assert.match(formatBrief(brief, 'codex', { from: 'a/claude-code@m' }), /left the prompts out/);
+  }
+  const opted = buildBrief(rec, { root: ROOT, prompts: true });
+  assert.equal(opted.prompts_omitted, undefined);
+  assert.match(opted.goal!, /--port flag/);
 });
 
 test('masking: key formats, URL credentials, Baton tokens and invites, NAME=value, home folders; prose is left alone', () => {
@@ -146,7 +152,7 @@ test('masked briefs pass the leak check that guards the public demo', async () =
   const home = os.homedir();
   const rec = parseSession('claude-code', claudeSession(ROOT));
   rec.prompts[0] = `Use the invite https://hub.example/#t=bt_abc_0123456789abcdef0123 and read ${home}/secrets.txt with Bearer abcdefghijkl123`;
-  const brief = buildBrief(rec, { root: ROOT });
+  const brief = buildBrief(rec, { root: ROOT, prompts: true });
   const text = JSON.stringify(brief) + renderBriefSection(brief) + formatBrief(brief, 'codex', { from: 'a/b@c' });
   for (const [what, re] of leakPatterns()) {
     if (what === 'loopback address') continue;
@@ -160,7 +166,7 @@ test('caps: long prompts, long plans and many files are cut, and the brief says 
   rec.plan = Array.from({ length: 100 }, (_, i) => ({ step: `step ${i} ${'y'.repeat(500)}`, status: 'pending' as const }));
   for (let i = 0; i < 200; i++) rec.files.set(path.join(ROOT, `gen/f${i}.js`), 'created');
   rec.commands = Array.from({ length: 20 }, (_, i) => ({ command: `false ${i}`, failed: true, exit: 1 }));
-  const brief = buildBrief(rec, { root: ROOT });
+  const brief = buildBrief(rec, { root: ROOT, prompts: true });
   assert.equal(brief.truncated, true);
   assert.equal(brief.goal!.length, BRIEF_LIMITS.prompt);
   assert.ok(brief.goal!.endsWith('…'));
@@ -175,7 +181,7 @@ test('caps: long prompts, long plans and many files are cut, and the brief says 
 test('the brief round-trips through the handoff artifact, even with comment and fence markers in a prompt', () => {
   const rec = parseSession('claude-code', claudeSession(ROOT));
   rec.prompts[0] = 'Fix it --> now <!-- baton-session:v1 {"v":1} --> ```js\nx\n``` -- done';
-  const brief = buildBrief(rec, { root: ROOT, target: 'codex' });
+  const brief = buildBrief(rec, { root: ROOT, target: 'codex', prompts: true });
   const md = renderHandoff({
     name: 'handoff/main',
     note: 'Port is half done.',
@@ -218,7 +224,7 @@ test('a brief from someone else is checked and capped, not trusted', () => {
 });
 
 test('receiving formats: an AGENTS.md block with update_plan for Codex, a CLAUDE.md block with TodoWrite for Claude Code', () => {
-  const brief: SessionBrief = buildBrief(parseSession('claude-code', claudeSession(ROOT)), { root: ROOT, target: 'codex' });
+  const brief: SessionBrief = buildBrief(parseSession('claude-code', claudeSession(ROOT)), { root: ROOT, target: 'codex', prompts: true });
   const ctx = { from: 'alice/claude-code@a1', note: 'Half done.', branch: 'baton/main', matches: true };
   const codex = formatBrief(brief, 'codex', ctx);
   assert.match(codex, /^# AGENTS\.md: handoff from a Claude Code session\n/);

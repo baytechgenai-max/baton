@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { maskSecrets } from './mask.js';
+import { capForMasking, maskSecrets } from './mask.js';
 import { AGENT_LABEL, folderAliases, within } from './session.js';
 import type { FileChange, SessionAgent, SessionRecord, StepStatus } from './session.js';
 
@@ -7,8 +7,9 @@ import type { FileChange, SessionAgent, SessionRecord, StepStatus } from './sess
  * The session brief: what the next agent needs from the sender's agent session, carried in a
  * handoff next to the code state.
  *
- * Included: the goal (the session's first prompt) and the latest prompt, unless the sender
- * leaves prompts out; the plan or todo list as it last stood; the files the session's edit
+ * Included: the goal (the session's first prompt) and the latest prompt, only when the sender
+ * opts in (`prompts: true`, `--prompts`: prompts are where secrets with no telltale shape end up,
+ * decision 015); the plan or todo list as it last stood; the files the session's edit
  * tools changed (paths, relative to the repository); commands whose most recent run failed
  * (the command line and exit code); questions the agent asked that are still open; counts.
  * Never included: reasoning, tool outputs, file contents, the agent's other messages, images.
@@ -34,9 +35,9 @@ export interface SessionBrief {
   target?: string;
   started?: string;
   ended?: string;
-  /** The session's first prompt. Absent when the sender left prompts out. */
+  /** The session's first prompt. Absent unless the sender opted in to sending prompts. */
   goal?: string;
-  /** The session's latest prompt, when it is not the first. Absent when prompts were left out. */
+  /** The session's latest prompt, when it is not the first. Absent unless the sender opted in. */
   latest?: string;
   prompts: number;
   prompts_omitted?: boolean;
@@ -76,7 +77,9 @@ const B = BRIEF_LIMITS;
 export interface BriefOptions {
   /** Repository root (or the names it goes by): file paths are written relative to it. */
   root: string | string[];
-  /** Leave the user's prompts out. */
+  /** Include the user's first and latest prompts (opt in; left out by default). */
+  prompts?: boolean;
+  /** Leave the prompts out even when `prompts` is set (the old `--no-prompt`; now the default). */
   noPrompts?: boolean;
   target?: string;
 }
@@ -86,9 +89,11 @@ export function buildBrief(rec: SessionRecord, opts: BriefOptions): SessionBrief
   let masked = 0;
   let truncated = false;
   const clean = (text: string, cap: number): string => {
-    const m = maskSecrets(text.replace(/\r\n?/g, '\n').trim());
+    // A pasted megabyte is cut (far above the cap, at a safe boundary) before masking.
+    const pre = capForMasking(text, cap * 32);
+    const m = maskSecrets(pre.text.replace(/\r\n?/g, '\n').trim());
     masked += m.count;
-    if (m.text.length <= cap) return m.text;
+    if (m.text.length <= cap && !pre.cut) return m.text;
     truncated = true;
     return `${m.text.slice(0, cap - 1).trimEnd()}…`;
   };
@@ -110,7 +115,7 @@ export function buildBrief(rec: SessionRecord, opts: BriefOptions): SessionBrief
     masked: 0,
     truncated: false,
   };
-  if (opts.noPrompts) brief.prompts_omitted = true;
+  if (!opts.prompts || opts.noPrompts) brief.prompts_omitted = true;
   else if (rec.prompts.length > 0) {
     brief.goal = clean(rec.prompts[0]!, B.prompt);
     if (rec.prompts.length > 1) {
