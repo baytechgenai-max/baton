@@ -27,6 +27,7 @@ baton mcp-config --client claude-code   # print the MCP config snippet (also: co
 
 ```
 baton up [name]          # hub + MCP gateway on the LAN, with links another machine can use at once
+                         # --for alice,bob: one line per person; `baton join` then lists what is waiting
                          # --tls: HTTPS with the hub's own certificate; the printed join line pins it (--pin sha256:...)
 baton handoff -m NOTE    # hand off with this checkout's code state (unpushed commits, uncommitted changes)
 baton handoff --from-session --to codex [--to-user bob] [--prompts] [--yes]

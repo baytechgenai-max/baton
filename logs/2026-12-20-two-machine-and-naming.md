@@ -128,6 +128,17 @@ Ranked: relaypoint, nextleg, passdown, staffel, trailnote, passel.
 
 `scripts/rename.mjs` now treats `docs/naming-<date>.md` as a dated record (left as written, links into it protected); `rename.test.ts` extended, fails on the old script.
 
+## Hexagon (0–10; before = the 2026-12-17 review, which round 4 did not rescore)
+
+| Axis | Before | After | Evidence |
+| --- | --- | --- | --- |
+| 1. Best product | 7 | 7 | Stronger underneath (the cross-boundary journey is a test; three first-minute defects fixed), but the things that hold it back are unchanged: no name (O4 open, research done), not on npm, not run inside a real chat host. |
+| 2. Fit to user | 6 | 7 | The second person's first minute, observed in the run rather than imagined: before, `baton join` said nothing about the handoff waiting for `bob/codex`, the team operator had to edit `--user` per person, and a zero-install Claude Code was recorded as `bob/remote@remote`. After: join lists it with branch, counts, `git clone <origin>` and `baton resume`, and Bob's clone in the run uses the printed command; one line per person; provenance `bob/claude-code`. Still: the receiver installs `baton` for `--tls`, and no person has tried it. |
+| 3. Product-market fit | 2 | 2 | No new user evidence. |
+| 4. Technical innovation | 6 | 6 | Unchanged features; the new part is the proof harness (packed install, per-file digests on both sides, fingerprint read off the wire, a network-boundary negative with a control). |
+| 5. Performance | 8 | 8 | New numbers across namespaces: Bob's join 0.18–1.07 s, `baton_resume` 0.05–0.23 s, Alice's handoff with a session brief 0.23–1.4 s, the whole journey 30–100 s of which the image build and the stranger's deliberate timeouts are most. |
+| 6. Solving real problems | 6 | 7 | The core claim ("across machines") now holds across a real network boundary with the packaged install: code state (commit, staged, unstaged, untracked, binary) identical by an independent checksum, secrets and session internals stay home, TLS pinned, pickup back to the sender, both directions. Not yet: two kernels or physical machines, NAT, Wi-Fi. |
+
 ## Gates
 
-(See STATUS for the final numbers on the last commit.)
+(See STATUS "Latest loop" for the numbers on the last commit.)
