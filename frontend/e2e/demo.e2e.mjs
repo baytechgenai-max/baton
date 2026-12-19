@@ -93,7 +93,7 @@ try {
     assert.match(said, /Baton is a self-hosted handoff space where people and coding agents publish work, hand it to someone, and see who picked it up\./, `${where}: says what Baton is`);
     assert.match(said, /read-only replay of a scripted story recorded from a real Baton hub on one machine/, `${where}: says what the replay is`);
     assert.match(said, /Agent and machine names are labels\./, `${where}: names are labels`);
-    assert.match(said, /How to get it: you run your own hub from source\. The repository opens at launch\./, `${where}: says how to get it`);
+    assert.match(said, /How to get it: you run your own hub from source: Baton on GitHub\. Not on npm yet\./, `${where}: says how to get it`);
     assert.doesNotMatch(said, /npm (i|install)\b|npx /, `${where}: no install line before there is a package`);
     const top = await box.boundingBox();
     const bar = await page.locator('[data-role="replay"]').boundingBox();
