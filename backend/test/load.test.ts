@@ -25,9 +25,9 @@ async function withHub(fn: (base: string, token: string, hub: RunningHub) => Pro
   }
 }
 
-// Each test has a timeout: the waits below are on listeners, never on the clock, so a
-// regression fails at the timeout instead of racing a sleep.
-const LIMIT = { timeout: 20_000 };
+// Each test has a hang guard (not a speed budget): the waits below are on listeners, never on
+// the clock, so a regression fails at the guard instead of racing a sleep.
+const LIMIT = { timeout: 120_000 };
 
 test('many event streams open at once, then close, and the space is left clean', LIMIT, async () => {
   // Each stream listens for the hub's shutdown; 40 of them must not trip Node's leak warning.
@@ -112,7 +112,8 @@ test('one addressed publish wakes every long-poll that is waiting for it', LIMIT
     const listeners = hub.store.listenerCount('event');
     // Two users, both addressed by the publish; each long-poll must wake for it.
     const waits = Array.from({ length: N }, (_, i) =>
-      // Longer than the test's timeout: only the publish can answer them in time.
+      // An expired wait (the hub's cap is 30 s) answers with nothing, which fails the asserts
+      // below: only the publish can pass them.
       fetch(`${base}/v1/inbox?wait=30`, {
         headers: {
           authorization: `Bearer ${token}`,

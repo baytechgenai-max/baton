@@ -17,13 +17,17 @@ interface SseEvent {
   data: any;
 }
 
-function reader(body: ReadableStream<Uint8Array>): { next: (timeoutMs?: number) => Promise<SseEvent>; close: () => void } {
+/**
+ * Reads whole SSE frames. `next()` has no deadline of its own: a frame that never comes is
+ * caught by the test's hang guard, so a slow machine only makes the test slower. (Until
+ * 2026-12-19 each read raced a 5 s timer.)
+ */
+function reader(body: ReadableStream<Uint8Array>): { next: () => Promise<SseEvent>; close: () => void } {
   const decoder = new TextDecoder();
   const it = body.getReader();
   let buffer = '';
   return {
-    async next(timeoutMs = 5000): Promise<SseEvent> {
-      const deadline = Date.now() + timeoutMs;
+    async next(): Promise<SseEvent> {
       for (;;) {
         const idx = buffer.indexOf('\n\n');
         if (idx >= 0) {
@@ -37,12 +41,7 @@ function reader(body: ReadableStream<Uint8Array>): { next: (timeoutMs?: number) 
           }
           return { event, data: data ? JSON.parse(data) : null };
         }
-        const left = deadline - Date.now();
-        let timer: NodeJS.Timeout | undefined;
-        const result = await Promise.race([it.read(), new Promise<{ timeout: true }>((r) => (timer = setTimeout(() => r({ timeout: true }), Math.max(left, 0))))]);
-        // A pending deadline timer would keep this test process alive for up to 5 s after the last test.
-        clearTimeout(timer);
-        if ('timeout' in result) throw new Error(`no event within ${timeoutMs} ms`);
+        const result = await it.read();
         if (result.done) throw new Error('stream ended');
         buffer += decoder.decode(result.value, { stream: true });
       }
@@ -53,7 +52,8 @@ function reader(body: ReadableStream<Uint8Array>): { next: (timeoutMs?: number) 
   };
 }
 
-test('the event stream reports hello, then every change in the space', async () => {
+// Hang guards (not speed budgets) on both tests: every wait is on the stream or a listener.
+test('the event stream reports hello, then every change in the space', { timeout: 120_000 }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'baton-events-test-'));
   const hub = await startHub({ dataDir: dir, port: 0 });
   const made = (await (await fetch(hub.url + '/v1/spaces', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"name":"live"}' })).json()) as any;
@@ -102,7 +102,7 @@ test('the event stream reports hello, then every change in the space', async () 
   }
 });
 
-test('closing the stream does not leave listeners behind', { timeout: 30_000 }, async () => {
+test('closing the stream does not leave listeners behind', { timeout: 120_000 }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'baton-events-test-'));
   const hub = await startHub({ dataDir: dir, port: 0 });
   try {

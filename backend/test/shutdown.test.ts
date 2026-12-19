@@ -102,12 +102,16 @@ test('a second signal exits at once; a failed or stuck close exits 1; handlers c
 
 const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'cli.ts');
 
-test('SIGINT mid-burst: the hub answers in-flight requests, keeps every accepted publish, exits 0 with a clean log', { skip: process.platform === 'win32', timeout: 60_000 }, async () => {
+// The hub's own stop deadline (8 s, tested with a mock clock above) is lifted here with
+// BATON_STOP_TIMEOUT_MS: on a loaded machine the real stop took longer and the hub exited 1
+// (2026-12-19, load ~60). This test is about what a stop keeps, not how fast it is; its
+// timeout is a hang guard.
+test('SIGINT mid-burst: the hub answers in-flight requests, keeps every accepted publish, exits 0 with a clean log', { skip: process.platform === 'win32', timeout: 300_000 }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'baton-sigint-'));
   try {
     const child = spawn(process.execPath, ['--import', 'tsx', cli, '--port', '0', '--data', dir], {
       cwd: path.dirname(cli),
-      env: { ...process.env, BATON_WRITES_PER_MINUTE: '1000000' },
+      env: { ...process.env, BATON_WRITES_PER_MINUTE: '1000000', BATON_STOP_TIMEOUT_MS: '3600000' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';

@@ -194,11 +194,12 @@ test('a read-only token cannot create members just by reading', async () => {
   });
 });
 
-test('the inbox long-poll only wakes for handoffs addressed to the caller', { timeout: 20_000 }, async () => {
+test('the inbox long-poll only wakes for handoffs addressed to the caller', { timeout: 120_000 }, async () => {
   await withHub(async ({ call, base, token, hub }) => {
     const controller = new AbortController();
     const listeners = hub.store.listenerCount('event');
-    // Longer than the test's timeout: only a publish for dave can answer it in time.
+    // An expired wait (the hub's cap is 30 s) answers with nothing and fails the asserts below:
+    // only a publish for dave passes them. The test timeout is a hang guard.
     const waiting = fetch(`${base}/v1/inbox?wait=30`, {
       headers: { authorization: `Bearer ${token}`, 'x-baton-user': 'dave', 'x-baton-agent': 'cursor', 'x-baton-machine': 'd1' },
       signal: controller.signal,

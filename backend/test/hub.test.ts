@@ -175,10 +175,11 @@ test('handoff: inbox addressing and ack', async () => {
   assert.equal(after.body.artifacts.length, 0);
 });
 
-test('inbox long-poll wakes up when something is published', { timeout: 20_000 }, async () => {
+test('inbox long-poll wakes up when something is published', { timeout: 120_000 }, async () => {
   const carol: Who = { user: 'carol', agent: 'cursor', machine: 'carol-pc' };
   const listeners = hub.store.listenerCount('event');
-  // Longer than the test's timeout: only the publish can answer it in time.
+  // An expired wait (the hub's cap is 30 s) answers with nothing and fails the assert below:
+  // only the publish passes it. The test timeout is a hang guard.
   const waiting = api('GET', '/v1/inbox?wait=30', { token, who: carol });
   await until(() => hub.store.listenerCount('event') === listeners + 1);
   await api('POST', '/v1/artifacts', { token, who: alice, json: { name: 'handoff/for-carol.md', content: 'hi carol', to: 'carol/cursor' } });

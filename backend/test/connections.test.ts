@@ -22,8 +22,12 @@ import { Store } from '../src/store.js';
  * fails instead of hanging, and load can only slow a test down, not flip its result.
  */
 
-/** Generous: every wait below normally takes well under a second. */
-const LIMIT = { timeout: 30_000 };
+/**
+ * A hang guard, not a speed budget: every wait below normally takes well under a second, and
+ * none races this clock (at load ~60 on 2026-12-19, the old 30 s fired on the backlog test,
+ * which then pushed 110 MB of events whatever happened).
+ */
+const LIMIT = { timeout: 120_000 };
 
 const alice = { user: 'alice', agent: 'claude-code', machine: 'a1' };
 
@@ -184,17 +188,21 @@ test('an event stream whose client stops reading is dropped once its backlog pas
       req.on('error', markClosed);
     });
     // Big events: an artifact carrying 50 acknowledgements with long notes, shared and unshared
-    // (about 55 KB per event, 110 MB in all), far more than socket buffers hold.
+    // (about 55 KB per event, up to 110 MB), far more than socket buffers hold. Publishing stops
+    // as soon as the hub drops the stream (it lets go of its listener), so the work is only what
+    // the cap needs, not 110 MB on a loaded machine.
     for (let i = 0; i < 50; i++) await hub.store.ack(space, a.artifact.id, { ...alice, user: `u${i}` }, 'n'.repeat(1000));
-    for (let i = 0; i < 1000; i++) {
+    let rounds = 0;
+    while (rounds < 1000 && hub.store.listenerCount('event') > 0) {
       await hub.store.share(space, a.artifact.id);
       await hub.store.unshare(space, a.artifact.id);
+      rounds++;
     }
+    // Without the cap the stream is still held after the whole 110 MB.
+    assert.equal(hub.store.listenerCount('event'), 0, `the hub still holds the stalled stream after ${rounds} rounds`);
     // A paused socket cannot see the hub hang up until it reads what is already buffered.
-    // Without the cap the stream stays open (pings every 25 s) and this waits for the test timeout.
     response.resume();
     await closed;
-    assert.equal(hub.store.listenerCount('event'), 0, 'the dropped stream let go of its listener');
     assert.ok(received < 20 * 1024 * 1024, `the client got ${received} bytes, not the whole 110 MB backlog`);
   });
 });
@@ -202,7 +210,7 @@ test('an event stream whose client stops reading is dropped once its backlog pas
 test('close() ends live streams and long-polls instead of waiting on them', LIMIT, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'baton-close-'));
   // A grace period longer than the test timeout: close() must not need it.
-  const hub = await startHub({ dataDir: dir, port: 0, timeouts: { closeGraceMs: 120_000 } });
+  const hub = await startHub({ dataDir: dir, port: 0, timeouts: { closeGraceMs: 3_600_000 } });
   try {
     const made = (await (await fetch(hub.url + '/v1/spaces', { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } })).json()) as any;
     const auth = { authorization: `Bearer ${made.token}` };
@@ -227,7 +235,7 @@ test('close() ends live streams and long-polls instead of waiting on them', LIMI
 test('close() does not wait for connections that never sent a request', LIMIT, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'baton-close-'));
   // A grace period longer than the test timeout: close() must not need it.
-  const hub = await startHub({ dataDir: dir, port: 0, timeouts: { closeGraceMs: 120_000 } });
+  const hub = await startHub({ dataDir: dir, port: 0, timeouts: { closeGraceMs: 3_600_000 } });
   try {
     // fetch and browsers keep spare connections open ahead of their next request. Node's
     // closeIdleConnections() leaves such a connection alone, so close() used to wait for

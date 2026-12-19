@@ -28,6 +28,8 @@ if (process.argv.includes('--help') || process.argv.includes('-h')) {
       '  BATON_MAX_SPACE_BYTES    max total artifact bytes per space (default 1 GB)',
       '  BATON_VERSIONS_PER_NAME  live versions kept per name, 0 for unlimited (default 100)',
       '  BATON_FSYNC=1            flush each write to disk before acknowledging it (power-loss safe, slower)',
+      '  BATON_STOP_TIMEOUT_MS    on SIGINT/SIGTERM, exit with code 1 if stopping takes longer (default 8000;',
+      '                           open requests get the first 5/8 of it before their connections are cut)',
     ].join('\n'),
   );
   process.exit(0);
@@ -44,6 +46,10 @@ function numericEnv(name: string): number | undefined {
   return Number.isFinite(n) && n >= 0 ? n : undefined;
 }
 
+// How long a stop may take. The default 8 s fits inside Windows' 10 s console-close window;
+// a service manager with a longer stop timeout, or a slow disk, can allow more.
+const stopTimeoutMs = numericEnv('BATON_STOP_TIMEOUT_MS') ?? 8000;
+
 const hub = await startHub({
   dataDir,
   port,
@@ -52,6 +58,8 @@ const hub = await startHub({
   publicUrl: process.env.BATON_PUBLIC_URL || undefined,
   writesPerMinute: numericEnv('BATON_WRITES_PER_MINUTE'),
   fsync: process.env.BATON_FSYNC === '1' || process.env.BATON_FSYNC === 'true',
+  // 5 s at the default: in-flight requests finish, then the writes they started reach the disk.
+  timeouts: { closeGraceMs: Math.round((stopTimeoutMs * 5) / 8) },
   // Only keys that are set, so defaults are never replaced by undefined.
   limits: {
     maxArtifactBytes: numericEnv('BATON_MAX_ARTIFACT_BYTES'),
@@ -70,4 +78,4 @@ if (host === '127.0.0.1' || host === 'localhost') {
 }
 
 // Ctrl+C, SIGTERM, and on Windows Ctrl+Break and closing the console: drain writes, then exit.
-onShutdown(hub.close, { log: (line) => console.log(`baton-hub: ${line}`) });
+onShutdown(hub.close, { timeoutMs: stopTimeoutMs, log: (line) => console.log(`baton-hub: ${line}`) });

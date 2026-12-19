@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { startHub } from '../src/server.js';
+import { burstClient } from './net.js';
 
 /** Cross-feature interactions: shares with deletes, blobs shared between spaces, many spaces at once. */
 
@@ -80,7 +81,8 @@ test('identical bytes in two spaces survive a delete in one and a restart of the
   }
 });
 
-test('hundreds of concurrent publishes across five spaces stay correct and consistent', async () => {
+// A hang guard, not a speed budget: this took 20 s at load ~60 (2026-12-19), well under 1 s idle.
+test('hundreds of concurrent publishes across five spaces stay correct and consistent', { timeout: 300_000 }, async () => {
   await withHub(async (base) => {
     const spaces = await Promise.all(
       Array.from({ length: 5 }, (_, i) =>
@@ -90,11 +92,16 @@ test('hundreds of concurrent publishes across five spaces stay correct and consi
     const PER_SPACE = 100;
     // Every space publishes the same 20 contents: all spaces share blobs.
     const bodies = Array.from({ length: 20 }, (_, i) => `shared body ${i} `.repeat(30));
-    const jobs: Promise<Response>[] = [];
+    // All 500 start at once and share a pool of 100 connections: 500 new connections overflow
+    // macOS's listen queue (128) when the hub, in this process, gets no CPU for a few seconds,
+    // and the kernel then times out or resets some of them (see net.ts). Up to 100 publishes
+    // are inside the hub together, across all five spaces.
+    const client = burstClient(100);
+    const jobs: Promise<{ status: number }>[] = [];
     for (const space of spaces) {
       for (let i = 0; i < PER_SPACE; i++) {
         jobs.push(
-          fetch(base + '/v1/artifacts', {
+          client.request(base + '/v1/artifacts', {
             method: 'POST',
             headers: { authorization: `Bearer ${space.token}`, 'content-type': 'application/json', 'x-baton-user': 'ci', 'x-baton-agent': 'agent', 'x-baton-machine': 'box' },
             body: JSON.stringify({ name: `f/${i}.md`, content: bodies[i % bodies.length] }),
@@ -102,7 +109,7 @@ test('hundreds of concurrent publishes across five spaces stay correct and consi
         );
       }
     }
-    const results = await Promise.all(jobs);
+    const results = await Promise.all(jobs).finally(() => client.close());
     assert.ok(results.every((r) => r.status === 201), 'every publish succeeds');
 
     for (const space of spaces) {
