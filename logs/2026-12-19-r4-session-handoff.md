@@ -28,6 +28,8 @@ Then the finished parser ran read-only over the 40 newest Claude Code sessions a
 | Check | Result |
 | --- | --- |
 | `npm run verify` (`/tmp` copy) | exit 0, 30.0 s at load ~70: backend 109/109, frontend 70/70, code **77/77** (was 61: +12 session, +4 session handoff), gallery DOM 7/7, web UI e2e ok, MCP App e2e ok, `check:pack` ok, typecheck ok (32 scripts) |
+| `npm run verify` again on the final commit (docs only since) | exit 0, 21.9 s at load ~68, same counts |
+| `npm run release:rehearse` | pass: tarballs install offline, `baton-mcp` lists 11 tools, `baton up` answers |
 | `mcp-app-check --render --strict` (TripCanvas's `scripts/app-check.mjs`) on `baton-mcp`, throwaway loopback hub | 17 pass, 0 warn, 0 fail; 11 tools (unchanged) |
 
 ## Still weak
