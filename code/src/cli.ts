@@ -41,9 +41,10 @@ const HELP = [
   '  handoff [note-file]    hand off with this checkout\'s code state: unpushed commits and uncommitted',
   '                         changes as patches  [--to WHO] [-m NOTE] [--name N] [--repo DIR]',
   '                         --from-session [latest|ID|claude-code|codex|FILE.jsonl]: add a brief from your',
-  '                         Claude Code or Codex session (goal, plan, files, failed commands, open questions);',
+  '                         Claude Code or Codex session (plan, files, failed commands, open questions);',
   '                         then --to names the receiving agent (codex|claude-code) [--to-user bob]',
-  '                         [--no-prompt] leave your prompts out  [-y, --yes] publish without asking',
+  '                         [--prompts] also send your first and latest prompt (left out by default)',
+  '                         [-y, --yes] publish without asking',
   '  resume <name|id>       rebuild that code state here on a new branch and acknowledge the handoff',
   '                         [--repo DIR] [--branch NAME] [--format codex|claude-code] for the brief',
   '',
@@ -109,6 +110,8 @@ const { values, positionals } = parseArgs({
     branch: { type: 'string' },
     'from-session': { type: 'string' },
     'to-user': { type: 'string' },
+    prompts: { type: 'boolean' },
+    // The old opt-out, kept so scripts that pass it still work: prompts are now left out by default.
     'no-prompt': { type: 'boolean' },
     yes: { type: 'boolean', short: 'y' },
     format: { type: 'string' },
@@ -290,7 +293,8 @@ async function main(): Promise<void> {
         note = Buffer.concat(chunks).toString('utf8');
       } else if (rest[0]) note = await readFile(path.resolve(rest[0]), 'utf8');
       const fromSession = values['from-session'];
-      if (!fromSession && (values['to-user'] || values['no-prompt'])) throw new Error('--to-user and --no-prompt go with --from-session.');
+      if (!fromSession && (values['to-user'] || values.prompts || values['no-prompt'])) throw new Error('--to-user, --prompts and --no-prompt go with --from-session.');
+      if (values.prompts && values['no-prompt']) throw new Error('--prompts and --no-prompt contradict each other: prompts are left out unless you pass --prompts.');
       if (!fromSession && !note.trim()) throw new Error('Write what the next agent should know: -m "..." or a note file (- reads stdin), or add --from-session.');
       const captured = await captureCodeState(repo);
       let brief;
@@ -301,7 +305,7 @@ async function main(): Promise<void> {
         const rec = await readSession(session);
         // The receiving agent: --to, or by default the other of the two.
         const target = values.to ?? (session.agent === 'claude-code' ? 'codex' : 'claude-code');
-        brief = buildBrief(rec, { root, noPrompts: values['no-prompt'], target });
+        brief = buildBrief(rec, { root, prompts: values.prompts === true, target });
         to = values['to-user'] ? `${values['to-user']}/${target}` : target;
         // The sender sees exactly what leaves this machine before it is published.
         console.error(
@@ -313,7 +317,7 @@ async function main(): Promise<void> {
         );
         if (!values.yes) {
           if (!process.stdin.isTTY || rest[0] === '-') {
-            throw new Error('Nothing published. Check the brief above, then run again with --yes to publish it (add --no-prompt to leave your prompts out).');
+            throw new Error(`Nothing published. Check the brief above, then run again with --yes to publish it${brief.prompts_omitted ? ' (add --prompts to send your first and latest prompt too)' : ' (drop --prompts to leave your prompts out)'}.`);
           }
           const rl = createInterface({ input: process.stdin, output: process.stderr });
           const answer = (await rl.question(`Publish this brief${brief.prompts_omitted ? '' : ' (it includes your prompts)'} with the code? [y/N] `)).trim().toLowerCase();

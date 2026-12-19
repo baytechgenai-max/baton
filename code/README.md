@@ -29,7 +29,7 @@ baton mcp-config --client claude-code   # print the MCP config snippet (also: co
 baton up [name]          # hub + MCP gateway on the LAN, with links another machine can use at once
                          # --tls: HTTPS with the hub's own certificate; the printed join line pins it (--pin sha256:...)
 baton handoff -m NOTE    # hand off with this checkout's code state (unpushed commits, uncommitted changes)
-baton handoff --from-session --to codex [--to-user bob] [--no-prompt] [--yes]
+baton handoff --from-session --to codex [--to-user bob] [--prompts] [--yes]
                          # ... plus a brief from your Claude Code or Codex session, shown to you first
 baton resume <name>      # rebuild that code state here on a new branch, check it matches, acknowledge
                          # [--format codex|claude-code]: how to write the session brief, if any

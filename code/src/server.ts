@@ -384,7 +384,7 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
         'checkout on a new branch, check the working tree matches the sender\'s, and acknowledge the handoff so its ' +
         'author sees the pickup. Refuses a checkout with uncommitted changes. Local servers only. ' +
         'When the sender attached a brief from their agent session (`baton handoff --from-session`), the result carries it ' +
-        'written for you: the goal, the plan to load, files changed, commands that last failed and open questions.',
+        'written for you: the plan to load, files changed, commands that last failed, open questions, and the goal if the sender chose to send their prompts.',
       inputSchema: z.object({
         ref: z.string().max(L.ref).describe('Handoff name (e.g. "handoff/main") or id (art_...).'),
         repo: z.string().max(L.path).describe('Path to your clone of the same repository (it must have no uncommitted changes).'),

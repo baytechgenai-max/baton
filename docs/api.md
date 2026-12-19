@@ -137,7 +137,7 @@ The `baton-mcp` server exposes the same operations as tools, so an agent needs n
 | `agent` | `claude-code` or `codex`: whose session it was |
 | `session`, `started`, `ended` | session id (up to 100 characters) and its time span (ISO, UTC) |
 | `target` | the receiving agent the sender named (`--to`) |
-| `goal`, `latest` | the first prompt and the latest one (if different), up to 2,000 characters each; absent with `--no-prompt`, which sets `prompts_omitted: true` |
+| `goal`, `latest` | the first prompt and the latest one (if different), up to 2,000 characters each; only when the sender passed `--prompts` (`buildBrief(rec, { prompts: true })`); otherwise absent and `prompts_omitted: true` |
 | `prompts`, `commands`, `tool_calls` | counts |
 | `plan`, `plan_tool` | up to 40 `{ step, status }` (`pending`, `in_progress`, `completed`) and the tool they came from |
 | `files`, `files_outside` | up to 60 `{ path, change }` (`edited`, `created`, `deleted`), relative to the repository; files outside it are only counted |

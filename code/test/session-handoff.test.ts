@@ -103,18 +103,24 @@ after(async () => {
   if (dir) await rm(dir, { recursive: true, force: true });
 });
 
-test('handoff --from-session shows the brief and publishes nothing without a yes', async () => {
+test('handoff --from-session shows the brief and publishes nothing without a yes; prompts stay home unless asked for', async () => {
   const res = await baton(alice, 'alice', ['handoff', '--from-session', '--to', 'codex', '--to-user', 'bob', '--repo', aliceRepo]);
   assert.equal(res.code, 1, res.stdout);
   assert.match(res.stderr, /Brief from your Claude Code session 7a1b2c3d .* for bob\/codex:/);
-  assert.match(res.stderr, /> Add a --port flag to the server, default 8080, and make the tests pass\./);
-  assert.match(res.stderr, /Nothing published\. Check the brief above, then run again with --yes/);
+  // Prompts are opt-in (decision 015, amended after QA): by default the preview has none.
+  assert.ok(!res.stderr.includes('--port flag to the server'), res.stderr);
+  assert.match(res.stderr, /The sender left the prompts out\./);
+  assert.match(res.stderr, /Nothing published\. Check the brief above, then run again with --yes to publish it \(add --prompts to send your first and latest prompt too\)/);
+  const withPrompts = await baton(alice, 'alice', ['handoff', '--from-session', '--prompts', '--to', 'codex', '--repo', aliceRepo]);
+  assert.equal(withPrompts.code, 1, withPrompts.stdout);
+  assert.match(withPrompts.stderr, /> Add a --port flag to the server, default 8080, and make the tests pass\./);
+  assert.match(withPrompts.stderr, /\(drop --prompts to leave your prompts out\)/);
   const inbox = await baton(bob, 'bob', ['inbox', '--json']);
   assert.deepEqual(JSON.parse(inbox.stdout).artifacts, []);
 });
 
 test('a Claude Code session handed to Codex in a second home: code matches, the brief comes back as AGENTS.md', async () => {
-  const sent = await baton(alice, 'alice', ['handoff', '--from-session', 'latest', '--to', 'codex', '--to-user', 'bob', '--yes', '-m', 'Port parsing is done; CI is still red.', '--repo', aliceRepo, '--json']);
+  const sent = await baton(alice, 'alice', ['handoff', '--from-session', 'latest', '--prompts', '--to', 'codex', '--to-user', 'bob', '--yes', '-m', 'Port parsing is done; CI is still red.', '--repo', aliceRepo, '--json']);
   assert.equal(sent.code, 0, sent.stderr);
   const out = JSON.parse(sent.stdout);
   assert.equal(out.artifact.name, 'handoff/main');
@@ -169,8 +175,14 @@ test('a Claude Code session handed to Codex in a second home: code matches, the 
   assert.equal(JSON.parse(history.stdout).versions[0].ack_count, 1);
 });
 
-test('--no-prompt keeps the prompts home; baton_resume gives Codex an AGENTS.md block and Claude Code a CLAUDE.md block', async () => {
-  const sent = await baton(alice, 'alice', ['handoff', '--from-session', SESSION.slice(0, 8), '--no-prompt', '--yes', '--name', 'handoff/quiet', '--repo', aliceRepo]);
+test('by default (and with the old --no-prompt) the prompts stay home; baton_resume gives Codex an AGENTS.md block and Claude Code a CLAUDE.md block', async () => {
+  const both = await baton(alice, 'alice', ['handoff', '--from-session', SESSION.slice(0, 8), '--prompts', '--no-prompt', '--yes', '--repo', aliceRepo]);
+  assert.equal(both.code, 1);
+  assert.match(both.stderr, /--prompts and --no-prompt contradict each other/);
+  const old = await baton(alice, 'alice', ['handoff', '--from-session', SESSION.slice(0, 8), '--no-prompt', '--yes', '--name', 'handoff/old-flag', '--repo', aliceRepo]);
+  assert.equal(old.code, 0, old.stderr);
+  assert.match(old.stdout, /brief: prompts left out/);
+  const sent = await baton(alice, 'alice', ['handoff', '--from-session', SESSION.slice(0, 8), '--yes', '--name', 'handoff/quiet', '--repo', aliceRepo]);
   assert.equal(sent.code, 0, sent.stderr);
   assert.match(sent.stdout, /brief: prompts left out, 3 plan step\(s\), 2 file\(s\), 2 failing command\(s\), 2 open question\(s\)/);
   const pulled = await baton(bob, 'bob', ['pull', 'handoff/quiet']);
@@ -216,5 +228,5 @@ test('--from-session without a session for this checkout says where it looked', 
   assert.match(res.stderr, /No Codex session found for other/);
   const bad = await baton(alice, 'alice', ['handoff', '-m', 'x', '--no-prompt', '--repo', aliceRepo]);
   assert.equal(bad.code, 1);
-  assert.match(bad.stderr, /--to-user and --no-prompt go with --from-session/);
+  assert.match(bad.stderr, /--to-user, --prompts and --no-prompt go with --from-session/);
 });

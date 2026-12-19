@@ -103,7 +103,9 @@ The handoff is a markdown artifact: your note, then the code state: the commit t
 
 ## Hand a Claude Code session to Codex
 
-Claude Code can move its own sessions between its own surfaces. Baton moves the work between agents: from Claude Code to Codex (or back), on this machine or someone else's, with the code and the context the next agent needs.
+Baton moves the work between agents: from Claude Code to Codex (or back), on this machine or someone else's, with the code and the context the next agent needs.
+
+Other tools do this too, and you may want one of them instead. Claude Code's `--teleport` and Remote Control move a session between Claude Code's own surfaces. [`baton-ai`](https://www.npmjs.com/package/baton-ai)<!-- name-clash --> (a different project with the same name)<!-- /name-clash --> saves a Claude Code or Codex session as one Markdown file, with the whole conversation, your rules, the plan and your uncommitted code, and starts the next agent on it. [`batonhq`](https://www.npmjs.com/package/batonhq) coordinates several agents on one repository and passes a `HANDOFF.md` brief between them. [`baton-cli`](https://www.npmjs.com/package/baton-cli) syncs Claude Code sessions to another machine through a private GitHub repository. What Baton adds: the receiver's working tree is rebuilt and checked against the sender's, byte for byte; the handoff goes through a hub you run yourself, to a named person's inbox, and the sender sees who picked it up; on a LAN the hub's certificate is pinned ([Two machines in one command](#two-machines-in-one-command), `--tls`); and the brief is a short allow-list (never the conversation, reasoning or tool output) written the way the receiving agent reads project instructions.
 
 ```bash
 # In the checkout Claude Code worked in
@@ -113,20 +115,20 @@ baton handoff --from-session --to codex --to-user bob -m "CI is still red."
 baton resume handoff/main
 ```
 
-`--from-session` reads your newest Claude Code or Codex session for this checkout (`latest`; or a session id or id prefix, `claude-code` or `codex` for that agent's newest, or a path to a `.jsonl` file). Claude Code keeps sessions in `~/.claude/projects/<folder>/`, Codex in `~/.codex/sessions/` (`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured); a session counts when it started in this checkout or a folder inside it. Baton builds a brief from it and shows you the brief before anything is published; nothing goes out until you answer yes (`--yes` in scripts; without a terminal and without `--yes` it publishes nothing). `--no-prompt` leaves your prompts out. `--to` names the receiving agent (default: the other one of the two) and `--to-user` the person, so the handoff above lands in `bob/codex`'s inbox. The code travels as in [Hand off unfinished code](#hand-off-unfinished-code).
+`--from-session` reads your newest Claude Code or Codex session for this checkout (`latest`; or a session id or id prefix, `claude-code` or `codex` for that agent's newest, or a path to a `.jsonl` file). Claude Code keeps sessions in `~/.claude/projects/<folder>/`, Codex in `~/.codex/sessions/` (`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured); a session counts when it started in this checkout or a folder inside it. Baton builds a brief from it and shows you the brief before anything is published; nothing goes out until you answer yes (`--yes` in scripts; without a terminal and without `--yes` it publishes nothing). Your prompts stay on your machine unless you add `--prompts` (they are where a pasted password with no recognisable shape would be); without them, say what the goal is in `-m`. (`--no-prompt`, from before prompts were opt-in, is still accepted.) `--to` names the receiving agent (default: the other one of the two) and `--to-user` the person, so the handoff above lands in `bob/codex`'s inbox. The code travels as in [Hand off unfinished code](#hand-off-unfinished-code).
 
 What the brief carries, and nothing else ([decision 015](key_decisions/2026-12-19-015-session-brief-privacy.md)):
 
 | Included | From |
 | --- | --- |
-| The goal: the session's first prompt, and its latest prompt if different (left out with `--no-prompt`) | what you typed; harness notes, reminders and command output are skipped |
+| Only with `--prompts`: the goal (the session's first prompt) and its latest prompt if different | what you typed; harness notes, reminders and command output are skipped |
 | The plan or todo list as it last stood | Claude Code's `TodoWrite` (or `TaskCreate` / `TaskUpdate`), Codex's `update_plan` |
 | Files the session changed, relative to the repository; files outside it are counted, not named | the edit tools' file paths (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `apply_patch`, Codex file changes) |
 | Commands whose most recent run failed (at most 5), with the exit code | shell tool calls and their exit status |
 | Questions the agent asked that nobody answered (at most 5) | unanswered `AskUserQuestion` calls, and question sentences in the agent's last message after your last prompt |
 | Counts: prompts, tool calls, commands; the session id and time span | |
 
-Never included: the agent's reasoning or thinking, tool outputs, file contents (beyond the code handoff's own patches), the agent's other messages, sub-agents' turns, images. Every string is masked before you see it (API keys in the common formats, `user:password@` in URLs, Baton tokens and invite links, bearer headers, private keys, `NAME=value` where the name says secret, home folders become `~`) and capped (prompts 2,000 characters, 40 plan steps, 60 files, 32 KB in all). Masking is best effort: read the brief before you say yes.
+Never included: the agent's reasoning or thinking, tool outputs, file contents (beyond the code handoff's own patches), the agent's other messages, sub-agents' turns, images. Every string is masked before you see it (API keys in the common formats including Hugging Face, Google OAuth, SendGrid, Slack webhooks and Telegram bot tokens; `user:password@` in URLs; `curl -u user:password`; Baton tokens and invite links; `Authorization:` headers; private keys; `NAME=value` where the name says secret; home folders become `~`) and capped (prompts 2,000 characters, 40 plan steps, 60 files, 32 KB in all). Masking is best effort: read the brief before you say yes.
 
 On the receiving side, `baton resume` and `baton_resume` rebuild the code and then show the brief written for the agent that reads it: for Codex an AGENTS.md block whose plan uses `update_plan`'s statuses, for Claude Code a CLAUDE.md block with a todo list to recreate with TodoWrite (`--format codex|claude-code` on the CLI; `format` on the tool, which defaults to the calling agent). `baton_resume` returns it as the tool result's text, so the receiving agent reads it at once. The brief is labelled as the previous agent's record, not as instructions. Tested with synthetic sessions of both formats, checked against the shapes of real local sessions (field kinds only); not yet run inside Claude Code or Codex themselves.
 
@@ -256,7 +258,7 @@ Each client sends its own space token as `Authorization: Bearer <token>` and say
 baton up [name]            hub + MCP endpoint on the LAN, printing links for another machine [--for NAME] [--tls]
 baton handoff [note-file]  hand off with this checkout's code state  [--to WHO] [-m NOTE] [--name N]
                            --from-session [latest|ID]: add a brief from your Claude Code or Codex session
-                           (--to codex|claude-code, --to-user bob, --no-prompt, --yes)
+                           (--to codex|claude-code, --to-user bob, --prompts, --yes)
 baton resume <name|id>     rebuild that code state on a new branch, verify it, acknowledge  [--format codex|claude-code]
 baton init [name]          create a space
 baton join <invite-url>    join a space  [--pin sha256:… for a `baton up --tls` hub]
