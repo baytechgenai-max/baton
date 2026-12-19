@@ -75,6 +75,8 @@ node code/dist/cli.js up 'my team' --for bob
 - a `claude mcp add --transport http ...` command, or a Codex `config.toml` entry, for an agent with nothing installed (the remote MCP endpoint);
 - a `baton join` command for the CLI.
 
+Several people: `--for alice,bob` prints each of them their own lines, so nobody forwards a line that makes them someone else. When bob runs his `baton join` line, it lists the handoffs already waiting for him (including ones addressed to one of his agents, such as `bob/codex`) with the command that picks each up, and how to connect his agent.
+
 Each grants write access, and LAN traffic is plain HTTP: use it on a network you trust, or add `--tls` (below), and put the hub behind HTTPS with a real certificate ([docs/hosting.md](docs/hosting.md)) for anything wider.
 
 **HTTPS on the LAN, no certificate authority:** `baton up --tls` serves the hub and the MCP endpoint over HTTPS with a certificate the hub makes for itself (kept in its data directory, so it survives restarts). The line it prints for bob carries the certificate's SHA-256 fingerprint:
@@ -85,7 +87,7 @@ baton join https://192.168.1.20:8787/#t=bt_k3v9q2m7xa_… --user bob --pin sha25
 
 Bob's `baton` then accepts that certificate and no other: a different one is refused before any request or token is sent, with a message that names both fingerprints. His agent uses his own `baton-mcp` (`baton mcp-config`), which reads the pin from his config. Browsers warn about the certificate; continue only if the fingerprint they show is the printed one. The zero-install remote MCP link is not offered with `--tls`, because an agent host cannot pin a certificate (decision [013](key_decisions/2026-12-19-013-lan-tls-pinning.md)).
 
-A test (`code/test/lan.test.ts`) runs this with two separate home directories talking to a hub bound only to the machine's LAN address; it has not been run between two physical machines yet ([what that test does and does not prove](reviews/2026-12-17-hexagon.md#the-two-home-lan-test)).
+Two tests check this. `code/test/lan.test.ts` runs it with two separate home directories talking to a hub bound only to the machine's LAN address. `npm run test:two-machine` (needs Docker; `infra/two-machine/run.mjs`) installs the packed packages into containers that each have their own filesystem, home, hostname and network namespace on a Docker bridge network: `baton up --tls --for alice,bob` in one, Alice and Bob in two others, a git host and a stranger on a second network. Alice hands off uncommitted code and a brief from her Claude Code session, Bob joins with his printed line, his agent's MCP server (`baton-mcp --agent codex` over stdio, driven by the test in place of Codex itself) resumes it, every file matches by an independent checksum, Alice sees the pickup, and the work goes back the other way; a wrong fingerprint, a missing pin, plain HTTP and the other network are all refused (31 checks, about 40–100 s). The containers share one kernel, so this is still not two physical machines: NAT, Wi-Fi, packet loss and clock skew are untested ([log](logs/2026-12-20-two-machine-and-naming.md)).
 
 ## Hand off unfinished code
 
@@ -318,6 +320,7 @@ npm test            # hub API and storage tests, gallery unit tests, end-to-end 
 npm run typecheck
 npm run check:pack        # what `npm pack` would ship for baton-protocol, baton-hub and baton-agent
 npm run release:rehearse  # pack, install the tarballs offline into a temp dir, run the installed binaries
+npm run test:two-machine  # hub, Alice, Bob, a git host and a stranger in Docker containers on bridge networks (skips without Docker)
 
 npm run demo        # throwaway hub with sample handoffs, prints an invite link (--open opens it)
 npm run demo:video  # record docs/demo.mp4 and docs/demo.gif (needs Chrome and ffmpeg)
@@ -340,7 +343,7 @@ The end-to-end tests start a real hub and two separate MCP server processes with
 
 ## Status
 
-Early (0.1.0). Not yet published to npm; run it from a checkout. The in-chat gallery follows the MCP Apps specification (2026-01-26) and is tested in Chrome inside a sandboxed iframe through the official App Bridge, but it has not yet been verified inside each chat host (Claude, ChatGPT, VS Code and others). Developed and tested on macOS and Linux; Windows is untested. All tests run on one machine; use across two real machines not tried yet.
+Early (0.1.0). Not yet published to npm; run it from a checkout. The in-chat gallery follows the MCP Apps specification (2026-01-26) and is tested in Chrome inside a sandboxed iframe through the official App Bridge, but it has not yet been verified inside each chat host (Claude, ChatGPT, VS Code and others). Developed and tested on macOS and Linux; Windows is untested. The tests run on one machine; the closest to two machines is `npm run test:two-machine` (separate containers and network namespaces on a Docker bridge, one kernel). Use across two physical machines has not been tried yet.
 
 ## License
 

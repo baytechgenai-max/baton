@@ -8,7 +8,8 @@
 // packages installed offline):
 //   team-hub     `baton up team --tls --for alice,bob`, exactly as a person would type it
 //   alice-laptop Alice: her own clone, git identity, home, and a Claude Code session file
-//   bob-desktop  Bob: his own clone, git identity and home; his agent is Codex (baton-mcp)
+//   bob-desktop  Bob: his own clone, git identity and home; his agent is `baton-mcp --agent
+//                codex` over stdio, driven by this script in place of Codex itself
 //   git-host     `git daemon`, the shared origin both clone from
 //   stranger     the same image on a second bridge network, with the same join line
 // Each container has its own filesystem and network namespace; all traffic between them
