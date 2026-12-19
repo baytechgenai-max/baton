@@ -23,7 +23,7 @@
 // re-pointed so the checkout builds without a network install.
 //
 // What it leaves alone, on purpose:
-//   - logs/, reviews/, key_decisions/ and STATUS.md: dated records of what happened under
+//   - logs/, reviews/, key_decisions/, docs/naming-<date>.md and STATUS.md: dated records of what happened under
 //     the old name. Links into them keep working (their file names do not change).
 //   - Other projects' names that contain the old one (baton-cli, baton-ai, batonhq) and the
 //     deployed demo URL (baton-hub-demo.pages.dev): they are not ours to rename.
@@ -83,7 +83,8 @@ const FROM_UPPER = from.toUpperCase();
 
 // --- Which files --------------------------------------------------------------------------
 
-const HISTORY = /^(logs|reviews|key_decisions)\//;
+// Dated records, including the naming research (docs/naming-<date>.md), which compares the old name with others.
+const HISTORY = /^(?:(?:logs|reviews|key_decisions)\/|docs\/naming-[\w.-]+\.md$)/;
 const SKIP_FILES = new Set(['STATUS.md', 'scripts/rename.mjs']);
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'dist-demo', '.claude', 'test-results']);
 const BINARY = /\.(png|jpe?g|gif|webp|ico|mp4|webm|mov|woff2?|ttf|otf|pdf|zip|tgz|gz)$/i;
@@ -147,6 +148,7 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const PROTECT = new RegExp(
   [
     '(?:logs|reviews|key_decisions)/[\\w./#-]*',
+    'docs/naming-[\\w.-]+\\.md[\\w#-]*',
     `\\b${esc(from)}-cli\\b(?!-)`,
     `\\b${esc(from)}-ai\\b(?!-)`,
     `\\b${esc(from)}hq\\b`,
@@ -329,7 +331,7 @@ if (notUtf8.length) console.log(`  skipped, not valid UTF-8 (rewriting would cor
 if (links.length) console.log(`  skipped, symbolic links (never followed, rewritten or moved; check where they point): ${links.join(', ')}`);
 if (outsideRoot.length) console.log(`  skipped, inside a linked folder that leads outside the repository: ${outsideRoot.join(', ')}`);
 console.log('Not changed, on purpose:');
-console.log('  logs/, reviews/, key_decisions/, STATUS.md (dated records; add a STATUS row about the rename yourself)');
+console.log('  logs/, reviews/, key_decisions/, docs/naming-*.md, STATUS.md (dated records; add a STATUS row about the rename yourself)');
 console.log(`  other projects' names (${from}-cli, ${from}-ai, ${from}hq) and the live demo URL (${from}-hub-demo.pages.dev)`);
 console.log('Follow-ups by hand:');
 console.log(`  re-record the screenshots and demo media, which show the old name: ${binaries.filter((b) => b.startsWith('docs/')).join(', ')}`);

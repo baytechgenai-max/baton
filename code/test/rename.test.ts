@@ -26,7 +26,9 @@ test('rename skips files that are not UTF-8 and symbolic links, and writes nothi
   writeFileSync(outsideFile, 'acorn outside the repo\n');
 
   writeFileSync(path.join(repo, 'package.json'), '{\n  "name": "acorn",\n  "version": "0.0.0"\n}\n');
-  writeFileSync(path.join(repo, 'README.md'), '# Acorn\n\nRun acorn. Set ACORN_HOME.\n');
+  writeFileSync(path.join(repo, 'README.md'), '# Acorn\n\nRun acorn. Set ACORN_HOME. Names: [docs/naming-2026-01-01.md](docs/naming-2026-01-01.md).\n');
+  // The naming research is a dated record that compares the old name with others: kept as written.
+  writeFileSync(path.join(repo, 'docs', 'naming-2026-01-01.md'), '# Naming\n\nacorn is taken; Acorn clashes.\n');
   // A UTF-8 file with a byte-order mark keeps it.
   writeFileSync(path.join(repo, 'docs', 'bom.md'), '\uFEFFacorn café\n');
   // A binary with an extension the script does not know, no NUL in it, and the name inside.
@@ -44,7 +46,8 @@ test('rename skips files that are not UTF-8 and symbolic links, and writes nothi
   const out = execFileSync(process.execPath, [script, 'walnut', '--root', repo, '--write'], { encoding: 'utf8' });
 
   // Text files are renamed.
-  assert.equal(readFileSync(path.join(repo, 'README.md'), 'utf8'), '# Walnut\n\nRun walnut. Set WALNUT_HOME.\n');
+  assert.equal(readFileSync(path.join(repo, 'README.md'), 'utf8'), '# Walnut\n\nRun walnut. Set WALNUT_HOME. Names: [docs/naming-2026-01-01.md](docs/naming-2026-01-01.md).\n');
+  assert.equal(readFileSync(path.join(repo, 'docs', 'naming-2026-01-01.md'), 'utf8'), '# Naming\n\nacorn is taken; Acorn clashes.\n');
   assert.equal(JSON.parse(readFileSync(path.join(repo, 'package.json'), 'utf8')).name, 'walnut');
   assert.equal(readFileSync(path.join(repo, 'docs', 'bom.md'), 'utf8'), '\uFEFFwalnut café\n');
   // Bytes that are not UTF-8 are untouched, and listed.
