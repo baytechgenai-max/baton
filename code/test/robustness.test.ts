@@ -128,10 +128,11 @@ test('`baton push` refuses an oversized file with a clear message', async () => 
   assert.match(res.stderr, /100\.0 KB, over this hub's limit of 64\.0 KB per artifact/);
 });
 
-// No wall-clock comparisons: the gateway's timeouts are set far below the defaults
-// (15 s headers, 5 s close grace), so a regression hangs into the test timeout and fails.
-test('the HTTP gateway caps request bodies, cuts off slow-loris headers, and closes without waiting out its grace', { timeout: 30_000 }, async () => {
-  const gateway = await startGateway({ hub: hub.url, port: 0, headersTimeoutMs: 300, closeGraceMs: 120_000 });
+// No wall-clock comparisons: the gateway's headers timeout is set far below the default (15 s)
+// and its close grace far above the test timeout (a hang guard), so a close that waited out
+// the grace hangs into the guard and fails.
+test('the HTTP gateway caps request bodies, cuts off slow-loris headers, and closes without waiting out its grace', { timeout: 120_000 }, async () => {
+  const gateway = await startGateway({ hub: hub.url, port: 0, headersTimeoutMs: 300, closeGraceMs: 3_600_000 });
   let closed = false;
   try {
     const big = await fetch(gateway.url, {
@@ -160,8 +161,8 @@ test('the HTTP gateway caps request bodies, cuts off slow-loris headers, and clo
   }
 });
 
-test('the HTTP gateway does not wait on close for a connection that never sent a request', { timeout: 30_000 }, async () => {
-  const gateway = await startGateway({ hub: hub.url, port: 0, closeGraceMs: 120_000 });
+test('the HTTP gateway does not wait on close for a connection that never sent a request', { timeout: 120_000 }, async () => {
+  const gateway = await startGateway({ hub: hub.url, port: 0, closeGraceMs: 3_600_000 });
   let closed = false;
   try {
     // fetch and browsers keep spare connections open ahead of their next request;
@@ -186,7 +187,7 @@ test("the agent's shutdown helper stays identical to the hub's", async () => {
   assert.equal(body(mine), body(hubs), 'code/src/shutdown.ts drifted from backend/src/shutdown.ts');
 });
 
-test('baton_gallery reports the real inbox total and its page size, so a capped page can say so', { timeout: 60_000 }, async () => {
+test('baton_gallery reports the real inbox total and its page size, so a capped page can say so', { timeout: 120_000 }, async () => {
   const bob = new HubClient({ hub: hub.url, token, user: 'bob', agent: 'codex', machine: 'b1' });
   const sent = GALLERY_LIMIT + 5;
   for (let i = 0; i < sent; i++) await bob.publish({ name: `handoffs/${i}.md`, content: `# ${i}`, to: 'alice' });

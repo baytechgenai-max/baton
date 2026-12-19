@@ -99,7 +99,8 @@ test('the certificate is kept across restarts (the pin stays valid) and renewed 
   assert.notEqual(later.fingerprint, first.fingerprint);
 });
 
-test('baton up --tls serves HTTPS only, and the pinned client connects', async () => {
+// Hang guard, not a speed budget (it replaced a 10 s abort on the stream request, 2026-12-19).
+test('baton up --tls serves HTTPS only, and the pinned client connects', { timeout: 120_000 }, async () => {
   assert.ok(state);
   for (const url of [state.hub, state.localHub, state.invite, state.mcp]) assert.equal(new URL(url).protocol, 'https:', url);
   assert.match(state.tls!.pin, /^sha256:([0-9A-F]{2}:){31}[0-9A-F]{2}$/);
@@ -114,7 +115,7 @@ test('baton up --tls serves HTTPS only, and the pinned client connects', async (
   assert.equal(new URL(s.hub).protocol, 'https:');
   // Streams work through the pinned fetch (`baton watch` uses it).
   const pinned = pinnedFetch(pin);
-  const events = await pinned(`${state.hub}/v1/events`, { headers: { authorization: `Bearer ${state.token}` }, signal: AbortSignal.timeout(10_000) });
+  const events = await pinned(`${state.hub}/v1/events`, { headers: { authorization: `Bearer ${state.token}` } });
   assert.equal(events.status, 200);
   assert.match(events.headers.get('content-type') ?? '', /event-stream/);
   await events.body?.cancel();

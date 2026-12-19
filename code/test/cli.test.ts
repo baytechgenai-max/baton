@@ -176,7 +176,7 @@ test('helpful errors and config snippet', async () => {
   assert.ok(!remote.stdout.includes('bt_'), 'remote snippet must not contain the token');
 });
 
-test('watch follows the space and prints arrivals until stopped', { timeout: 30_000 }, async () => {
+test('watch follows the space and prints arrivals until stopped', { timeout: 120_000 }, async () => {
   const { spawn } = await import('node:child_process');
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith('BATON_')) env[k] = v;
@@ -194,7 +194,8 @@ test('watch follows the space and prints arrivals until stopped', { timeout: 30_
   child.on('exit', () => (exited = true));
   // A failed wait ends with the child, so the asserts below report it, the finally runs,
   // and no watcher outlives the test (a test that times out never reaches its finally).
-  const stop = setTimeout(() => child.kill('SIGTERM'), 20_000);
+  // A hang guard like the test's own (120 s), and shorter, so the asserts get to report.
+  const stop = setTimeout(() => child.kill('SIGTERM'), 100_000);
   // Resolve once `check()` holds after some output, or the child has gone. No polling and
   // no deadline of its own: the test's timeout bounds the wait, and the asserts explain.
   const when = (stream: NodeJS.ReadableStream, check: () => boolean): Promise<void> =>

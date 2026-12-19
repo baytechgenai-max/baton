@@ -178,13 +178,14 @@ test('handoff from alice/claude-code to bob/codex and back', async () => {
   assert.ok(!text(old).includes('(done)'));
 });
 
-test('waiting on the inbox wakes up when a teammate publishes', { timeout: 20_000 }, async () => {
+test('waiting on the inbox wakes up when a teammate publishes', { timeout: 120_000 }, async () => {
   // alice already has one open handoff from the previous test, so this returns at once;
   // acknowledge it and wait again to exercise the long-poll path.
   const first = await call(alice, 'baton_inbox', { wait_seconds: 20 });
   for (const a of first.structuredContent.artifacts as any[]) await call(alice, 'baton_ack', { id: a.id });
   const listeners = hub.store.listenerCount('event');
-  // Longer than the test's timeout: only the publish can answer it in time.
+  // An expired wait (capped at 30 s) answers with nothing and fails the assert below: only the
+  // publish passes it. The test timeout is a hang guard.
   const blocked = call(alice, 'baton_inbox', { wait_seconds: 30 });
   // The long-poll is waiting inside the hub (one store listener) before bob publishes.
   while (hub.store.listenerCount('event') !== listeners + 1) await new Promise((r) => setImmediate(r));

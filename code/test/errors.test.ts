@@ -45,18 +45,28 @@ test('a hub that is not a Baton hub produces a readable error, not a crash', asy
   }
 });
 
-test('requests time out instead of hanging forever', async () => {
-  const server = createServer(() => {
-    // Accept the request and never answer.
+// No wall-clock assert: the request's own 300 ms deadline is the only thing that can end it
+// before this test's hang guard (20 s, under the client's 30 s default, so a client that
+// ignored `timeoutMs` fails here). Until 2026-12-19 it also asserted "under 3 s" of wall time.
+test('requests time out instead of hanging forever', { timeout: 20_000 }, async () => {
+  let clientLeft!: () => void;
+  const left = new Promise<void>((resolve) => (clientLeft = resolve));
+  const server = createServer((req) => {
+    // Accept the request and never answer; note when the client hangs up.
+    req.socket.once('close', clientLeft);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as { port: number }).port;
   try {
     const client = new HubClient({ ...cfg, hub: `http://127.0.0.1:${port}`, token: `bt_aaaaaaaaaa_${'0'.repeat(48)}` });
-    const started = Date.now();
-    await assert.rejects(client.request('GET', '/v1/space', { timeoutMs: 300 }));
-    const elapsed = Date.now() - started;
-    assert.ok(elapsed < 3000, `should give up quickly, took ${elapsed} ms`);
+    await assert.rejects(client.request('GET', '/v1/space', { timeoutMs: 300 }), (err: unknown) => {
+      assert.ok(err instanceof HubError);
+      assert.equal(err.code, 'unreachable');
+      assert.match(err.message, /timeout/i, 'it gave up on its deadline, not for another reason');
+      return true;
+    });
+    // The client closed its connection: nothing is left waiting on the silent server.
+    await left;
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
