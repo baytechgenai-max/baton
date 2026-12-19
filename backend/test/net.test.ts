@@ -29,6 +29,8 @@ test('a burst through the pool never holds more than maxSockets connections, and
     socket.on('close', () => open--);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  // A test that hits its guard never reaches the finally below: do not keep the process alive.
+  server.unref();
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
   const client = burstClient(20);
   try {

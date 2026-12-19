@@ -49,13 +49,16 @@ test('a hub that is not a Baton hub produces a readable error, not a crash', asy
 // before this test's hang guard (20 s, under the client's 30 s default, so a client that
 // ignored `timeoutMs` fails here). Until 2026-12-19 it also asserted "under 3 s" of wall time.
 test('requests time out instead of hanging forever', { timeout: 20_000 }, async () => {
-  let clientLeft!: () => void;
-  const left = new Promise<void>((resolve) => (clientLeft = resolve));
-  const server = createServer((req) => {
-    // Accept the request and never answer; note when the client hangs up.
-    req.socket.once('close', clientLeft);
+  // Accept the request and never answer; count the connections the client still holds open.
+  let open = 0;
+  const server = createServer(() => {});
+  server.on('connection', (socket) => {
+    open++;
+    socket.once('close', () => open--);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  // A test that hits its guard never reaches the finally below: do not keep the process alive.
+  server.unref();
   const port = (server.address() as { port: number }).port;
   try {
     const client = new HubClient({ ...cfg, hub: `http://127.0.0.1:${port}`, token: `bt_aaaaaaaaaa_${'0'.repeat(48)}` });
@@ -65,8 +68,9 @@ test('requests time out instead of hanging forever', { timeout: 20_000 }, async 
       assert.match(err.message, /timeout/i, 'it gave up on its deadline, not for another reason');
       return true;
     });
-    // The client closed its connection: nothing is left waiting on the silent server.
-    await left;
+    // The client let go of its connection (if the deadline came before the connection did,
+    // there was none): nothing is left waiting on the silent server.
+    while (open > 0) await new Promise((resolve) => setImmediate(resolve));
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
