@@ -317,12 +317,13 @@ export function formatBrief(b: SessionBrief, format: BriefFormat, ctx: BriefCont
     '',
   );
   const task = claude ? '## Goal' : '## Task';
-  if (b.goal || ctx.note) {
+  if (b.goal || ctx.note || b.prompts_omitted) {
     out.push(task, '');
     if (b.goal) out.push(quote(b.goal), '');
+    else if (b.prompts_omitted) out.push(`The sender left the prompts out of this handoff. ${ctx.note ? 'Their note is below; ask' : 'Ask'} the user what the goal is.`, '');
     if (b.latest) out.push('Latest request:', '', quote(b.latest), '');
     if (ctx.note) out.push(`Handoff note from ${ctx.from}:`, '', quote(ctx.note), '');
-  } else if (b.prompts_omitted) out.push(task, '', 'The sender left the prompts out of this handoff. Ask the user what the goal is.', '');
+  }
   if (b.plan.length) {
     if (claude) {
       out.push('## Todo list', '', 'Recreate it with TodoWrite and keep working from the item in progress:', '');

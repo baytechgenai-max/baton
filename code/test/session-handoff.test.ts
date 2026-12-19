@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import { execFile, execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { startHub } from 'baton-hub';
+import type { RunningHub } from 'baton-hub';
+import { LEAKS, claudeSession, writeClaude } from './session-fixtures.js';
+import { programArgs } from './entry.js';
+
+/**
+ * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
+ * transcript (synthetic) for her dirty checkout; `baton handoff --from-session` shows her the
+ * brief, refuses to publish without her yes, then publishes brief + code. Bob, in a second home
+ * folder with his own config and clone, runs `baton resume`: the code matches byte for byte and
+ * the brief comes back as an AGENTS.md block; his Codex gets the same through `baton_resume`.
+ */
+
+// Children run in the people's clones, so tsx must resolve from here.
+const cli = programArgs('cli').map((a) => (a === 'tsx' ? import.meta.resolve('tsx') : a));
+const mcp = programArgs('mcp').map((a) => (a === 'tsx' ? import.meta.resolve('tsx') : a));
+
+const SESSION = '7a1b2c3d-0000-4000-8000-00000000abcd';
+let dir = '';
+let hub: RunningHub;
+let alice = '';
+let bob = '';
+let origin = '';
+let aliceRepo = '';
+const clients: Client[] = [];
+
+function homeEnv(home: string, user: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && k !== 'CLAUDE_CONFIG_DIR' && k !== 'CODEX_HOME') env[k] = v;
+  }
+  return {
+    ...env,
+    HOME: home,
+    USERPROFILE: home,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: user,
+    GIT_AUTHOR_EMAIL: `${user}@example.invalid`,
+    GIT_COMMITTER_NAME: user,
+    GIT_COMMITTER_EMAIL: `${user}@example.invalid`,
+  };
+}
+
+function baton(home: string, user: string, args: string[], cwd?: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    // stdin is not a terminal here, so the CLI cannot ask: it must refuse without --yes.
+    const child = execFile(process.execPath, [...cli, ...args], { env: homeEnv(home, user), cwd }, (err, stdout, stderr) => resolve({ code: err ? 1 : 0, stdout, stderr }));
+    child.stdin?.end();
+  });
+}
+
+function git(home: string, user: string, cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, env: homeEnv(home, user), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+}
+
+async function clone(home: string, user: string, name: string): Promise<string> {
+  const to = path.join(home, name);
+  git(home, user, dir, 'clone', '--quiet', origin, to);
+  return to;
+}
+
+before(async () => {
+  dir = await mkdtemp(path.join(os.tmpdir(), 'baton-session-handoff-'));
+  alice = path.join(dir, 'home-alice');
+  bob = path.join(dir, 'home-bob');
+  await mkdir(alice, { recursive: true });
+  await mkdir(bob, { recursive: true });
+  hub = await startHub({ dataDir: path.join(dir, 'hub'), port: 0 });
+
+  origin = path.join(dir, 'origin.git');
+  git(alice, 'alice', dir, 'init', '--quiet', '--bare', '-b', 'main', origin);
+  aliceRepo = await clone(alice, 'alice', 'app');
+  await mkdir(path.join(aliceRepo, 'src'));
+  await writeFile(path.join(aliceRepo, 'src', 'server.js'), 'listen(80);\n');
+  git(alice, 'alice', aliceRepo, 'add', '-A');
+  git(alice, 'alice', aliceRepo, 'commit', '--quiet', '-m', 'base');
+  git(alice, 'alice', aliceRepo, 'push', '--quiet', '-u', 'origin', 'main');
+  // The session's uncommitted work, and a secret that must stay behind.
+  await writeFile(path.join(aliceRepo, 'src', 'server.js'), 'listen(port());\n');
+  await writeFile(path.join(aliceRepo, 'src', 'port.js'), 'export const port = () => Number(process.env.PORT ?? 8080);\n');
+  await writeFile(path.join(aliceRepo, '.env'), 'API_TOKEN=abc123secretvalue\n');
+  // Claude Code's record of that session, where Claude Code keeps it.
+  await writeClaude(path.join(alice, '.claude'), aliceRepo, SESSION, claudeSession(aliceRepo, SESSION, path.join(alice, 'notes.txt')));
+
+  const init = await baton(alice, 'alice', ['init', 'team', '--hub', hub.url, '--user', 'alice', '--agent', 'claude-code', '--machine', 'a1']);
+  assert.equal(init.code, 0, init.stderr);
+  const invite = init.stdout.split('\n').find((l) => l.includes('#t=bt_'))!.trim();
+  const joined = await baton(bob, 'bob', ['join', invite, '--user', 'bob', '--agent', 'codex', '--machine', 'b1']);
+  assert.equal(joined.code, 0, joined.stderr);
+});
+
+after(async () => {
+  await Promise.allSettled(clients.map((c) => c.close()));
+  await hub?.close();
+  if (dir) await rm(dir, { recursive: true, force: true });
+});
+
+test('handoff --from-session shows the brief and publishes nothing without a yes', async () => {
+  const res = await baton(alice, 'alice', ['handoff', '--from-session', '--to', 'codex', '--to-user', 'bob', '--repo', aliceRepo]);
+  assert.equal(res.code, 1, res.stdout);
+  assert.match(res.stderr, /Brief from your Claude Code session 7a1b2c3d .* for bob\/codex:/);
+  assert.match(res.stderr, /> Add a --port flag to the server, default 8080, and make the tests pass\./);
+  assert.match(res.stderr, /Nothing published\. Check the brief above, then run again with --yes/);
+  const inbox = await baton(bob, 'bob', ['inbox', '--json']);
+  assert.deepEqual(JSON.parse(inbox.stdout).artifacts, []);
+});
+
+test('a Claude Code session handed to Codex in a second home: code matches, the brief comes back as AGENTS.md', async () => {
+  const sent = await baton(alice, 'alice', ['handoff', '--from-session', 'latest', '--to', 'codex', '--to-user', 'bob', '--yes', '-m', 'Port parsing is done; CI is still red.', '--repo', aliceRepo, '--json']);
+  assert.equal(sent.code, 0, sent.stderr);
+  const out = JSON.parse(sent.stdout);
+  assert.equal(out.artifact.name, 'handoff/main');
+  assert.equal(out.artifact.to, 'bob/codex');
+  assert.deepEqual(out.artifact.tags.sort(), ['handoff', 'session']);
+  assert.equal(out.brief.agent, 'claude-code');
+  assert.equal(out.brief.target, 'codex');
+  // The session's files sit in a temp folder git names through /private on macOS: still relative.
+  assert.deepEqual(out.brief.files, [
+    { path: 'src/server.js', change: 'edited' },
+    { path: 'src/port.js', change: 'created' },
+  ]);
+  assert.equal(out.brief.files_outside, 1);
+
+  // What travelled: no reasoning, tool output, file bodies, sub-agent turns, secrets or home folders.
+  const pulled = await baton(bob, 'bob', ['pull', 'handoff/main']);
+  assert.equal(pulled.code, 0, pulled.stderr);
+  for (const leak of LEAKS) assert.ok(!pulled.stdout.includes(leak), `"${leak}" travelled`);
+  assert.ok(!pulled.stdout.includes(alice), 'no local path of the sender');
+  // The secret file stays behind; the artifact only names it as left out.
+  assert.ok(!pulled.stdout.includes('b/.env'), 'the secret file is not in the patch');
+  assert.match(pulled.stdout, /Left out \(may hold secrets\) \| `\.env`/);
+
+  // Bob's inbox has it, addressed to his Codex.
+  const inbox = await baton(bob, 'bob', ['inbox']);
+  assert.match(inbox.stdout, /handoff\/main v1 .* to: bob\/codex/);
+
+  const bobRepo = await clone(bob, 'bob', 'app');
+  const resumed = await baton(bob, 'bob', ['resume', 'handoff/main', '--repo', bobRepo]);
+  assert.equal(resumed.code, 0, resumed.stderr);
+  const text = resumed.stdout;
+  assert.match(text, /The working tree matches the sender's byte for byte/);
+  assert.equal(await readFile(path.join(bobRepo, 'src', 'port.js'), 'utf8'), await readFile(path.join(aliceRepo, 'src', 'port.js'), 'utf8'));
+  assert.equal(await readFile(path.join(bobRepo, 'src', 'server.js'), 'utf8'), 'listen(port());\n');
+  await assert.rejects(readFile(path.join(bobRepo, '.env')));
+  // The brief, written for Codex.
+  assert.match(text, /# AGENTS\.md: handoff from a Claude Code session/);
+  assert.match(text, /Picked up from alice\/claude-code@a1, Claude Code session `7a1b2c3d`/);
+  assert.match(text, /## Task\n\n> Add a --port flag/);
+  assert.match(text, /Latest request:\n\n> Also accept PORT from the environment\./);
+  assert.match(text, /1\. \[completed\] Parse --port in the CLI\n2\. \[in_progress\] Update the server tests\n3\. \[pending\] Document the flag in the README/);
+  assert.match(text, /Rebuilt on branch `baton\/main`; the working tree matches/);
+  assert.match(text, /`src\/server\.js` \(edited\), `src\/port\.js` \(created\)/);
+  assert.match(text, /- `npm test` \(exit 1\)/);
+  assert.match(text, /- `export API_TOKEN=\*\*\* && git push https:\/\/gh_\*\*\*@example\.com\/r\.git` \(exit 128\)/);
+  assert.match(text, /- Should --port accept 0 for a random port\?/);
+  assert.match(text, /Handoff note from alice\/claude-code@a1:\n\n> Port parsing is done; CI is still red\./);
+  for (const leak of LEAKS) assert.ok(!text.includes(leak), `"${leak}" in the resume output`);
+
+  // Alice sees the pickup by Bob's Codex.
+  const history = await baton(alice, 'alice', ['history', 'handoff/main', '--json']);
+  assert.equal(JSON.parse(history.stdout).versions[0].ack_count, 1);
+});
+
+test('--no-prompt keeps the prompts home; baton_resume gives Codex an AGENTS.md block and Claude Code a CLAUDE.md block', async () => {
+  const sent = await baton(alice, 'alice', ['handoff', '--from-session', SESSION.slice(0, 8), '--no-prompt', '--yes', '--name', 'handoff/quiet', '--repo', aliceRepo]);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stdout, /brief: prompts left out, 3 plan step\(s\), 2 file\(s\), 2 failing command\(s\), 2 open question\(s\)/);
+  const pulled = await baton(bob, 'bob', ['pull', 'handoff/quiet']);
+  assert.ok(!pulled.stdout.includes('--port flag to the server'), 'the first prompt stayed home');
+  assert.ok(!pulled.stdout.includes('PORT from the environment'), 'the latest prompt stayed home');
+  assert.match(pulled.stdout, /The sender left the prompts out\./);
+  // Without --to, a Claude Code session goes to Codex.
+  assert.match(pulled.stdout, /for codex\./);
+
+  const env = homeEnv(bob, 'bob');
+  Object.assign(env, { BATON_USER: 'bob', BATON_AGENT: 'codex', BATON_MACHINE: 'b1' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: mcp, env, stderr: 'ignore' });
+  const agent = new Client({ name: 'codex', version: '0.0.0' });
+  await agent.connect(transport);
+  clients.push(agent);
+  const repoA = await clone(bob, 'bob', 'app-mcp-a');
+  const res: any = await agent.callTool({ name: 'baton_resume', arguments: { ref: 'handoff/quiet', repo: repoA } });
+  const text = (res.content as any[]).map((c) => c.text ?? '').join('\n');
+  assert.ok(!res.isError, text);
+  assert.equal(res.structuredContent.resume.matches, true);
+  assert.equal(res.structuredContent.brief.prompts_omitted, true);
+  assert.match(text, /# AGENTS\.md: handoff from a Claude Code session/);
+  assert.match(text, /The sender left the prompts out of this handoff\. Ask the user what the goal is\./);
+  assert.ok(!text.includes('Handoff note from'), 'no note was written, so none is shown');
+  assert.match(text, /Load it with `update_plan`/);
+  for (const leak of LEAKS) assert.ok(!text.includes(leak), `"${leak}" in the tool result`);
+
+  // The same handoff asked for in Claude Code's terms.
+  const repoB = await clone(bob, 'bob', 'app-mcp-b');
+  const asClaude: any = await agent.callTool({ name: 'baton_resume', arguments: { ref: 'handoff/quiet', repo: repoB, branch: 'baton/quiet-2', format: 'claude-code' } });
+  const claudeText = (asClaude.content as any[]).map((c) => c.text ?? '').join('\n');
+  assert.ok(!asClaude.isError, claudeText);
+  assert.match(claudeText, /# CLAUDE\.md: handoff from a Claude Code session/);
+  assert.match(claudeText, /Recreate it with TodoWrite/);
+  assert.match(claudeText, /- \[ \] Update the server tests \(in progress\)/);
+});
+
+test('--from-session without a session for this checkout says where it looked', async () => {
+  const other = path.join(dir, 'other');
+  git(alice, 'alice', dir, 'clone', '--quiet', origin, other);
+  const res = await baton(alice, 'alice', ['handoff', '--from-session', 'codex', '--yes', '--repo', other]);
+  assert.equal(res.code, 1);
+  assert.match(res.stderr, /No Codex session found for other/);
+  const bad = await baton(alice, 'alice', ['handoff', '-m', 'x', '--no-prompt', '--repo', aliceRepo]);
+  assert.equal(bad.code, 1);
+  assert.match(bad.stderr, /--to-user and --no-prompt go with --from-session/);
+});

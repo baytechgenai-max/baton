@@ -199,7 +199,8 @@ export function renderHandoff(input: { name: string; note: string; captured: Cap
   const { state, commitsPatch, workPatch } = input.captured;
   const header = JSON.stringify(state).replace(/--/g, '-\\u002d');
   const short = (sha: string): string => sha.slice(0, 12);
-  const lines: string[] = [`<!-- ${MARK} ${header} -->`, '', input.note.trim() || '_No note was written for this handoff._', ''];
+  const placeholder = input.brief ? '_No note was written for this handoff; the session brief below has the context._' : '_No note was written for this handoff._';
+  const lines: string[] = [`<!-- ${MARK} ${header} -->`, '', input.note.trim() || placeholder, ''];
   if (input.brief) lines.push(renderBriefSection(input.brief));
   lines.push('## Code state', '');
   lines.push(`| | |`, `| --- | --- |`);
@@ -246,7 +247,7 @@ export function handoffNote(md: string): string {
   const body = md.replace(/^<!--.*?-->\n*/, '');
   const ends = ['\n<!-- baton-session:', '\n## Code state'].map((m) => body.indexOf(m)).filter((i) => i >= 0);
   const note = (ends.length ? body.slice(0, Math.min(...ends)) : body).trim();
-  return note === '_No note was written for this handoff._' ? '' : note;
+  return note.startsWith('_No note was written for this handoff') ? '' : note;
 }
 
 /** Read a handoff written by `renderHandoff`; null if the text is not one. */

@@ -320,7 +320,6 @@ async function main(): Promise<void> {
           rl.close();
           if (answer !== 'y' && answer !== 'yes') throw new Error('Nothing published.');
         }
-        if (!note.trim()) note = `Handoff from a ${AGENT_LABEL[session.agent]} session, for ${target}: the brief below has the goal, plan and open items.`;
       }
       const name = values.name ?? `handoff/${captured.state.branch === 'HEAD' ? path.basename(repo) : captured.state.branch}`;
       const c = await client();
@@ -328,7 +327,7 @@ async function main(): Promise<void> {
         name,
         content: renderHandoff({ name, note, captured, brief }),
         to,
-        message: values.message ?? note.trim().split('\n')[0].slice(0, 200),
+        message: values.message ?? (note.trim().split('\n')[0].slice(0, 200) || (brief ? `${AGENT_LABEL[brief.agent]} session brief and code, for ${brief.target}` : undefined)),
         tags: [...(values.tag ?? []), 'handoff', ...(brief ? ['session'] : [])],
       });
       const s = captured.state;
