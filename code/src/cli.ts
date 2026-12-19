@@ -167,10 +167,10 @@ export function forPeople(flag: string | undefined): string[] {
  * A person joining by CLI is `bob/cli`, and `baton handoff --from-session --to-user bob` addresses
  * `bob/codex`, so the inbox alone would tell Bob that nothing is waiting for him.
  */
-export async function waitingFor(c: HubClient, limit: number): Promise<{ artifacts: ArtifactMeta[]; total: number }> {
+export async function waitingFor(c: HubClient, limit: number, known?: { artifacts: ArtifactMeta[]; total?: number }): Promise<{ artifacts: ArtifactMeta[]; total: number }> {
   const me = c.identity;
   const u = me.user.toLowerCase();
-  const [inbox, listed] = await Promise.all([c.inbox(0, 100), c.list({ limit: 500 })]);
+  const [inbox, listed] = await Promise.all([known ?? c.inbox(0, 100), c.list({ limit: 500 })]);
   const forMyAgents = (to: string | undefined): boolean =>
     (to ?? '')
       .split(',')
@@ -670,7 +670,7 @@ async function main(): Promise<void> {
       let also: ArtifactMeta[] = [];
       try {
         const mine = new Set(res.artifacts.map((a) => a.id));
-        also = (await waitingFor(c, 50)).artifacts.filter((a) => !mine.has(a.id));
+        also = (await waitingFor(c, 50, res)).artifacts.filter((a) => !mine.has(a.id));
       } catch {
         also = [];
       }
