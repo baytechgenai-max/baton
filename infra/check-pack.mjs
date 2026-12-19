@@ -220,7 +220,8 @@ async function rehearseInstall() {
 
     // baton-mcp over stdio: initialize, then tools/list, then one tool call.
     const tools = await mcpSession(bin('baton-mcp'), benv);
-    if (tools.names.length !== 10 || !tools.names.includes('baton_gallery')) fail('baton-agent', `baton-mcp listed ${tools.names.length} tools: ${tools.names.join(', ')}`);
+    // Eleven since baton_resume (2026-12-17); this said 10 and failed the rehearsal until 2026-12-19.
+    if (tools.names.length !== 11 || !tools.names.includes('baton_resume') || !tools.names.includes('baton_gallery')) fail('baton-agent', `baton-mcp listed ${tools.names.length} tools: ${tools.names.join(', ')}`);
     else console.log(`baton-mcp: initialize (${tools.server}), tools/list (${tools.names.length} tools), tools/call baton_fetch: ${tools.fetched ? 'ok' : 'FAILED'}`);
     if (!tools.fetched) fail('baton-agent', 'baton_fetch over stdio did not return the published note');
 
