@@ -66,6 +66,10 @@ jobs:
           docker compose -f infra/docker-compose.yml logs
           exit 1
       - run: node infra/smoke.mjs http://127.0.0.1:8787 http://127.0.0.1:8788/mcp
+      # Two machines: hub, Alice and Bob in separate containers on a bridge network, installed
+      # from the packed tarballs; `baton up --tls`, a pinned join, handoff, resume, pickup, and
+      # the negative cases (infra/two-machine/run.mjs).
+      - run: npm run test:two-machine
       - if: always()
         run: docker compose -f infra/docker-compose.yml down -v
 

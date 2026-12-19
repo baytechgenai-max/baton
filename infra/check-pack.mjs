@@ -36,9 +36,9 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { WORKSPACES, packWorkspaces, readManifests, vendorThirdParty } from './pack-lib.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const WORKSPACES = ['protocol', 'backend', 'code'];
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const FORBIDDEN = [/(^|\/)(test|tests|fixtures|e2e|src|scripts)\//, /\.test\./, /(^|\/)tsconfig[^/]*\.json$/, /\.map$/, /(?<!\.d)\.ts$/];
 const SHEBANG = '#!/usr/bin/env node';
@@ -62,7 +62,7 @@ const warnings = [];
 const fail = (pkg, msg) => problems.push(`${pkg}: ${msg}`);
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 
-const manifests = Object.fromEntries(WORKSPACES.map((ws) => [ws, readJson(path.join(root, ws, 'package.json'))]));
+const manifests = readManifests(root);
 const versions = Object.fromEntries(Object.values(manifests).map((m) => [m.name, m.version]));
 const license = readFileSync(path.join(root, 'LICENSE'));
 
@@ -162,15 +162,12 @@ async function rehearseInstall() {
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'baton-release-'));
   let hub;
   try {
-    const tarballs = WORKSPACES.map((ws) => {
-      const [info] = JSON.parse(run(npm, ['pack', '--json', '--ignore-scripts', '--pack-destination', tmp], { cwd: path.join(root, ws) }));
-      return path.join(tmp, info.filename);
-    });
+    const tarballs = packWorkspaces(root, tmp);
     const app = path.join(tmp, 'app');
     await mkdir(app, { recursive: true });
     await writeFile(path.join(app, 'package.json'), JSON.stringify({ name: 'baton-release-rehearsal', private: true, type: 'module' }, null, 2));
     if (process.argv.includes('--vendor')) {
-      const vendored = await vendorThirdParty(path.join(tmp, 'vendor'));
+      const vendored = await vendorThirdParty(root, path.join(tmp, 'vendor'));
       console.log(`\nvendored ${vendored.length} third-party packages from node_modules: ${vendored.map((v) => path.basename(v, '.tgz')).join(', ')}`);
       tarballs.push(...vendored);
     }
@@ -302,38 +299,6 @@ async function rehearseInstall() {
     if (process.argv.includes('--keep')) console.log(`kept ${tmp}`);
     else await rm(tmp, { recursive: true, force: true });
   }
-}
-
-/**
- * Tar every third-party package the published packages need at runtime from this
- * repository's node_modules, as npm tarballs (`package/` prefix). The set is the closure
- * of their dependencies and non-optional peers over package-lock.json.
- */
-async function vendorThirdParty(dir) {
-  await mkdir(dir, { recursive: true });
-  const lock = readJson(path.join(root, 'package-lock.json')).packages;
-  const ours = new Set(Object.values(manifests).map((m) => m.name));
-  const todo = Object.values(manifests).flatMap((m) => Object.keys(m.dependencies ?? {}));
-  const seen = new Set();
-  while (todo.length > 0) {
-    const name = todo.pop();
-    if (ours.has(name) || seen.has(name)) continue;
-    seen.add(name);
-    const entry = lock[`node_modules/${name}`];
-    if (!entry) throw new Error(`${name} is not installed at the top of node_modules; run npm install first`);
-    todo.push(...Object.keys(entry.dependencies ?? {}));
-    const optional = entry.peerDependenciesMeta ?? {};
-    todo.push(...Object.keys(entry.peerDependencies ?? {}).filter((p) => !optional[p]?.optional));
-  }
-  const out = [];
-  for (const name of [...seen].sort()) {
-    const file = path.join(dir, `${name.replace('/', '__')}.tgz`);
-    // bsdtar (macOS, Windows) renames with -s, GNU tar with --transform.
-    const rename = process.platform === 'linux' ? [`--transform=s,^${name.split('/').pop()},package,`] : ['-s', `,^${name.split('/').pop()},package,`];
-    execFileSync('tar', ['-czf', file, ...rename, '-C', path.join(root, 'node_modules', path.dirname(name)), name.split('/').pop()]);
-    out.push(file);
-  }
-  return out;
 }
 
 /** Speak newline-delimited JSON-RPC to an MCP server over stdio. */

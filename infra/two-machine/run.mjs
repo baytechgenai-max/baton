@@ -1,0 +1,455 @@
+#!/usr/bin/env node
+// Baton across a real network boundary: a hub and two people's machines in separate
+// containers on a user-defined Docker bridge network, installed from the packed tarballs.
+//
+//   node infra/two-machine/run.mjs [--json] [--keep]      (needs `npm run build` and Docker)
+//
+// Containers (one image, built from infra/two-machine/Dockerfile with the three packed
+// packages installed offline):
+//   team-hub     `baton up team --tls --for bob`, exactly as a person would type it
+//   alice-laptop Alice: her own clone, git identity, home, and a Claude Code session file
+//   bob-desktop  Bob: his own clone, git identity and home; his agent is Codex (baton-mcp)
+//   git-host     `git daemon`, the shared origin both clone from
+//   stranger     the same image on a second bridge network, with the same join line
+// Each container has its own filesystem and network namespace; all traffic between them
+// crosses a Linux bridge (veth pairs, the bridge, iptables), not loopback, and not the host
+// network. They share one kernel (the Docker VM's): this is not two physical machines, and
+// NAT, Wi-Fi, packet loss and clock skew are not exercised.
+//
+// The journey (each step timed):
+//   1. the hub prints its join line; the certificate the hub serves on the wire (openssl,
+//      from Bob's machine) has the fingerprint the line pins;
+//   2. Alice joins with that line under her own name, makes an unpushed commit, staged,
+//      unstaged and untracked changes (a binary and an `.env` too), and runs
+//      `baton handoff --from-session -y --to-user bob`: code state plus a brief from her
+//      Claude Code session, addressed to bob/codex;
+//   3. negative: on Bob's machine the line with one fingerprint digit changed is refused
+//      (pin_mismatch, nothing saved), the line without --pin is refused, plain HTTP gets
+//      nothing;
+//   4. Bob joins with the printed line, unchanged;
+//   5. Bob's Codex (`baton-mcp --agent codex` over stdio, on Bob's machine) sees the handoff
+//      in baton_inbox and runs baton_resume in Bob's clone: commits and changes rebuilt,
+//      Baton's tree check passes, the brief arrives as an AGENTS.md block, and an
+//      independent digest of every file (computed by sha256sum in each container) is equal
+//      on both machines; the `.env` and the session's secrets did not travel;
+//   6. Alice sees the pickup: bob / codex @ bob-desktop;
+//   7. the other way: Bob hands his follow-up back with `baton handoff --to alice`, Alice
+//      resumes it in a fresh clone with `baton resume`, trees equal, Bob sees the pickup;
+//   8. negative: the stranger on the other network cannot resolve or reach the hub, and the
+//      join line times out there; connected to the hub's network (the control), the same
+//      line works.
+//
+// Exit code 0 when every check passed. `--json` prints the result object; `--keep` leaves
+// the containers, networks and image for inspection (`docker ps -a --filter name=<prefix>`).
+// Everything is removed otherwise, also after a failure.
+import { execFile, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdtemp, mkdir, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { packWorkspaces, vendorThirdParty } from '../pack-lib.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.join(here, '..', '..');
+
+/** Run docker with arguments; never throws. */
+function docker(args, { input, timeout = 120_000 } = {}) {
+  const started = performance.now();
+  return new Promise((resolve) => {
+    const child = execFile('docker', args, { timeout, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
+      resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: stdout ?? '', stderr: stderr ?? '', ms: performance.now() - started, error: err && !err.code ? String(err.message) : undefined });
+    });
+    if (input !== undefined) child.stdin.end(input);
+  });
+}
+
+/**
+ * Docker is installed and its daemon answers. `docker version` exits 1 when the daemon does
+ * not answer; `docker info --format` exits 0 with an empty answer, so it cannot be used.
+ */
+export async function dockerAvailable() {
+  const r = await docker(['version', '--format', '{{.Server.Version}}'], { timeout: 20_000 });
+  const version = r.stdout.trim();
+  return r.code === 0 && version ? { ok: true, version } : { ok: false, reason: (r.stderr || r.error || 'docker version gave no server version').trim().split('\n')[0] };
+}
+
+/** A synthetic Claude Code session in `cwd` (same entry shapes as code/test/session-fixtures.ts). */
+function claudeSession(cwd, id) {
+  let t = Date.parse('2026-12-20T01:00:00.000Z');
+  const base = (type, extra) => ({ type, sessionId: id, cwd, gitBranch: 'feat/port', isSidechain: false, uuid: `u${t}`, timestamp: new Date((t += 1000)).toISOString(), ...extra });
+  const user = (content, extra = {}) => base('user', { message: { role: 'user', content }, ...extra });
+  const assistant = (content) => base('assistant', { message: { role: 'assistant', content } });
+  const use = (id, name, input) => ({ type: 'tool_use', id, name, input });
+  const result = (id, isError, toolUseResult, text = 'TOOL-OUTPUT-STAYS-HOME') => user([{ type: 'tool_result', tool_use_id: id, content: text, is_error: isError }], { toolUseResult });
+  return (
+    [
+      user([{ type: 'text', text: 'Read the port from the environment and add a test for it.' }]),
+      assistant([
+        { type: 'thinking', thinking: 'REASONING-STAYS-HOME', signature: 'x' },
+        use('t1', 'TodoWrite', {
+          todos: [
+            { content: 'Read PORT from the environment', status: 'completed', activeForm: 'Reading PORT' },
+            { content: 'Add a test for PORT', status: 'in_progress', activeForm: 'Adding the test' },
+            { content: 'Document PORT in the README', status: 'pending', activeForm: 'Documenting' },
+          ],
+        }),
+      ]),
+      result('t1', false, { oldTodos: [], newTodos: [] }),
+      assistant([use('t2', 'Edit', { file_path: `${cwd}/server.js`, old_string: 'listen(80)', new_string: 'listen(port)' })]),
+      result('t2', false, { filePath: `${cwd}/server.js`, oldString: 'a', newString: 'b', structuredPatch: [] }),
+      assistant([use('t3', 'Bash', { command: 'export API_TOKEN=abc123secretvalue && npm test', description: 'run tests' })]),
+      result('t3', true, 'Error: Exit code 1\nTOOL-OUTPUT-STAYS-HOME'),
+      assistant([{ type: 'text', text: 'The PORT test fails when PORT is unset. Should it fall back to 8080 or refuse to start?' }]),
+    ]
+      .map((e) => JSON.stringify(e))
+      .join('\n') + '\n'
+  );
+}
+
+/** Speak newline-delimited JSON-RPC to `baton-mcp` running inside a container. */
+function mcpInContainer(container, args) {
+  const child = spawn('docker', ['exec', '-i', container, 'baton-mcp', ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let buffer = '';
+  let errText = '';
+  const waiting = new Map();
+  child.stderr.on('data', (d) => (errText += d));
+  child.stdout.on('data', (d) => {
+    buffer += d;
+    let nl;
+    while ((nl = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, nl).trim();
+      buffer = buffer.slice(nl + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && waiting.has(msg.id)) {
+        waiting.get(msg.id)(msg);
+        waiting.delete(msg.id);
+      }
+    }
+  });
+  let id = 0;
+  const request = (method, params) =>
+    new Promise((resolve, reject) => {
+      const n = ++id;
+      const timer = setTimeout(() => reject(new Error(`baton-mcp in ${container} did not answer ${method}: ${errText}`)), 60_000);
+      waiting.set(n, (msg) => {
+        clearTimeout(timer);
+        if (msg.error) reject(new Error(`${method}: ${msg.error.message}`));
+        else resolve(msg.result);
+      });
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: n, method, params }) + '\n');
+    });
+  const text = (result) => (result.content ?? []).map((c) => c.text ?? '').join('\n');
+  return {
+    async init(name) {
+      const init = await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name, version: '0' } });
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+      return init;
+    },
+    async call(name, args) {
+      const r = await request('tools/call', { name, arguments: args });
+      return { isError: r.isError === true, text: text(r), structured: r.structuredContent };
+    },
+    close() {
+      child.stdin.end();
+      child.kill('SIGTERM');
+    },
+  };
+}
+
+/** Change the last hex digit of a pin, so it names a different certificate. */
+function wrongPin(pin) {
+  const last = pin.at(-1);
+  return pin.slice(0, -1) + (last.toUpperCase() === 'A' ? 'B' : 'A');
+}
+
+/**
+ * Run the whole journey. Returns { ok, skipped?, checks: [{ name, ok, detail }], timings: { step: ms },
+ * evidence: {...} }. Never throws for a failed check; throws only for a bug in this script.
+ */
+export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
+  const checks = [];
+  const timings = {};
+  const evidence = {};
+  const check = (name, ok, detail = '') => {
+    checks.push({ name, ok: Boolean(ok), detail });
+    log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail && !ok ? `: ${detail}` : ''}`);
+    return Boolean(ok);
+  };
+  const timed = async (step, fn) => {
+    const t0 = performance.now();
+    try {
+      return await fn();
+    } finally {
+      timings[step] = Math.round(performance.now() - t0);
+    }
+  };
+
+  const avail = await dockerAvailable();
+  if (!avail.ok) return { ok: false, skipped: `Docker is not available: ${avail.reason}`, checks, timings, evidence };
+  evidence.docker = avail.version;
+  for (const f of ['code/dist/cli.js', 'code/dist/ui/mcp-app.html', 'backend/dist/ui/index.html']) {
+    if (!existsSync(path.join(root, f))) return { ok: false, skipped: `${f} is missing: run \`npm run build\` first`, checks, timings, evidence };
+  }
+
+  const prefix = `baton2m-${process.pid}-${Date.now().toString(36)}`;
+  const image = `${prefix}:local`;
+  const net = `${prefix}-lan`;
+  const otherNet = `${prefix}-elsewhere`;
+  const c = { hub: `${prefix}-hub`, alice: `${prefix}-alice`, bob: `${prefix}-bob`, git: `${prefix}-git`, stranger: `${prefix}-stranger` };
+  const ctx = await mkdtemp(path.join(os.tmpdir(), 'baton-two-machine-'));
+  const t0 = performance.now();
+
+  /** Run a command in a container; `sh` runs a shell script there. */
+  const ex = (container, argv, opts = {}) => docker(['exec', ...(opts.input !== undefined ? ['-i'] : []), ...(opts.cwd ? ['-w', opts.cwd] : []), ...(opts.env ?? []).flatMap((e) => ['-e', e]), container, ...argv], opts);
+  const sh = (container, script, opts = {}) => ex(container, ['sh', '-c', script], opts);
+  const must = async (what, p) => {
+    const r = await p;
+    if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.stderr || r.stdout).trim().slice(0, 2000)}`);
+    return r.stdout;
+  };
+  const digest = (container, dir) =>
+    sh(container, `cd ${dir} && git ls-files -z -c -o --exclude-standard | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1`).then((r) => r.stdout.trim());
+
+  try {
+    // ---------------------------------------------------------------- image
+    await timed('pack', async () => {
+      const pkgs = path.join(ctx, 'pkgs');
+      await mkdir(pkgs, { recursive: true });
+      const ours = packWorkspaces(root, pkgs);
+      const vendored = await vendorThirdParty(root, path.join(pkgs, 'vendor'));
+      evidence.tarballs = ours.map((f) => path.basename(f));
+      evidence.vendored = vendored.length;
+      await copyFile(path.join(here, 'Dockerfile'), path.join(ctx, 'Dockerfile'));
+    });
+    await timed('image', () => must('docker build', docker(['build', '--quiet', '-t', image, ctx], { timeout: 600_000 })));
+
+    // ---------------------------------------------------------------- network and machines
+    await timed('start', async () => {
+      await must('network create', docker(['network', 'create', '--driver', 'bridge', net]));
+      await must('network create', docker(['network', 'create', '--driver', 'bridge', otherNet]));
+      const run = (name, host, network, cmd = []) => must(`start ${host}`, docker(['run', '-d', '--name', name, '--hostname', host, '--network', network, '--network-alias', host, image, ...cmd]));
+      await run(c.git, 'git-host', net, ['sh', '-c', 'git init --quiet --bare -b main /srv/git/app.git && git -C /srv/git/app.git config daemon.receivepack true && exec git daemon --reuseaddr --base-path=/srv/git --export-all --enable=receive-pack /srv/git']);
+      await run(c.hub, 'team-hub', net, ['baton', 'up', 'team', '--tls', '--for', 'bob']);
+      await run(c.alice, 'alice-laptop', net);
+      await run(c.bob, 'bob-desktop', net);
+      await run(c.stranger, 'stranger', otherNet);
+    });
+
+    // The hub's printed text, as a person would read it.
+    const printed = await timed('hub_ready', async () => {
+      for (let i = 0; i < 240; i++) {
+        const logs = await docker(['logs', c.hub]);
+        if (/Ctrl-C stops the hub/.test(logs.stdout)) return logs.stdout;
+        if (/baton: /.test(logs.stderr)) throw new Error(`baton up failed: ${logs.stderr}`);
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      throw new Error('baton up printed nothing within 60 s');
+    });
+    evidence.hub_output = printed;
+    const line = /^\s+(baton join (https:\/\/\S+) --user bob --pin (sha256:\S+))\s*$/m.exec(printed);
+    const fingerprint = /SHA-256 fingerprint: (\S+)/.exec(printed)?.[1];
+    if (!check('baton up --tls prints a join line with a pinned fingerprint', line && fingerprint, printed)) return finish();
+    const [, joinLine, invite, pin] = line;
+    const hubUrl = new URL(invite);
+
+    // Where everything is: separate namespaces, addresses and hostnames, one kernel.
+    await timed('evidence', async () => {
+      evidence.machines = {};
+      for (const [role, name] of Object.entries(c)) {
+        const r = await sh(name, 'echo "$(hostname)|$(readlink /proc/self/ns/net)|$(ip -4 -o addr show eth0 | awk \'{print $4}\')|$(uname -r)"');
+        const [hostname, netns, address, kernel] = r.stdout.trim().split('|');
+        evidence.machines[role] = { hostname, netns, address, kernel };
+      }
+      const m = evidence.machines;
+      const ns = new Set(Object.values(m).map((x) => x.netns));
+      check('every machine has its own network namespace', ns.size === Object.keys(m).length, JSON.stringify(m));
+      check('the printed link names the hub container\'s address on the bridge (not loopback)', `${hubUrl.hostname}/` === m.hub.address.replace(/\/\d+$/, '/'), `${hubUrl.hostname} vs ${m.hub.address}`);
+      const subnet = async (n) => (await docker(['network', 'inspect', '-f', '{{range .IPAM.Config}}{{.Subnet}}{{end}}', n])).stdout.trim();
+      evidence.subnets = { lan: await subnet(net), elsewhere: await subnet(otherNet) };
+      check('the stranger\'s network is a different bridge and subnet', evidence.subnets.lan && evidence.subnets.lan !== evidence.subnets.elsewhere, JSON.stringify(evidence.subnets));
+    });
+
+    const onWire = await timed('fingerprint_on_wire', () =>
+      sh(c.bob, `openssl s_client -connect ${hubUrl.host} </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256`),
+    );
+    const wireFp = /=(\S+)/.exec(onWire.stdout)?.[1];
+    check('the certificate on the wire (openssl on Bob\'s machine) has the printed fingerprint', wireFp && wireFp.toUpperCase() === fingerprint.toUpperCase(), `${wireFp} vs ${fingerprint}`);
+
+    // ---------------------------------------------------------------- Alice
+    const aliceRepo = '/root/app';
+    const sessionId = '7a1d0c55-2222-4333-8444-955556666777';
+    await timed('alice_setup', async () => {
+      await must('alice git identity', sh(c.alice, 'git config --global user.name "Alice" && git config --global user.email alice@example.invalid && git config --global init.defaultBranch main'));
+      await must('alice clone', ex(c.alice, ['git', 'clone', '--quiet', 'git://git-host/app.git', aliceRepo]));
+      await must(
+        'alice base',
+        sh(
+          c.alice,
+          [
+            `cd ${aliceRepo}`,
+            "printf 'listen(80);\\n' > server.js",
+            "printf '# app\\n' > README.md",
+            'git add -A && git commit --quiet -m base && git push --quiet -u origin main',
+            'git switch --quiet -c feat/port',
+            "printf 'const port = Number(process.env.PORT);\\nlisten(port);\\n' > server.js",
+            "git commit --quiet -am 'read the port from env'",
+            // Staged, unstaged, untracked, binary, and a secret that must stay home.
+            "printf '# app\\n\\nSet PORT to choose the port.\\n' > README.md && git add README.md",
+            "printf 'const port = Number(process.env.PORT) || 8080;\\nlisten(port);\\n' > server.js",
+            "printf 'test(\"PORT\", () => {});\\n' > port.test.js",
+            "printf '\\211PNG\\r\\n\\032\\n\\000\\001\\002\\377' > logo.png",
+            "printf 'API_TOKEN=abc123secretvalue\\n' > .env",
+          ].join(' && '),
+        ),
+      );
+      const folder = aliceRepo.replace(/[^A-Za-z0-9]/g, '-');
+      await must('alice session', sh(c.alice, `mkdir -p /root/.claude/projects/${folder} && cat > /root/.claude/projects/${folder}/${sessionId}.jsonl`, { input: claudeSession(aliceRepo, sessionId) }));
+    });
+    // Alice joins with the same line, under her own name.
+    const aliceJoin = await timed('alice_join', () => ex(c.alice, joinLine.replace('--user bob', '--user alice').split(' ')));
+    check('Alice joins with the printed line (her own --user) over TLS', aliceJoin.code === 0 && /certificate pinned/.test(aliceJoin.stdout), aliceJoin.stderr || aliceJoin.stdout);
+    const handed = await timed('alice_handoff', () =>
+      ex(c.alice, ['baton', 'handoff', '--from-session', '-y', '--to-user', 'bob', '-m', 'PORT comes from env now; the test is next. See the plan.', '--json'], { cwd: aliceRepo }),
+    );
+    let sent;
+    try {
+      sent = JSON.parse(handed.stdout);
+    } catch {
+      sent = undefined;
+    }
+    check(
+      'Alice hands off code state and her Claude Code brief, addressed to bob/codex',
+      handed.code === 0 && sent?.artifact?.name === 'handoff/feat/port' && sent.artifact.author.machine === 'alice-laptop' && sent.code_state?.commits === 1,
+      handed.stderr || handed.stdout,
+    );
+    evidence.handoff = sent ? { name: sent.artifact.name, to: sent.artifact.to, author: sent.artifact.author, code_state: sent.code_state } : undefined;
+    check('the handoff names bob/codex as the addressee', JSON.stringify(sent?.artifact?.to ?? '').includes('bob/codex'), JSON.stringify(sent?.artifact?.to));
+    const aliceDigest = await digest(c.alice, aliceRepo);
+    const aliceTree = (await ex(c.alice, ['git', 'rev-parse', 'HEAD^{tree}'], { cwd: aliceRepo })).stdout.trim();
+
+    // ---------------------------------------------------------------- negative: the pin
+    await timed('wrong_pin', async () => {
+      const bad = joinLine.replace(pin, wrongPin(pin));
+      const r = await ex(c.bob, bad.split(' '));
+      check('a line with a wrong fingerprint is refused (pin_mismatch, token not sent)', r.code !== 0 && /pin_mismatch/.test(r.stderr) && /token was not sent/.test(r.stderr), r.stderr);
+      const noPin = await ex(c.bob, joinLine.replace(/ --pin \S+/, '').split(' '));
+      check('a line without --pin is refused (untrusted_certificate)', noPin.code !== 0 && /untrusted_certificate/.test(noPin.stderr), noPin.stderr);
+      const saved = await sh(c.bob, 'test -e /root/.baton/config.json && echo yes || echo no');
+      check('nothing was saved on Bob\'s machine by the refused joins', saved.stdout.trim() === 'no', saved.stdout);
+      const plain = await sh(c.bob, `node -e "fetch('http://${hubUrl.host}/v1/hub',{signal:AbortSignal.timeout(5000)}).then(r=>{console.log('status',r.status);process.exit(0)},e=>{console.log('refused',e.cause?.code??e.name);process.exit(3)})"`);
+      check('plain HTTP to the hub\'s port gets no answer', plain.code === 3, plain.stdout + plain.stderr);
+    });
+
+    // ---------------------------------------------------------------- Bob
+    const bobJoin = await timed('bob_join', () => ex(c.bob, joinLine.split(' ')));
+    check('Bob joins with the printed line, unchanged', bobJoin.code === 0 && /as bob\//.test(bobJoin.stdout) && /certificate pinned/.test(bobJoin.stdout), bobJoin.stderr || bobJoin.stdout);
+    const bobRepo = '/root/app';
+    await timed('bob_clone', () =>
+      must('bob clone', sh(c.bob, `git config --global user.name "Bob" && git config --global user.email bob@example.invalid && git clone --quiet git://git-host/app.git ${bobRepo}`)),
+    );
+
+    const codex = mcpInContainer(c.bob, ['--agent', 'codex']);
+    let resumed;
+    try {
+      await timed('bob_mcp_init', () => codex.init('codex'));
+      const inbox = await timed('bob_inbox', () => codex.call('baton_inbox', {}));
+      check("Bob's Codex sees the handoff in baton_inbox, from alice@alice-laptop", !inbox.isError && inbox.text.includes('handoff/feat/port') && inbox.text.includes('alice/') && inbox.text.includes('@alice-laptop'), inbox.text);
+      resumed = await timed('bob_resume', () => codex.call('baton_resume', { ref: 'handoff/feat/port', repo: bobRepo }));
+    } finally {
+      codex.close();
+    }
+    evidence.bob_resume_text = resumed?.text;
+    check("Bob's Codex resumes it: commits and changes rebuilt, Baton's tree check passes", resumed && !resumed.isError && /The working tree matches the sender's/.test(resumed.text), resumed?.text);
+    check('the brief arrives for Codex (AGENTS.md block, the plan, the open question)', resumed && /AGENTS\.md/.test(resumed.text) && resumed.text.includes('Add a test for PORT') && resumed.text.includes('fall back to 8080'), resumed?.text);
+    const leaked = ['REASONING-STAYS-HOME', 'TOOL-OUTPUT-STAYS-HOME', 'abc123secretvalue'].filter((s) => resumed?.text?.includes(s));
+    check("none of the session's reasoning, tool output or secrets reached Bob", leaked.length === 0, leaked.join(', '));
+    const bobDigest = await digest(c.bob, bobRepo);
+    const bobTree = (await ex(c.bob, ['git', 'rev-parse', 'HEAD^{tree}'], { cwd: bobRepo })).stdout.trim();
+    const envOnBob = await sh(c.bob, `test -e ${bobRepo}/.env && echo yes || echo no`);
+    const aliceDigestNoEnv = (await sh(c.alice, `cd ${aliceRepo} && git ls-files -z -c -o --exclude-standard | grep -zv '^\\.env$' | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1`)).stdout.trim();
+    evidence.digests = { alice_all_files: aliceDigest, alice_without_env: aliceDigestNoEnv, bob: bobDigest, alice_head_tree: aliceTree, bob_head_tree: bobTree };
+    check('independent digest: every file on Bob\'s machine equals Alice\'s, .env aside', bobDigest && bobDigest === aliceDigestNoEnv, JSON.stringify(evidence.digests));
+    check('the committed tree is the same on both machines', aliceTree && aliceTree === bobTree, `${aliceTree} vs ${bobTree}`);
+    check('the .env stayed on Alice\'s machine', envOnBob.stdout.trim() === 'no', envOnBob.stdout);
+    const binary = await sh(c.bob, `od -An -tx1 ${bobRepo}/logo.png | tr -d ' \\n'`);
+    check('the binary file arrived byte for byte', binary.stdout.trim() === '89504e470d0a1a0a000102ff', binary.stdout);
+
+    // ---------------------------------------------------------------- Alice sees the pickup
+    await timed('alice_sees_pickup', async () => {
+      const hist = await ex(c.alice, ['baton', 'history', 'handoff/feat/port', '--json']);
+      const v1 = JSON.parse(hist.stdout || '{}').versions?.[0];
+      const pulled = v1 ? await ex(c.alice, ['baton', 'pull', v1.id, '--json']) : { stdout: '{}' };
+      const ack = JSON.parse(pulled.stdout || '{}').acks?.[0];
+      evidence.pickup = ack;
+      check('Alice sees the pickup: bob / codex @ bob-desktop, "working tree matches the sender"', v1?.ack_count === 1 && ack?.by?.user === 'bob' && ack?.by?.agent === 'codex' && ack?.by?.machine === 'bob-desktop' && /matches the sender/.test(ack?.note ?? ''), JSON.stringify({ v1, ack }));
+    });
+
+    // ---------------------------------------------------------------- and back
+    await timed('bob_handoff_back', async () => {
+      await must('bob work', sh(c.bob, `cd ${bobRepo} && printf 'test(\"PORT\", () => { expect(port).toBe(8080); });\\n' > port.test.js && git add -A && git commit --quiet -m 'test PORT fallback'`));
+      const back = await ex(c.bob, ['baton', 'handoff', '-m', 'Test added; please review and merge.', '--to', 'alice', '--json'], { cwd: bobRepo });
+      check('Bob hands his follow-up back to Alice (baton handoff --to alice)', back.code === 0, back.stderr || back.stdout);
+    });
+    const reviewRepo = '/root/app-review';
+    await timed('alice_resume_back', async () => {
+      await must('alice review clone', ex(c.alice, ['git', 'clone', '--quiet', 'git://git-host/app.git', reviewRepo]));
+      const inbox = await ex(c.alice, ['baton', 'inbox', '--json']);
+      const name = (JSON.parse(inbox.stdout || '{}').artifacts ?? []).find((a) => a.author?.user === 'bob')?.name;
+      evidence.back_name = name;
+      const r = name ? await ex(c.alice, ['baton', 'resume', name], { cwd: reviewRepo }) : { code: 1, stdout: '', stderr: `no handoff from bob in: ${inbox.stdout}${inbox.stderr}` };
+      check("Alice resumes Bob's handoff in a fresh clone (baton resume), byte for byte", r.code === 0 && /matches the sender's byte for byte/.test(r.stdout), r.stderr || r.stdout);
+      const [a, b] = await Promise.all([digest(c.alice, reviewRepo), digest(c.bob, bobRepo)]);
+      check('independent digest: Alice\'s review clone equals Bob\'s tree', a && a === b, `${a} vs ${b}`);
+      const hist = name ? await ex(c.bob, ['baton', 'history', name, '--json']) : { stdout: '{}' };
+      check('Bob sees Alice\'s pickup', JSON.parse(hist.stdout || '{}').versions?.[0]?.ack_count === 1, hist.stdout);
+    });
+
+    // ---------------------------------------------------------------- the stranger
+    await timed('stranger', async () => {
+      const dns = await sh(c.stranger, 'getent hosts team-hub || echo none');
+      check('the stranger cannot resolve team-hub', dns.stdout.trim() === 'none', dns.stdout);
+      const reach = await sh(c.stranger, `node -e "fetch('https://${hubUrl.host}/v1/hub',{signal:AbortSignal.timeout(4000)}).then(()=>process.exit(0),e=>{console.log(e.cause?.code??e.name);process.exit(3)})"`);
+      check("the stranger cannot reach the hub's address", reach.code === 3, reach.stdout + reach.stderr);
+      const join = await sh(c.stranger, `timeout 8 ${joinLine.replace('--user bob', '--user stranger')}; echo "exit=$?"`);
+      evidence.stranger = { resolve: dns.stdout.trim(), reach: reach.stdout.trim(), join: (join.stdout + join.stderr).trim() };
+      check('the join line does not work from the other network', !/exit=0/.test(join.stdout), join.stdout + join.stderr);
+      // Control: the same container on the hub's network can join, so the refusal above was the network boundary.
+      await must('network connect', docker(['network', 'connect', net, c.stranger]));
+      const control = await ex(c.stranger, joinLine.replace('--user bob', '--user stranger').split(' '));
+      check('control: connected to the hub\'s network, the same container joins', control.code === 0 && /certificate pinned/.test(control.stdout), control.stderr || control.stdout);
+    });
+
+    return finish();
+  } catch (err) {
+    check('the run finished without an error', false, err instanceof Error ? err.message : String(err));
+    return finish();
+  } finally {
+    timings.total = Math.round(performance.now() - t0);
+    if (keep) {
+      log(`kept: containers and networks named ${prefix}*, image ${image}, build context ${ctx}`);
+    } else {
+      await docker(['rm', '-f', ...Object.values(c)]);
+      await docker(['network', 'rm', net, otherNet]);
+      await docker(['rmi', '-f', image]);
+      await rm(ctx, { recursive: true, force: true });
+    }
+  }
+
+  function finish() {
+    return { ok: checks.length > 0 && checks.every((x) => x.ok), checks, timings, evidence, prefix };
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const json = process.argv.includes('--json');
+  const result = await runTwoMachine({ keep: process.argv.includes('--keep'), log: json ? () => {} : (l) => console.log(l) });
+  if (json) console.log(JSON.stringify(result, null, 2));
+  else if (result.skipped) console.log(`skipped: ${result.skipped}`);
+  else {
+    const failed = result.checks.filter((x) => !x.ok);
+    console.log(`\n${result.checks.length - failed.length}/${result.checks.length} checks passed; timings (ms): ${JSON.stringify(result.timings)}`);
+  }
+  process.exitCode = result.ok ? 0 : result.skipped ? 0 : 1;
+}
