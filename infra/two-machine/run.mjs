@@ -38,8 +38,10 @@
 //      independent digest of every file (computed by sha256sum in each container) is equal
 //      on both machines; the `.env` and the session's secrets did not travel;
 //   6. Alice sees the pickup: bob / codex @ bob-desktop;
-//   7. the other way: Bob hands his follow-up back with `baton handoff --to alice`, Alice
-//      resumes it in a fresh clone with `baton resume`, trees equal, Bob sees the pickup;
+//   7. the other way: Bob hands his follow-up back with a brief from his Codex session
+//      (`baton handoff --from-session --to-user alice`: to alice/claude-code); Alice's
+//      `baton inbox` lists it under her other agents, she resumes it in a fresh clone with
+//      `baton resume`, gets a CLAUDE.md block, trees equal, Bob sees the pickup;
 //   8. zero install: on a second hub without --tls, Bob's agent uses only the printed
 //      `claude mcp add --transport http` URL and headers (the MCP client package, no Baton)
 //      to publish; the hub's machine sees it from bob;
@@ -112,6 +114,38 @@ function claudeSession(cwd, id) {
       assistant([use('t3', 'Bash', { command: 'export API_TOKEN=abc123secretvalue && npm test', description: 'run tests' })]),
       result('t3', true, 'Error: Exit code 1\nTOOL-OUTPUT-STAYS-HOME'),
       assistant([{ type: 'text', text: 'The PORT test fails when PORT is unset. Should it fall back to 8080 or refuse to start?' }]),
+    ]
+      .map((e) => JSON.stringify(e))
+      .join('\n') + '\n'
+  );
+}
+
+/** A synthetic Codex CLI rollout in `cwd` (same entry shapes as code/test/session-fixtures.ts). */
+function codexRollout(cwd, id) {
+  let t = Date.parse('2026-12-20T02:00:00.000Z');
+  const at = () => new Date((t += 1000)).toISOString();
+  const item = (payload) => ({ timestamp: at(), type: 'response_item', payload });
+  const event = (payload) => ({ timestamp: at(), type: 'event_msg', payload });
+  const call = (call_id, name, args) => item({ type: 'function_call', name, arguments: JSON.stringify(args), call_id });
+  const out = (call_id, output) => item({ type: 'function_call_output', call_id, output });
+  const question = 'Test added. Should the fallback port be documented in the README?';
+  return (
+    [
+      { timestamp: at(), type: 'session_meta', payload: { id, timestamp: at(), cwd, originator: 'codex_cli_rs', cli_version: '0.0.0', instructions: null } },
+      item({ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Write the PORT fallback test from the handoff.' }] }),
+      event({ type: 'user_message', message: 'Write the PORT fallback test from the handoff.', images: [] }),
+      item({ type: 'reasoning', summary: [{ type: 'summary_text', text: 'REASONING-STAYS-HOME' }], encrypted_content: 'REASONING-STAYS-HOME' }),
+      call('c1', 'update_plan', {
+        plan: [
+          { step: 'Write the PORT fallback test', status: 'completed' },
+          { step: 'Run the suite on CI', status: 'pending' },
+        ],
+      }),
+      out('c1', 'Plan updated'),
+      call('c2', 'shell', { command: ['bash', '-lc', 'git push https://ghp_STAYSHOMESTAYSHOMESTAYSHOME12@example.com/app.git'], workdir: cwd }),
+      out('c2', JSON.stringify({ output: 'TOOL-OUTPUT-STAYS-HOME', metadata: { exit_code: 128, duration_seconds: 0.4 } })),
+      item({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: question }] }),
+      event({ type: 'agent_message', message: question }),
     ]
       .map((e) => JSON.stringify(e))
       .join('\n') + '\n'
@@ -434,17 +468,37 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
     // ---------------------------------------------------------------- and back
     await timed('bob_handoff_back', async () => {
       await must('bob work', sh(c.bob, `cd ${bobRepo} && printf 'test(\"PORT\", () => { expect(port).toBe(8080); });\\n' > port.test.js && git add -A && git commit --quiet -m 'test PORT fallback'`));
-      const back = await ex(c.bob, ['baton', 'handoff', '-m', 'Test added; please review and merge.', '--to', 'alice', '--json'], { cwd: bobRepo });
-      check('Bob hands his follow-up back to Alice (baton handoff --to alice)', back.code === 0, back.stderr || back.stdout);
+      // Bob's Codex session in this checkout (a rollout in Codex's file shape), handed to Alice's Claude Code.
+      const rollout = codexRollout(bobRepo, '0193bbbb-cccc-7ddd-8eee-ffff00000001');
+      await must('bob codex session', sh(c.bob, 'mkdir -p /root/.codex/sessions/2026/12/20 && cat > /root/.codex/sessions/2026/12/20/rollout-2026-12-20T02-00-00-0193bbbb-cccc-7ddd-8eee-ffff00000001.jsonl', { input: rollout }));
+      const back = await ex(c.bob, ['baton', 'handoff', '--from-session', '-y', '--to-user', 'alice', '-m', 'Test added; please review and merge.', '--json'], { cwd: bobRepo });
+      let to;
+      try {
+        to = JSON.parse(back.stdout).artifact.to;
+      } catch {
+        to = undefined;
+      }
+      check("Bob hands his follow-up back with his Codex session's brief, to alice/claude-code", back.code === 0 && to === 'alice/claude-code', back.stderr || back.stdout);
     });
     const reviewRepo = '/root/app-review';
     await timed('alice_resume_back', async () => {
       await must('alice review clone', ex(c.alice, ['git', 'clone', '--quiet', 'git://git-host/app.git', reviewRepo]));
+      // Alice's CLI is alice/cli; the handoff is for her Claude Code, and her inbox lists it apart.
       const inbox = await ex(c.alice, ['baton', 'inbox', '--json']);
-      const name = (JSON.parse(inbox.stdout || '{}').artifacts ?? []).find((a) => a.author?.user === 'bob')?.name;
+      const parsed = JSON.parse(inbox.stdout || '{}');
+      const name = (parsed.also_for_your_agents ?? []).find((a) => a.author?.user === 'bob')?.name;
       evidence.back_name = name;
+      check("Alice's inbox lists Bob's handoff under her other agents", Boolean(name), inbox.stdout + inbox.stderr);
       const r = name ? await ex(c.alice, ['baton', 'resume', name], { cwd: reviewRepo }) : { code: 1, stdout: '', stderr: `no handoff from bob in: ${inbox.stdout}${inbox.stderr}` };
+      evidence.alice_resume_text = r.stdout;
       check("Alice resumes Bob's handoff in a fresh clone (baton resume), byte for byte", r.code === 0 && /matches the sender's byte for byte/.test(r.stdout), r.stderr || r.stdout);
+      check(
+        "Bob's Codex brief arrives for Claude Code (a CLAUDE.md block, Codex's plan, the open question)",
+        /CLAUDE\.md/.test(r.stdout) && r.stdout.includes('Run the suite on CI') && r.stdout.includes('documented in the README'),
+        r.stdout,
+      );
+      const leakedBack = ['REASONING-STAYS-HOME', 'TOOL-OUTPUT-STAYS-HOME', 'ghp_STAYSHOMESTAYSHOMESTAYSHOME12'].filter((x) => r.stdout.includes(x));
+      check("none of the Codex session's reasoning, tool output or secrets reached Alice", leakedBack.length === 0, leakedBack.join(', '));
       const [a, b] = await Promise.all([digest(c.alice, reviewRepo), digest(c.bob, bobRepo)]);
       check('independent digest: Alice\'s review clone equals Bob\'s tree', a && a === b, `${a} vs ${b}`);
       const hist = name ? await ex(c.bob, ['baton', 'history', name, '--json']) : { stdout: '{}' };

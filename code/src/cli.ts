@@ -664,8 +664,23 @@ async function main(): Promise<void> {
 
     case 'inbox': {
       const wait = Math.min(Math.max(Number(values.wait ?? 0) || 0, 0), 30);
-      const res = await (await client()).inbox(wait);
-      show(res, lines(res.artifacts, `Inbox is empty for ${whoLabel(res.you)}.`));
+      const c = await client();
+      const res = await c.inbox(wait);
+      // A person's CLI is <user>/cli; handoffs addressed to their agents (bob/codex) are theirs too.
+      let also: ArtifactMeta[] = [];
+      try {
+        const mine = new Set(res.artifacts.map((a) => a.id));
+        also = (await waitingFor(c, 50)).artifacts.filter((a) => !mine.has(a.id));
+      } catch {
+        also = [];
+      }
+      show(
+        also.length > 0 ? { ...res, also_for_your_agents: also } : res,
+        [
+          lines(res.artifacts, `Inbox is empty for ${whoLabel(res.you)}.`),
+          ...(also.length > 0 ? ['', `Also for your other agents (${also.length}; \`baton resume <name>\` picks up one that carries code):`, ...also.map(artifactLine)] : []),
+        ].join('\n'),
+      );
       return;
     }
 

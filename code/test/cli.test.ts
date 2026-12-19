@@ -135,6 +135,15 @@ test('join says what is already waiting and the command that picks each up', asy
   assert.equal(json.inbox.total, 3);
   assert.deepEqual(json.inbox.artifacts.map((a: { name: string }) => a.name).sort(), ['docs/review.md', 'handoff/feat/x', 'handoff/feat/y']);
 
+  // `baton inbox` for the person lists the one for their Codex too, apart from their own.
+  const inbox = await baton('carol.json', ['inbox']);
+  assert.equal(inbox.code, 0, inbox.stderr);
+  const [own, alsoPart] = inbox.stdout.split('Also for your other agents');
+  assert.ok(own.includes('docs/review.md v1') && own.includes('handoff/feat/x v1') && !own.includes('handoff/feat/y'), inbox.stdout);
+  assert.ok(alsoPart?.startsWith(' (1;') && alsoPart.includes('handoff/feat/y v1') && !alsoPart.includes('handoff/feat/z'), inbox.stdout);
+  const inboxJson = JSON.parse((await baton('carol.json', ['inbox', '--json'])).stdout);
+  assert.deepEqual(inboxJson.also_for_your_agents.map((a: { name: string }) => a.name), ['handoff/feat/y']);
+
   // Nothing waiting: say how to wait for the first one.
   const dave = await baton('dave.json', ['join', invite, '--user', 'dave']);
   assert.equal(dave.code, 0, dave.stderr);

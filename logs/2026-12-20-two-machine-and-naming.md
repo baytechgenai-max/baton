@@ -16,7 +16,7 @@ Agent `r5-baton`, branch `r5/r5-baton`, night of 2026-12-19 → 20 (HKT). Brief:
   | bob | `bob-desktop` | `<prefix>-lan` | his clone, git identity and home; `baton-mcp --agent codex` over stdio, driven by the script |
   | stranger | `stranger` | `<prefix>-elsewhere` | the same image on a second bridge network |
 
-  44 checks (31 in the first runs; the zero-install step added 4, Carol behind NAT 9); each step timed. `--keep` leaves everything for inspection; otherwise containers, both networks, the image and the build context are removed, also after a failure (checked with `docker ps -a`, `docker network ls`, `docker images` after runs: nothing left).
+  47 checks (31 in the first runs; the zero-install step added 4, Carol behind NAT 9, the Codex brief back 3); each step timed. `--keep` leaves everything for inspection; otherwise containers, both networks, the image and the build context are removed, also after a failure (checked with `docker ps -a`, `docker network ls`, `docker images` after runs: nothing left).
 - `infra/two-machine/two-machine.test.mjs` (`npm run test:two-machine`): one subtest per check. Two skip-path tests run every time: `DOCKER_HOST` at a socket that does not exist, and a `PATH` without `docker`.
 - CI: the `docker` job runs `npm run test:two-machine` after the compose smoke test (not run tonight: nothing outward-facing).
 - `infra/check-scripts.mjs` now also parses `infra/two-machine/*.mjs` (35 scripts).
@@ -67,6 +67,12 @@ The machine part of Bob's first minute (join, clone, connect, inbox, resume) is 
 ### Zero install across the boundary (added at 23:12)
 
 A second hub container (`home-hub`) runs `baton up home --for bob` without `--tls`. On Bob's machine a 9-line script that uses only `@modelcontextprotocol/client` (what Claude Code would do with the printed `claude mcp add --transport http ...` line: the URL and every `--header` on it) publishes `notes/from-bob.md` to `ops`; the hub's own CLI sees it from bob. The first run recorded the author as **`bob/remote@remote`**: the printed Claude Code line carried `Authorization` and `X-Baton-User` but no agent, so the gateway fell back to `remote` (the Codex and JSON snippets already set `X-Baton-Agent`). The line now adds `--header "X-Baton-Agent: claude-code"`; the rerun recorded `bob/claude-code@remote` (machine stays `remote`: the gateway cannot know it). Check "the zero-install line names the agent" fails on the old line (run at 23:11, evidence `author: { agent: 'remote' }`); `cli.test.ts` asserts the header.
+
+### Codex back to Claude Code (added at 23:25)
+
+Bob's handoff back now carries a brief from a Codex CLI rollout in his checkout (`~/.codex/sessions/2026/12/20/rollout-...jsonl`, synthetic, in the fixture's shapes): `baton handoff --from-session -y --to-user alice` addresses `alice/claude-code`. Alice's `baton inbox` (as `alice/cli`) did not list it: the same per-identity gap as `join`. `baton inbox` now lists the person's other agents' handoffs apart ("Also for your other agents (1; ...)", `also_for_your_agents` in JSON); `cli.test.ts` covers it and fails on the old code. Alice's `baton resume` printed a `# CLAUDE.md: handoff from a Codex session` block with the Codex plan as a TodoWrite list (`[x] Write the PORT fallback test`, `[ ] Run the suite on CI`), the failed command masked (`git push https://gh_***@example.com/app.git` (exit 128)) and the open question; no reasoning, tool output or token. 47 checks green at 23:26 HKT (load ~100).
+
+Cosmetic, left as is: the returned handoff is named after Bob's branch `baton/feat/port`, so Alice's branch is `baton/baton/feat/port` (stripping the prefix could collide with a branch she already has).
 
 ### Behind NAT on a lossy link (added at 23:20)
 
