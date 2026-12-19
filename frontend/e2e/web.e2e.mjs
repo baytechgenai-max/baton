@@ -23,6 +23,7 @@ const dir = await mkdtemp(path.join(os.tmpdir(), 'baton-ui-e2e-'));
 const hub = await startHub({ dataDir: dir, port: 0, uiPath: path.join(here, '..', 'dist', 'index.html') });
 const problems = [];
 let browser;
+const HANG_GUARD_MS = 120_000;
 
 function watch(page, sink = problems) {
   page.on('console', (m) => {
@@ -65,6 +66,28 @@ try {
   browser = await chromium.launch({ channel: 'chrome', headless: true });
   const page = await browser.newPage({ viewport: { width: 1200, height: 760 } });
   watch(page);
+  // A hang guard for every wait, not a speed budget: no wait below races the real clock.
+  page.setDefaultTimeout(HANG_GUARD_MS);
+  // Every fetch the page starts, with the page's own time, recorded as it is called (not when
+  // the network gets to it, which load delays unevenly).
+  await page.addInitScript(() => {
+    const calls = [];
+    window.__fetches = calls;
+    const original = window.fetch;
+    window.fetch = function (input, init) {
+      calls.push({ url: String(input instanceof Request ? input.url : input), t: performance.now() });
+      return original.call(this, input, init);
+    };
+  });
+  /** URLs of the fetches the page started since `from` (an index into the record). */
+  const fetchesSince = (from) => page.evaluate((from) => window.__fetches.slice(from).map((c) => c.url), from);
+  const fetchCount = () => page.evaluate(() => window.__fetches.length);
+  /**
+   * Wait inside the page until every timer it set up to `ms` ago has fired. Timers fire in
+   * order of their due time, so after this one, a refresh the page scheduled (the 250 ms live
+   * coalescing window) has started, however slow the machine is.
+   */
+  const pageTimersUpTo = (ms) => page.evaluate((ms) => new Promise((resolve) => setTimeout(resolve, ms)), ms);
 
   // Invite link: opens the space and the token leaves the address bar.
   await page.goto(made.invite_url);
@@ -116,11 +139,10 @@ try {
   assert.equal(await page.locator('[data-role="detail"] .body script').count(), 0);
   assert.equal(await page.locator('[data-role="detail"] .body a').count(), 0);
 
-  // Pathological markdown renders promptly, loses no text, and creates no links.
-  const hostileStarted = Date.now();
+  // Pathological markdown renders, loses no text, and creates no links. Its speed budget is
+  // CPU time in test/render-budget.test.ts (this used to assert under 4 s of wall time).
   await page.locator('[data-role="artifact-row"]', { hasText: 'notes/hostile.md' }).click();
-  await page.locator('[data-role="detail"] .md').waitFor({ timeout: 5000 });
-  assert.ok(Date.now() - hostileStarted < 4000, `hostile markdown took ${Date.now() - hostileStarted} ms`);
+  await page.locator('[data-role="detail"] .md').waitFor();
   assert.equal(await page.locator('[data-role="detail"] .md a').count(), 0);
   assert.equal(await page.evaluate(() => window.__pwned), undefined);
   await page.locator('[data-role="artifact-row"]', { hasText: 'demo/page.html' }).click();
@@ -234,7 +256,7 @@ try {
   // Live update: something published elsewhere appears without a reload.
   await page.locator('[data-role="tab"]', { hasText: 'All' }).click();
   await bob.publish({ name: 'live/new.txt', content: 'fresh' });
-  await page.locator('[data-role="artifact-row"]', { hasText: 'live/new.txt' }).waitFor({ timeout: 8000 });
+  await page.locator('[data-role="artifact-row"]', { hasText: 'live/new.txt' }).waitFor();
   await page.locator('[data-role="artifact-row"]', { hasText: 'review/session.diff' }).locator('.badge.ok').waitFor();
 
   // Selecting a row keeps focus; a refresh from another client keeps it there.
@@ -243,7 +265,7 @@ try {
   const focusedId = await page.evaluate(() => document.activeElement?.closest('[data-role="artifact-item"]')?.getAttribute('data-id'));
   assert.ok(focusedId, 'the clicked row keeps focus');
   await bob.publish({ name: 'focus/ping.txt', content: 'x' });
-  await page.locator('[data-role="artifact-row"]', { hasText: 'focus/ping.txt' }).waitFor({ timeout: 8000 });
+  await page.locator('[data-role="artifact-row"]', { hasText: 'focus/ping.txt' }).waitFor();
   assert.equal(
     await page.evaluate(() => document.activeElement?.closest('[data-role="artifact-item"]')?.getAttribute('data-id')),
     focusedId,
@@ -253,17 +275,16 @@ try {
   // A pickup made elsewhere arrives as a live `acked` event carrying the full
   // record (ack_count and acks): the row badge and the open pane update in
   // place, with no re-list and no re-read of the artifact.
-  const relists = [];
-  const onRelist = (req) => {
-    if (/\/v1\/artifacts(\?|\/[^/?]+\?)/.test(req.url())) relists.push(req.url());
-  };
-  page.on('request', onRelist);
+  const beforeAck = await fetchCount();
   await bob.ack(plan.artifact.id, 'Reviewed');
   const planRow = page.locator('[data-role="artifact-row"]', { hasText: 'plans/auth.md' });
-  await planRow.locator('[data-badge="picked-up"]').waitFor({ timeout: 8000 });
+  await planRow.locator('[data-badge="picked-up"]').waitFor();
   await page.locator('[data-role="detail"] [data-role="ack"]', { hasText: 'Reviewed' }).waitFor();
-  await page.waitForTimeout(400);
-  page.off('request', onRelist);
+  // A re-list the event caused starts in the same step as the patch, or once the coalescing
+  // window (250 ms) closes: after the page's own 260 ms timer, either would be on record.
+  // (A 400 ms sleep on this side before, which load could outrun.)
+  await pageTimersUpTo(260);
+  const relists = (await fetchesSince(beforeAck)).filter((url) => /\/v1\/artifacts(\?|\/[^/?]+\?)/.test(url));
   assert.deepEqual(relists, [], 'an ack event patches in place instead of re-listing or re-reading');
   assert.equal(
     await page.evaluate(() => document.activeElement?.closest('[data-role="artifact-item"]')?.getAttribute('data-id')),
@@ -272,34 +293,35 @@ try {
   );
 
   // Re-opening an already read artifact is served from the in-memory cache.
-  let contentReads = 0;
-  page.on('request', (req) => {
-    if (/\/v1\/artifacts\/[^/?]+\?content=1/.test(req.url())) contentReads += 1;
-  });
+  const contentReads = async (from) => (await fetchesSince(from)).filter((url) => /\/v1\/artifacts\/[^/?]+\?content=1/.test(url)).length;
+  const beforeFirstRead = await fetchCount();
   await page.locator('[data-role="artifact-row"]', { hasText: 'live/new.txt' }).click();
   await page.locator('[data-role="detail"] .body pre').waitFor();
-  const afterFirstRead = contentReads;
-  assert.ok(afterFirstRead >= 1, 'the first open fetches the body');
+  assert.ok((await contentReads(beforeFirstRead)) >= 1, 'the first open fetches the body');
   await page.locator('[data-role="artifact-row"]', { hasText: 'plans/compare.md' }).click();
   await page.waitForFunction(() => document.querySelector('[data-role="detail"] .body')?.textContent?.includes('three'));
-  const beforeReopen = contentReads;
+  const beforeReopen = await fetchCount();
   await page.locator('[data-role="artifact-row"]', { hasText: 'live/new.txt' }).click();
   await page.locator('[data-role="detail"] .body pre').waitFor();
-  await page.waitForTimeout(300);
-  assert.equal(contentReads, beforeReopen, 'a cached artifact is not fetched again');
+  // A read the click started is on record already; one deferred by a page timer of up to
+  // 300 ms would be after this. (A 300 ms sleep on this side before.)
+  await pageTimersUpTo(300);
+  assert.equal(await contentReads(beforeReopen), 0, 'a cached artifact is not fetched again');
 
   // A burst of live events coalesces list refreshes: a leading one, then at most
-  // one per 250 ms window. Checked as the gap between refreshes (browser clock),
-  // which load cannot shrink, rather than as a count, which a slow burst raises.
-  const listStarts = [];
-  page.on('requestfinished', (req) => {
-    if (req.url().includes('/v1/artifacts?')) listStarts.push(req.timing().startTime);
-  });
+  // one per 250 ms window. Checked as the gap between refreshes rather than as a count,
+  // which a slow burst raises. The gaps are taken when the page calls fetch (the coalescing
+  // timer calls it directly), not when the request starts: under load the network start lags
+  // the call by different amounts, and a gap of 232 ms was seen (2026-12-19 and 2026-12-13).
+  const beforeBurst = await fetchCount();
   await Promise.all(Array.from({ length: 10 }, (_, i) => bob.publish({ name: `burst/${i}.txt`, content: `# ${i}\n` })));
-  await page.locator('[data-role="artifact-row"]', { hasText: 'burst/9.txt' }).waitFor({ timeout: 10000 });
-  await page.waitForTimeout(600);
-  assert.equal(await page.locator('[data-role="artifact-row"]', { hasText: 'burst/' }).count(), 10);
-  listStarts.sort((x, y) => x - y);
+  // All ten on screen (one refresh may show only some of them; a trailing one follows).
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('[data-role="artifact-row"]')].filter((r) => r.textContent.includes('burst/')).length === 10,
+  );
+  // Any refresh still owed to the last window has started by the end of this page timer.
+  await pageTimersUpTo(260);
+  const listStarts = await page.evaluate((from) => window.__fetches.slice(from).filter((c) => c.url.includes('/v1/artifacts?')).map((c) => c.t), beforeBurst);
   const gaps = listStarts.slice(1).map((t, i) => Math.round(t - listStarts[i]));
   assert.ok(listStarts.length >= 1, 'the burst caused no list refresh');
   assert.ok(gaps.every((g) => g >= 240), `list refreshes closer than the 250 ms window: gaps ${gaps.join(', ')} ms`);
@@ -401,6 +423,7 @@ try {
   // Public share page works in a clean browser context with no token at all.
   const shared = await alice.share(plan.artifact.id);
   const anon = await (await browser.newContext()).newPage();
+  anon.setDefaultTimeout(HANG_GUARD_MS);
   watch(anon);
   await anon.goto(shared.url);
   await anon.waitForSelector('.shared .md h2');

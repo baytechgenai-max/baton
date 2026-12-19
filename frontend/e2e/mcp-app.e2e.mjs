@@ -93,40 +93,62 @@ try {
 
   browser = await chromium.launch({ channel: 'chrome', headless: true });
 
-  // A host that never answers the handshake: after the deadline the frame says so and
-  // offers Retry, instead of waiting out the SDK's request timeout. This waits out the
-  // real 3 s deadline, so it runs in its own page alongside the main flow and is checked
-  // at the end.
+  // A hang guard for every wait below, not a speed budget: nothing here races the real clock.
+  const HANG_GUARD_MS = 120_000;
+
+  // A host that never answers the handshake: after the 3 s deadline the frame says so and
+  // offers Retry, instead of waiting out the SDK's request timeout. The page's clock is
+  // fake and paused (Playwright installs it in the frame too), so the test moves time
+  // itself: nothing at 2,999 ms, the waiting state at 3,000 ms, whatever the machine's load.
+  // (Until 2026-12-19 this waited out the real deadline and asserted 2.5–8 s of wall time,
+  // which failed at load ~44–60 with 8.4 and 12.8 s.)
   const silentPage = await browser.newPage({ viewport: { width: 960, height: 700 } });
+  silentPage.setDefaultTimeout(HANG_GUARD_MS);
   const silentProblems = [];
   silentPage.on('pageerror', (e) => silentProblems.push(`pageerror: ${e.message}`));
   silentPage.on('console', (m) => {
     if (m.type() === 'error') silentProblems.push(`console: ${m.text()}`);
   });
-  const silentCheck = (async () => {
-    const started = Date.now();
-    await silentPage.goto(`${base}/?silent`);
-    await silentPage.waitForSelector('iframe');
-    const silentFrame = await (await silentPage.$('iframe')).contentFrame();
-    const waiting = silentFrame.locator('[data-role="empty"][data-state="unavailable"]');
-    await waiting.waitFor({ timeout: 8000 });
-    return {
-      waited: Date.now() - started,
-      text: await waiting.textContent(),
-      retries: await silentFrame.locator('[data-action="retry-connect"]').count(),
-      action: await silentFrame.locator('[data-role="status-action"]').textContent(),
-    };
-  })();
-  silentCheck.catch(() => {}); // awaited, and its failure reported, at the end
+  await silentPage.clock.install({ time: new Date('2026-12-19T00:00:00Z') });
+  await silentPage.clock.pauseAt(new Date('2026-12-19T00:00:01Z'));
+  await silentPage.goto(`${base}/?silent`);
+  await silentPage.waitForSelector('iframe');
+  const silentFrame = await (await silentPage.$('iframe')).contentFrame();
+  // The gallery is drawn by the same synchronous boot that sets the deadline timer, so once it
+  // is there the timer is set, at the paused time.
+  await silentFrame.locator('[data-role="gallery"]').waitFor();
+  const waiting = silentFrame.locator('[data-role="empty"][data-state="unavailable"]');
+  const t0 = await silentFrame.evaluate(() => Date.now());
+  // Timers due at the same fake time fire in the order they were set: a sentinel set after the
+  // view's deadline timer fires after every view timer due by then.
+  const sentinel = async (ms) => {
+    await silentFrame.evaluate((ms) => {
+      window.__sentinel = false;
+      setTimeout(() => (window.__sentinel = true), ms);
+    }, ms);
+    await silentPage.clock.runFor(ms);
+    await silentFrame.waitForFunction(() => window.__sentinel === true);
+  };
+  await sentinel(2999);
+  assert.equal(await waiting.count(), 0, 'no waiting state before the 3 s deadline');
+  await sentinel(1);
+  await waiting.waitFor();
+  assert.equal(await silentFrame.evaluate(() => Date.now()) - t0, 3000, 'the waiting state came at the deadline (the clock is paused)');
+  assert.ok((await waiting.textContent()).includes('has not answered'), await waiting.textContent());
+  assert.equal(await silentFrame.locator('[data-action="retry-connect"]').count(), 1);
+  assert.equal(await silentFrame.locator('[data-role="status-action"]').textContent(), 'Retry');
+  assert.deepEqual(silentProblems, []);
+  await silentPage.close();
 
   const page = await browser.newPage({ viewport: { width: 960, height: 700 } });
+  page.setDefaultTimeout(HANG_GUARD_MS);
   page.on('console', (m) => {
     if (m.type() === 'error') problems.push(`console: ${m.text()}`);
   });
   page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}\n${(e.stack ?? '').slice(0, 600)}`));
 
   await page.goto(base);
-  await page.waitForFunction(() => window.__host?.initialized === true, null, { timeout: 15000 });
+  await page.waitForFunction(() => window.__host?.initialized === true);
   const frame = page.frames().find((f) => f !== page.mainFrame());
   assert.ok(frame, 'the gallery iframe should exist');
 
@@ -229,7 +251,10 @@ try {
   await frame.locator('.view-option[data-value="dark"]').click();
   await page.keyboard.press('Escape');
   await page.evaluate(() => window.__setContext({ styles: { variables: { '--color-background-primary': '#203040' } } }));
-  await page.waitForTimeout(250);
+  // The view writes the host's raw variables whatever the theme choice, in the same step that
+  // decides on the palette: once this one is there, the notification has been handled.
+  // (It was a 250 ms sleep, which load could outrun.)
+  await frame.waitForFunction(() => document.documentElement.style.getPropertyValue('--color-background-primary') === '#203040');
   assert.equal(await frame.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
   assert.equal(await frame.evaluate(() => document.documentElement.style.getPropertyValue('--baton-color-bg')), '', 'no host colour while pinned');
   assert.equal(await bodyBg(), 'rgb(22, 24, 29)', 'Baton dark palette while pinned');
@@ -257,7 +282,9 @@ try {
   // Presence port: the model is told what is on screen, without a turn.
   assert.ok(JSON.stringify(await page.evaluate(() => window.__host.context.at(-1))).includes('plans/auth.md'));
   // P0-7: no live stream in chat, so the status line says how old the data is, with Refresh.
-  assert.equal(await frame.locator('[data-role="status"] [data-role="last-updated"]').textContent(), 'Updated just now');
+  // "just now" is under 45 s, which a loaded machine can pass between the load and here; the
+  // exact wording is unit-tested (last-updated.test.ts), so any age is accepted.
+  assert.match(await frame.locator('[data-role="status"] [data-role="last-updated"]').textContent(), /^Updated (just now|\d+m ago)$/);
   assert.equal(await frame.locator('[data-role="status"] [data-role="status-refresh"]').textContent(), 'Refresh');
   // The README uses the frame itself, not this test host's page around it.
   await page.locator('iframe').screenshot({ path: path.join(root, 'docs', 'mcp-app.png') });
@@ -314,7 +341,7 @@ try {
   const failure = 'Baton hub unreachable (e2e error result).';
   await page.evaluate((text) => window.__sendResult({ isError: true, content: [{ type: 'text', text }] }), failure);
   const status = frame.locator('[data-role="status"]');
-  await frame.waitForFunction((text) => document.querySelector('[data-role="status"]')?.textContent?.includes(text), failure, { timeout: 5000 });
+  await frame.waitForFunction((text) => document.querySelector('[data-role="status"]')?.textContent?.includes(text), failure);
   assert.equal(await status.getAttribute('class'), 'status err');
   assert.equal(await frame.locator('[data-role="artifact-item"]').count(), 100, 'the gallery on screen stays');
   await status.locator('[data-role="status-action"]', { hasText: 'Retry' }).click();
@@ -327,7 +354,12 @@ try {
   }
   // Opened directly in a tab, with no host: an explanation at once instead of
   // skeleton rows forever, and the shell stays usable.
+  // The clock is paused before the page loads: the explanation must come with no time passing
+  // at all, which is what "at once" means (it was a 1.5 s wall-clock window).
   const direct = await browser.newPage({ viewport: { width: 960, height: 700 } });
+  direct.setDefaultTimeout(HANG_GUARD_MS);
+  await direct.clock.install({ time: new Date('2026-12-19T00:00:00Z') });
+  await direct.clock.pauseAt(new Date('2026-12-19T00:00:01Z'));
   const directProblems = [];
   direct.on('pageerror', (e) => directProblems.push(`pageerror: ${e.message}`));
   direct.on('console', (m) => {
@@ -335,7 +367,8 @@ try {
   });
   await direct.goto(`${base}/mcp-app.html`);
   const standalone = direct.locator('[data-role="empty"][data-state="unavailable"]');
-  await standalone.waitFor({ timeout: 1500 });
+  await standalone.waitFor();
+  assert.equal(await direct.evaluate(() => Date.now()), Date.parse('2026-12-19T00:00:01Z'), 'no time passed');
   assert.ok((await standalone.textContent()).includes('MCP host'), await standalone.textContent());
   assert.equal(await direct.locator('[data-role="skeleton"]').count(), 0);
   await direct.locator('.view-btn').click();
@@ -344,15 +377,6 @@ try {
 
   assert.deepEqual(directProblems, []);
   await direct.close();
-
-  // The silent host, started at the beginning.
-  const silent = await silentCheck;
-  assert.ok(silent.waited >= 2500 && silent.waited < 8000, `slow-host state after ${silent.waited} ms`);
-  assert.ok(silent.text.includes('has not answered'), silent.text);
-  assert.equal(silent.retries, 1);
-  assert.equal(silent.action, 'Retry');
-  assert.deepEqual(silentProblems, []);
-  await silentPage.close();
 
   assert.deepEqual(problems, []);
   console.log(`MCP App e2e: ok (${calls.length} tool calls through the host; screenshot in docs/mcp-app.png)`);
