@@ -16,7 +16,7 @@ Agent `r5-baton`, branch `r5/r5-baton`, night of 2026-12-19 → 20 (HKT). Brief:
   | bob | `bob-desktop` | `<prefix>-lan` | his clone, git identity and home; `baton-mcp --agent codex` over stdio, driven by the script |
   | stranger | `stranger` | `<prefix>-elsewhere` | the same image on a second bridge network |
 
-  47 checks (31 in the first runs; the zero-install step added 4, Carol behind NAT 9, the Codex brief back 3); each step timed. `--keep` leaves everything for inspection; otherwise containers, both networks, the image and the build context are removed, also after a failure (checked with `docker ps -a`, `docker network ls`, `docker images` after runs: nothing left).
+  59 checks (31 in the first runs; the zero-install step added 4, Carol behind NAT 9, the Codex brief back 3, the host phase 12); each step timed. `--keep` leaves everything for inspection; otherwise containers, both networks, the image and the build context are removed, also after a failure (checked with `docker ps -a`, `docker network ls`, `docker images` after runs: nothing left).
 - `infra/two-machine/two-machine.test.mjs` (`npm run test:two-machine`): one subtest per check. Two skip-path tests run every time: `DOCKER_HOST` at a socket that does not exist, and a `PATH` without `docker`.
 - CI: the `docker` job runs `npm run test:two-machine` after the compose smoke test (not run tonight: nothing outward-facing).
 - `infra/check-scripts.mjs` now also parses `infra/two-machine/*.mjs` (35 scripts).
@@ -68,6 +68,12 @@ The machine part of Bob's first minute (join, clone, connect, inbox, resume) is 
 
 A second hub container (`home-hub`) runs `baton up home --for bob` without `--tls`. On Bob's machine a 9-line script that uses only `@modelcontextprotocol/client` (what Claude Code would do with the printed `claude mcp add --transport http ...` line: the URL and every `--header` on it) publishes `notes/from-bob.md` to `ops`; the hub's own CLI sees it from bob. The first run recorded the author as **`bob/remote@remote`**: the printed Claude Code line carried `Authorization` and `X-Baton-User` but no agent, so the gateway fell back to `remote` (the Codex and JSON snippets already set `X-Baton-Agent`). The line now adds `--header "X-Baton-Agent: claude-code"`; the rerun recorded `bob/claude-code@remote` (machine stays `remote`: the gateway cannot know it). Check "the zero-install line names the agent" fails on the old line (run at 23:11, evidence `author: { agent: 'remote' }`); `cli.test.ts` asserts the header.
 
+### The host as a machine: macOS and Linux (added at 23:30)
+
+`hostPhase` in `run.mjs`: the packed tarballs installed offline on the host (macOS), a bare origin served read-only by `git daemon --listen=<the Mac's LAN address>`, and `baton up crossos --tls --for alice,bob --port 0 --mcp-port 0` on the host; both bind the LAN address for the minute the phase takes (the macOS application firewall is off on this machine, so nothing prompted; the hub needs its token and pin, the daemon serves a throwaway repository read-only). Alice works on macOS in a temporary home: an unpushed commit, a staged change, `run.sh` mode 755, `windows.txt` with CRLF, `café.md`. Bob is a fresh Linux container (`linux-bob`): the printed `--user bob` line unchanged, then the `git clone git://<LAN address>:<port>/app.git` his join output names, then `baton resume`. Equality is checked by a 9-line Node digest run on both sides (each file's name, whether it is executable, its bytes). Then Bob adds an executable `check.sh` on Linux and hands it back; Alice resumes it on macOS in a fresh clone.
+
+Run at 23:31 HKT (load ~80): all 12 host checks green (59 in all), 7.8 s for the phase; kernels `Darwin 25.6.0` (host) and `Linux 6.8.0-50-generic` (container); `stat -c %a run.sh` 755, `od -c` shows `\r \n`, `café.md` present; digests equal both ways. The first attempt failed "Alice clones the origin" with `Connection refused`: the script cloned before `git daemon` was listening; it now waits for the port. Traffic path: container → the colima VM's kernel → colima's port forwarding/NAT → the Mac's network stack at its LAN address.
+
 ### Codex back to Claude Code (added at 23:25)
 
 Bob's handoff back now carries a brief from a Codex CLI rollout in his checkout (`~/.codex/sessions/2026/12/20/rollout-...jsonl`, synthetic, in the fixture's shapes): `baton handoff --from-session -y --to-user alice` addresses `alice/claude-code`. Alice's `baton inbox` (as `alice/cli`) did not list it: the same per-identity gap as `join`. `baton inbox` now lists the person's other agents' handoffs apart ("Also for your other agents (1; ...)", `also_for_your_agents` in JSON); `cli.test.ts` covers it and fails on the old code. Alice's `baton resume` printed a `# CLAUDE.md: handoff from a Codex session` block with the Codex plan as a TodoWrite list (`[x] Write the PORT fallback test`, `[ ] Run the suite on CI`), the failed command masked (`git push https://gh_***@example.com/app.git` (exit 128)) and the open question; no reasoning, tool output or token. 47 checks green at 23:26 HKT (load ~100).
@@ -92,7 +98,7 @@ Two more containers: `cafe-router` (on the hub's network and a third bridge netw
 
 ### What it does not prove
 
-Same kernel for all eight; the NAT and the loss are emulated (iptables, netem), not real Wi-Fi or the internet; no clock skew; Linux on both ends (no macOS or Windows receiver); Bob's agent is `baton-mcp --agent codex` driven over stdio, not a Codex process; Alice's session is a synthetic transcript in Claude Code's file shape.
+One computer: the containers share the VM's kernel and the host phase adds macOS as a second kernel and OS on the same hardware; the NAT and the loss are emulated (iptables, netem), not real Wi-Fi or the internet; no clock skew; no Windows; Bob's agent is `baton-mcp --agent codex` driven over stdio, not a Codex process; Alice's session is a synthetic transcript in Claude Code's file shape.
 
 ## 2. The second person's first minute (fit to user)
 
@@ -159,7 +165,7 @@ Ranked: relaypoint, nextleg, passdown, staffel, trailnote, passel.
 | 3. Product-market fit | 2 | 2 | No new user evidence. |
 | 4. Technical innovation | 6 | 6 | Unchanged features; the new part is the proof harness (packed install, per-file digests on both sides, fingerprint read off the wire, a network-boundary negative with a control). |
 | 5. Performance | 8 | 8 | New numbers across namespaces: Bob's join 0.18–1.07 s, `baton_resume` 0.05–0.23 s, Alice's handoff with a session brief 0.23–1.4 s, the whole journey 30–100 s of which the image build and the stranger's deliberate timeouts are most. |
-| 6. Solving real problems | 6 | 7 | The core claim ("across machines") now holds across a real network boundary with the packaged install: code state (commit, staged, unstaged, untracked, binary) identical by an independent checksum, secrets and session internals stay home, TLS pinned, pickup back to the sender, both directions, and through an emulated NAT on a delayed, lossy link with a long-poll woken from behind it. Not yet: two kernels or physical machines, real Wi-Fi or the internet. |
+| 6. Solving real problems | 6 | 7 | The core claim ("across machines") now holds across a real network boundary with the packaged install: code state (commit, staged, unstaged, untracked, binary) identical by an independent checksum, secrets and session internals stay home, TLS pinned, pickup back to the sender, both directions, through an emulated NAT on a delayed, lossy link with a long-poll woken from behind it, and between macOS and Linux (two kernels) with exec bits, CRLF and non-ASCII names intact. Not yet: two physical devices, real Wi-Fi or the internet, Windows. |
 
 ## Gates
 

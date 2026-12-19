@@ -23,7 +23,9 @@ Proves: the printed link names the hub's bridge address and works from another n
 
 Also (added later the same night): a third person behind a NAT router on a third network, with netem delay and loss both ways, joins pinned, is woken on a long-poll she opened from behind the NAT, and resumes byte for byte.
 
-Does not prove: two kernels or two physical machines (the containers share the Docker VM's kernel), real Wi-Fi (client isolation), the internet (the NAT and loss are emulated with iptables and netem), clock skew, macOS or Windows on the receiving side, or a real Codex or Claude Code process (Bob's agent is `baton-mcp --agent codex` over stdio, driven by the script).
+And on a Mac, the host as a machine: a hub and a git origin on macOS on the Mac's LAN address, Alice on macOS and Bob in a Linux container, both directions, an executable bit, CRLF and a non-ASCII name intact: two kernels and two operating systems.
+
+Does not prove: two physical machines (the containers share the Docker VM's kernel; with the host, one computer), real Wi-Fi (client isolation), the internet (the NAT and loss are emulated with iptables and netem), clock skew, macOS or Windows on the receiving side, or a real Codex or Claude Code process (Bob's agent is `baton-mcp --agent codex` over stdio, driven by the script).
 
 ## Consequences
 

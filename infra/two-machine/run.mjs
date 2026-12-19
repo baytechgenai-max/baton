@@ -57,7 +57,8 @@
 // Everything is removed otherwise, also after a failure.
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { chmod, copyFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { createConnection, createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -150,6 +151,78 @@ function codexRollout(cwd, id) {
       .map((e) => JSON.stringify(e))
       .join('\n') + '\n'
   );
+}
+
+/** Run a command on the host; never throws. */
+function hostRun(cmd, args, { cwd, env } = {}) {
+  const started = performance.now();
+  return new Promise((resolve) => {
+    execFile(cmd, args, { cwd, env, timeout: 120_000, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
+      resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: stdout ?? '', stderr: stderr ?? String(err?.message ?? ''), ms: performance.now() - started });
+    });
+  });
+}
+
+/** The host's LAN IPv4 address, preferring en*, eth* and wl* interfaces (as `baton up` does). */
+function hostLanAddress() {
+  const found = [];
+  for (const [name, infos] of Object.entries(os.networkInterfaces())) {
+    for (const info of infos ?? []) {
+      if (info.internal || info.family !== 'IPv4' || info.address.startsWith('169.254.')) continue;
+      const rank = /^(en|eth|wl)/i.test(name) ? 0 : /^(utun|tun|tap|docker|br-|veth|vmnet|vboxnet|virbr|bridge|awdl|llw|gif|stf|anpi|ap\d|zt|tailscale|wg)/i.test(name) ? 2 : 1;
+      found.push({ address: info.address, rank });
+    }
+  }
+  found.sort((a, b) => a.rank - b.rank);
+  return found[0]?.address;
+}
+
+function canConnect(host, port) {
+  return new Promise((resolve) => {
+    const sock = createConnection({ host, port });
+    sock.once('connect', () => {
+      sock.destroy();
+      resolve(true);
+    });
+    sock.once('error', () => resolve(false));
+  });
+}
+
+function freePort(host) {
+  return new Promise((resolve, reject) => {
+    const srv = createServer();
+    srv.once('error', reject);
+    srv.listen(0, host, () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+/**
+ * One SHA-256 over every file a checkout has (tracked and untracked, .gitignore respected, `.env`
+ * left out): each name, whether it is executable, and its bytes. The same code runs on the host
+ * and in a container, so the two sides are compared by something that is not Baton.
+ */
+const DIGEST_JS = [
+  "import { execFileSync } from 'node:child_process';",
+  "import { createHash } from 'node:crypto';",
+  "import { readFileSync, statSync } from 'node:fs';",
+  'const dir = process.env.DIGEST_DIR;',
+  "const files = execFileSync('git', ['ls-files', '-z', '-c', '-o', '--exclude-standard'], { cwd: dir }).toString().split('\\0').filter((f) => f && f !== '.env').sort();",
+  "const h = createHash('sha256');",
+  "for (const f of files) { const p = dir + '/' + f; h.update(f + '\\0' + (statSync(p).mode & 0o111 ? 'x' : '-') + '\\0'); h.update(readFileSync(p)); h.update('\\0'); }",
+  "console.log(h.digest('hex'));",
+].join('\n');
+
+async function hostDigest(dir, env) {
+  const r = await hostRun(process.execPath, ['--input-type=module', '-e', DIGEST_JS], { env: { ...env, DIGEST_DIR: dir } });
+  return r.code === 0 ? r.stdout.trim() : '';
+}
+
+async function containerDigest(container, dir) {
+  const r = await docker(['exec', '-e', `DIGEST_DIR=${dir}`, container, 'node', '--input-type=module', '-e', DIGEST_JS]);
+  return r.code === 0 ? r.stdout.trim() : '';
 }
 
 /** Speak newline-delimited JSON-RPC to `baton-mcp` running inside a container. */
@@ -250,8 +323,11 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
     git: `${prefix}-git`,
     router: `${prefix}-router`,
     carol: `${prefix}-carol`,
+    linuxBob: `${prefix}-linuxbob`,
     stranger: `${prefix}-stranger`,
   };
+  /** Processes this run starts on the host itself (the macOS / Linux side of the host phase). */
+  const hostProcs = [];
   const cafeNet = `${prefix}-cafe`;
   const ctx = await mkdtemp(path.join(os.tmpdir(), 'baton-two-machine-'));
   const t0 = performance.now();
@@ -294,6 +370,7 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
       await run(c.alice, 'alice-laptop', net);
       await run(c.bob, 'bob-desktop', net);
       await run(c.stranger, 'stranger', otherNet);
+      await run(c.linuxBob, 'linux-bob', net);
       // Carol is in a cafe: her own network behind a NAT router, on a slow and lossy link.
       await run(c.router, 'cafe-router', net, [], ['--cap-add', 'NET_ADMIN', '--sysctl', 'net.ipv4.ip_forward=1']);
       await must('router joins the cafe network', docker(['network', 'connect', cafeNet, c.router]));
@@ -607,6 +684,12 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
       check('the router masqueraded Carol\'s connections (NAT counters above zero)', masq > 0, counters);
     });
 
+    // ---------------------------------------------------------------- the host itself as a machine
+    // On a Mac with colima or Docker Desktop the containers run in a Linux VM, so the host is a
+    // second kernel and OS (Darwin): Alice works on the host, Bob in a Linux container, the hub
+    // and the git host run on the host's LAN address. On a Linux host it is the same kernel.
+    await timed('host', () => hostPhase());
+
     // ---------------------------------------------------------------- the stranger
     await timed('stranger', async () => {
       const dns = await sh(c.stranger, 'getent hosts team-hub || echo none');
@@ -628,6 +711,14 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
     return finish();
   } finally {
     timings.total = Math.round(performance.now() - t0);
+    for (const proc of hostProcs) {
+      if (proc.exitCode === null && proc.signalCode === null) {
+        const exited = new Promise((resolve) => proc.once('exit', resolve));
+        proc.kill('SIGINT');
+        await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+        if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+      }
+    }
     if (keep) {
       log(`kept: containers and networks named ${prefix}*, image ${image}, build context ${ctx}`);
     } else {
@@ -636,6 +727,144 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
       await docker(['rmi', '-f', image]);
       await rm(ctx, { recursive: true, force: true });
     }
+  }
+
+  async function hostPhase() {
+    const lan = hostLanAddress();
+    const kernel = `${os.type()} ${os.release()}`;
+    evidence.host = { kernel, lan };
+    if (!lan) {
+      evidence.host.skipped = 'the host has no LAN IPv4 address';
+      return;
+    }
+    const base = path.join(ctx, 'host');
+    const app = path.join(base, 'install');
+    await mkdir(app, { recursive: true });
+    await writeFile(path.join(app, 'package.json'), '{"name":"two-machine-host","private":true}');
+    const pkgs = path.join(ctx, 'pkgs');
+    const tarballs = (await import('node:fs')).readdirSync(pkgs).filter((f) => f.endsWith('.tgz')).map((f) => path.join(pkgs, f));
+    const vendor = (await import('node:fs')).readdirSync(path.join(pkgs, 'vendor')).map((f) => path.join(pkgs, 'vendor', f));
+    const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    const installed = await hostRun(npm, ['install', '--offline', '--no-audit', '--no-fund', '--ignore-scripts', ...tarballs, ...vendor], { cwd: app });
+    if (!check('the packed packages install on the host too (offline)', installed.code === 0, installed.stderr)) return;
+    const binDir = path.join(app, 'node_modules', '.bin');
+    const person = (name) => {
+      const env = {};
+      for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && k !== 'CLAUDE_CONFIG_DIR' && k !== 'CODEX_HOME') env[k] = v;
+      const home = path.join(base, `home-${name}`);
+      return {
+        home,
+        env: {
+          ...env,
+          HOME: home,
+          USERPROFILE: home,
+          PATH: `${binDir}${path.delimiter}${env.PATH ?? ''}`,
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_AUTHOR_NAME: name,
+          GIT_AUTHOR_EMAIL: `${name}@example.invalid`,
+          GIT_COMMITTER_NAME: name,
+          GIT_COMMITTER_EMAIL: `${name}@example.invalid`,
+        },
+      };
+    };
+    const ops = person('ops');
+    const alice = person('alice');
+    for (const p of [ops, alice]) await mkdir(p.home, { recursive: true });
+
+    // The shared origin, served read-only by git daemon on the host's LAN address.
+    const gitBase = path.join(base, 'git');
+    await mkdir(gitBase, { recursive: true });
+    await hostRun('git', ['init', '--quiet', '--bare', '-b', 'main', path.join(gitBase, 'app.git')], { env: ops.env });
+    const seed = path.join(base, 'seed');
+    await hostRun('git', ['clone', '--quiet', path.join(gitBase, 'app.git'), seed], { env: ops.env });
+    await writeFile(path.join(seed, 'server.js'), 'listen(80);\n');
+    await writeFile(path.join(seed, 'README.md'), '# app\n');
+    await hostRun('git', ['add', '-A'], { cwd: seed, env: ops.env });
+    await hostRun('git', ['commit', '--quiet', '-m', 'base'], { cwd: seed, env: ops.env });
+    const pushed = await hostRun('git', ['push', '--quiet', 'origin', 'main'], { cwd: seed, env: ops.env });
+    const gitPort = await freePort(lan);
+    const daemon = spawn('git', ['daemon', '--reuseaddr', '--export-all', `--base-path=${gitBase}`, `--listen=${lan}`, `--port=${gitPort}`, gitBase], { env: ops.env, stdio: 'ignore' });
+    hostProcs.push(daemon);
+    const origin = `git://${lan}:${gitPort}/app.git`;
+    // git daemon takes a moment to listen.
+    for (let i = 0; i < 100 && !(await canConnect(lan, gitPort)); i++) await new Promise((r) => setTimeout(r, 100));
+
+    // The hub on the host, as its operator would start it.
+    const hub = spawn(path.join(binDir, 'baton'), ['up', 'crossos', '--tls', '--for', 'alice,bob', '--port', '0', '--mcp-port', '0', '--data', path.join(base, 'hub')], { env: ops.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    hostProcs.push(hub);
+    const printedHost = await new Promise((resolve) => {
+      let out = '';
+      const timer = setTimeout(() => resolve(out), 60_000);
+      hub.stdout.on('data', (d) => {
+        out += d;
+        if (out.includes('Ctrl-C stops the hub')) {
+          clearTimeout(timer);
+          resolve(out);
+        }
+      });
+      hub.once('exit', () => resolve(out));
+    });
+    const bobLine = /^\s+(baton join (https:\/\/\S+) --user bob --pin sha256:\S+)\s*$/m.exec(printedHost);
+    const aliceLineHost = /^\s+(baton join https:\/\/\S+ --user alice --pin sha256:\S+)\s*$/m.exec(printedHost)?.[1];
+    if (!check(`baton up --tls on the host (${kernel}) prints pinned lines that name its LAN address`, pushed.code === 0 && bobLine && aliceLineHost && new URL(bobLine[2]).hostname === lan, printedHost)) return;
+
+    // Alice on the host: an unpushed commit and changes that differ by OS: an executable script,
+    // CRLF line endings, a file name outside ASCII.
+    const aliceRepo2 = path.join(alice.home, 'app');
+    const ag = (...args) => hostRun('git', args, { cwd: aliceRepo2, env: alice.env });
+    const cloned = await hostRun('git', ['clone', '--quiet', origin, aliceRepo2], { env: alice.env });
+    if (!check('Alice clones the origin from the host\'s git daemon', cloned.code === 0, cloned.stderr)) return;
+    await ag('switch', '--quiet', '-c', 'feat/cross-os');
+    await writeFile(path.join(aliceRepo2, 'server.js'), 'listen(Number(process.env.PORT) || 8080);\n');
+    await ag('commit', '--quiet', '-am', 'port from env');
+    await writeFile(path.join(aliceRepo2, 'README.md'), '# app\n\nPORT chooses the port.\n');
+    await ag('add', 'README.md');
+    await writeFile(path.join(aliceRepo2, 'run.sh'), '#!/bin/sh\nexec node server.js\n');
+    await chmod(path.join(aliceRepo2, 'run.sh'), 0o755);
+    await writeFile(path.join(aliceRepo2, 'windows.txt'), 'line one\r\nline two\r\n');
+    await writeFile(path.join(aliceRepo2, 'caf\u00e9.md'), 'menu\n');
+    const joinedA = await hostRun(path.join(binDir, 'baton'), aliceLineHost.split(' ').slice(1), { env: alice.env });
+    check('Alice joins her host\'s hub with her printed line', joinedA.code === 0 && /certificate pinned/.test(joinedA.stdout), joinedA.stderr || joinedA.stdout);
+    const handed = await hostRun(path.join(binDir, 'baton'), ['handoff', '-m', 'Port from env; run.sh starts it. Check it on Linux.', '--to', 'bob', '--json'], { cwd: aliceRepo2, env: alice.env });
+    let sent;
+    try {
+      sent = JSON.parse(handed.stdout);
+    } catch {
+      sent = undefined;
+    }
+    check('Alice hands off from the host', handed.code === 0 && sent?.code_state?.commits === 1, handed.stderr || handed.stdout);
+    const aliceSum = await hostDigest(aliceRepo2, alice.env);
+
+    // Bob in a Linux container: the printed line, unchanged, and the clone it tells him to run.
+    const lb = c.linuxBob;
+    const bJoin = await ex(lb, bobLine[1].split(' '));
+    check(`Bob joins from a Linux container (${evidence.machines?.bob?.kernel ?? 'Linux'}) to the hub on the host`, bJoin.code === 0 && /certificate pinned/.test(bJoin.stdout), bJoin.stderr || bJoin.stdout);
+    const clone = /no clone yet: {2}(git clone \S+)/.exec(bJoin.stdout)?.[1];
+    check('his join names the origin on the host to clone', clone === `git clone ${origin}`, bJoin.stdout);
+    await must('linux bob clone', sh(lb, `git config --global user.name Bob && git config --global user.email bob@example.invalid && cd /root && ${clone ?? `git clone ${origin}`} 2>&1`));
+    const res = await ex(lb, ['baton', 'resume', 'handoff/feat/cross-os'], { cwd: '/root/app' });
+    check('Bob resumes it on Linux byte for byte', res.code === 0 && /matches the sender's byte for byte/.test(res.stdout), res.stderr || res.stdout);
+    const bobSum = await containerDigest(lb, '/root/app');
+    check('independent digest (names, executable bits, bytes): Linux equals the host', aliceSum && aliceSum === bobSum, `${aliceSum} vs ${bobSum}`);
+    const modes = (await sh(lb, "cd /root/app && stat -c '%a' run.sh && od -An -c windows.txt | tr -s ' ' && ls caf*")).stdout;
+    check('run.sh is still executable, windows.txt keeps CR LF, café.md is there', /^755$/m.test(modes) && modes.includes('\\r \\n') && modes.includes('caf\u00e9.md'), modes);
+
+    // And back: Bob's change on Linux to Alice on the host.
+    await must('linux bob work', sh(lb, "cd /root/app && printf 'echo ok\\n' > check.sh && chmod +x check.sh && git add -A && git commit --quiet -m 'check script'"));
+    const back = await ex(lb, ['baton', 'handoff', '-m', 'check.sh added on Linux.', '--to', 'alice', '--json'], { cwd: '/root/app' });
+    let backName;
+    try {
+      backName = JSON.parse(back.stdout).artifact.name;
+    } catch {
+      backName = undefined;
+    }
+    const review = path.join(alice.home, 'review');
+    await hostRun('git', ['clone', '--quiet', origin, review], { env: alice.env });
+    const res2 = backName ? await hostRun(path.join(binDir, 'baton'), ['resume', backName], { cwd: review, env: alice.env }) : { code: 1, stdout: '', stderr: back.stderr };
+    check('Alice resumes Bob\'s Linux handoff on the host byte for byte', res2.code === 0 && /matches the sender's byte for byte/.test(res2.stdout), res2.stderr || res2.stdout);
+    const [a2, b2] = await Promise.all([hostDigest(review, alice.env), containerDigest(lb, '/root/app')]);
+    check('independent digest: the host equals Linux on the way back', a2 && a2 === b2, `${a2} vs ${b2}`);
+    evidence.host = { ...evidence.host, origin, hub: bobLine[2].replace(/#.*$/, '#t=...'), container_kernel: (await sh(lb, 'uname -sr')).stdout.trim(), digests: { there: aliceSum, back: a2 } };
   }
 
   function finish() {
