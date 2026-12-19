@@ -38,8 +38,8 @@ test('rename skips files that are not UTF-8 and symbolic links, and writes nothi
   // Tracked links: one to a file outside the repository, one named after the product.
   symlinkSync(outsideFile, path.join(repo, 'planted-link.md'));
   symlinkSync('README.md', path.join(repo, 'acorn-link.md'));
-  execFileSync('git', ['init', '-q'], { cwd: repo });
-  execFileSync('git', ['add', '-A'], { cwd: repo });
+  execFileSync('git', ['-c', 'init.defaultBranch=main', 'init', '-q'], { cwd: repo, stdio: 'ignore' });
+  execFileSync('git', ['add', '-A'], { cwd: repo, stdio: 'ignore' });
 
   const out = execFileSync(process.execPath, [script, 'walnut', '--root', repo, '--write'], { encoding: 'utf8' });
 
