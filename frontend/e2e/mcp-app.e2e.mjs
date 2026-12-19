@@ -97,11 +97,18 @@ try {
   const HANG_GUARD_MS = 120_000;
 
   // A host that never answers the handshake: after the 3 s deadline the frame says so and
-  // offers Retry, instead of waiting out the SDK's request timeout. The page's clock is
-  // fake and paused (Playwright installs it in the frame too), so the test moves time
-  // itself: nothing at 2,999 ms, the waiting state at 3,000 ms, whatever the machine's load.
-  // (Until 2026-12-19 this waited out the real deadline and asserted 2.5–8 s of wall time,
-  // which failed at load ~44–60 with 8.4 and 12.8 s.)
+  // offers Retry, instead of waiting out the SDK's request timeout (60 s). Checked without an
+  // upper wall-clock bound (it was 2.5-8 s, and failed at load ~44-60 with 8.4 and 12.8 s):
+  // - not before the deadline: at least 3 s pass between starting the page (before the view
+  //   boots and sets its timer) and the waiting state; a timer never fires early, so load
+  //   cannot break this, only lengthen it;
+  // - the deadline, not the SDK's timeout: that one would end the attempt and show "could not
+  //   connect", not "has not answered", so the text tells the two paths apart.
+  // The deadline's arithmetic is unit-tested with injected timers (test/connect.test.ts).
+  // A paused Playwright clock was tried here first: in this sandboxed srcdoc frame its timers
+  // were not always installed before the view's boot under load, so it is used only for the
+  // standalone page below, which is a top-level document.
+  // It runs in its own page alongside the main flow and is checked at the end.
   const silentPage = await browser.newPage({ viewport: { width: 960, height: 700 } });
   silentPage.setDefaultTimeout(HANG_GUARD_MS);
   const silentProblems = [];
@@ -109,36 +116,21 @@ try {
   silentPage.on('console', (m) => {
     if (m.type() === 'error') silentProblems.push(`console: ${m.text()}`);
   });
-  await silentPage.clock.install({ time: new Date('2026-12-19T00:00:00Z') });
-  await silentPage.clock.pauseAt(new Date('2026-12-19T00:00:01Z'));
-  await silentPage.goto(`${base}/?silent`);
-  await silentPage.waitForSelector('iframe');
-  const silentFrame = await (await silentPage.$('iframe')).contentFrame();
-  // The gallery is drawn by the same synchronous boot that sets the deadline timer, so once it
-  // is there the timer is set, at the paused time.
-  await silentFrame.locator('[data-role="gallery"]').waitFor();
-  const waiting = silentFrame.locator('[data-role="empty"][data-state="unavailable"]');
-  const t0 = await silentFrame.evaluate(() => Date.now());
-  // Timers due at the same fake time fire in the order they were set: a sentinel set after the
-  // view's deadline timer fires after every view timer due by then.
-  const sentinel = async (ms) => {
-    await silentFrame.evaluate((ms) => {
-      window.__sentinel = false;
-      setTimeout(() => (window.__sentinel = true), ms);
-    }, ms);
-    await silentPage.clock.runFor(ms);
-    await silentFrame.waitForFunction(() => window.__sentinel === true);
-  };
-  await sentinel(2999);
-  assert.equal(await waiting.count(), 0, 'no waiting state before the 3 s deadline');
-  await sentinel(1);
-  await waiting.waitFor();
-  assert.equal(await silentFrame.evaluate(() => Date.now()) - t0, 3000, 'the waiting state came at the deadline (the clock is paused)');
-  assert.ok((await waiting.textContent()).includes('has not answered'), await waiting.textContent());
-  assert.equal(await silentFrame.locator('[data-action="retry-connect"]').count(), 1);
-  assert.equal(await silentFrame.locator('[data-role="status-action"]').textContent(), 'Retry');
-  assert.deepEqual(silentProblems, []);
-  await silentPage.close();
+  const silentCheck = (async () => {
+    const started = performance.now();
+    await silentPage.goto(`${base}/?silent`);
+    await silentPage.waitForSelector('iframe');
+    const silentFrame = await (await silentPage.$('iframe')).contentFrame();
+    const waiting = silentFrame.locator('[data-role="empty"][data-state="unavailable"]');
+    await waiting.waitFor();
+    return {
+      waited: performance.now() - started,
+      text: await waiting.textContent(),
+      retries: await silentFrame.locator('[data-action="retry-connect"]').count(),
+      action: await silentFrame.locator('[data-role="status-action"]').textContent(),
+    };
+  })();
+  silentCheck.catch(() => {}); // awaited, and its failure reported, at the end
 
   const page = await browser.newPage({ viewport: { width: 960, height: 700 } });
   page.setDefaultTimeout(HANG_GUARD_MS);
@@ -331,9 +323,13 @@ try {
   for (let i = 0; i < 101; i++) await alice.publish({ name: `queue/${i}.md`, content: `# job ${i}\n`, to: 'bob' });
   await frame.locator('input[type=search]').fill('');
   await frame.locator('[data-role="tab"][data-view="inbox"]').click();
+  // Wait for each state rather than reading it once: the search's 220 ms refresh and the tab
+  // click can land in either order on a loaded machine. (2026-12-19, load ~65: the note read
+  // "Showing the newest 100 artifacts.", the All view's wording, once.)
+  await frame.locator('[data-role="tab"][data-view="inbox"][aria-pressed="true"]').waitFor();
   await frame.waitForFunction(() => document.querySelector('[data-role="inbox-count"]')?.textContent === '101');
+  await frame.waitForFunction(() => document.querySelector('[data-role="cap-note"]')?.textContent?.trim() === 'Showing the newest 100 of 101.');
   assert.equal(await frame.locator('[data-role="artifact-item"]').count(), 100);
-  assert.equal((await frame.locator('[data-role="cap-note"]').textContent()).trim(), 'Showing the newest 100 of 101.');
 
   // A failed call reaches the view as an error result (text, no structuredContent). The view
   // says what failed and offers Retry; the list on screen stays, and Retry loads it again.
@@ -377,6 +373,15 @@ try {
 
   assert.deepEqual(directProblems, []);
   await direct.close();
+
+  // The silent host, started at the beginning.
+  const silent = await silentCheck;
+  assert.ok(silent.waited >= 3000, `the waiting state came ${Math.round(silent.waited)} ms after the page started, before the 3 s deadline`);
+  assert.ok(silent.text.includes('has not answered'), silent.text);
+  assert.equal(silent.retries, 1);
+  assert.equal(silent.action, 'Retry');
+  assert.deepEqual(silentProblems, []);
+  await silentPage.close();
 
   assert.deepEqual(problems, []);
   console.log(`MCP App e2e: ok (${calls.length} tool calls through the host; screenshot in docs/mcp-app.png)`);
