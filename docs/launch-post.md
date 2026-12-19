@@ -1,6 +1,6 @@
 # Baton: hand artifacts to the next agent
 
-> **[OWNER: before posting]** Draft, not posted. Before it goes out: make the repository public and replace `<repository-url>`; decide the npm name (`baton`, `baton-mcp`, `baton-cli`, `baton-ai` and `batonhq` are taken on npm by other projects, see `key_decisions/2026-12-15-010-npm-name-clash.md`); fill in your own experience in the Hacker News comment below; re-check the test counts and the CI run against the commit you post. Facts below as of 2026-12-15.
+> **[OWNER: before posting]** Draft, not posted. Before it goes out: make the repository public and replace `<repository-url>`<!-- name-clash -->; decide the npm name (`baton`, `baton-mcp`, `baton-cli`, `baton-ai` and `batonhq` are taken on npm by other projects, see `key_decisions/2026-12-15-010-npm-name-clash.md`)<!-- /name-clash -->; fill in your own experience in the Hacker News comment below; re-check the test counts and the CI run against the commit you post. Facts below as of 2026-12-15.
 
 Your Claude Code session writes a plan. A teammate's Codex, on another laptop, is supposed to implement step 1. How does the plan get there?
 
@@ -67,7 +67,7 @@ npm run demo -- --open
 
 For a shared deployment, `docs/hosting.md` has recipes for a VPS with Docker Compose and Caddy, Fly.io and Render. The public compose overlay keeps the hub and the MCP gateway on loopback and terminates HTTPS at the proxy; set `BATON_ADMIN_TOKEN` so strangers cannot create spaces.
 
-MCP clients get a config snippet from `node code/dist/cli.js mcp-config --client claude-code` (also `codex`, `cursor`, `vscode`). The CLI runs from the checkout; it is not the `baton` package on npm. The snippet contains no token; the token lives in `~/.baton/config.json` with mode 0600. The MCP server is tested with the MCP SDK's client over stdio and HTTP; it has not yet been run inside Claude Code, Codex, Cursor or VS Code themselves.
+MCP clients get a config snippet from `node code/dist/cli.js mcp-config --client claude-code` (also `codex`, `cursor`, `vscode`). The CLI runs from the checkout.<!-- name-clash --> It is not the `baton` package on npm.<!-- /name-clash --> The snippet contains no token; the token lives in `~/.baton/config.json` with mode 0600. The MCP server is tested with the MCP SDK's client over stdio and HTTP; it has not yet been run inside Claude Code, Codex, Cursor or VS Code themselves.
 
 ## What I want to know
 

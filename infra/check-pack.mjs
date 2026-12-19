@@ -49,11 +49,12 @@ const AUTHOR = 'Baton contributors';
 /**
  * Files a package is useless without that no entry point names. The UIs are copied in by
  * the root build's bundle step (infra/bundle-ui.mjs), so a package built on its own
- * would otherwise pack fine and serve no web UI or in-chat gallery.
+ * would otherwise pack fine and serve no web UI or in-chat gallery. Keyed by workspace
+ * directory, so a package rename (scripts/rename.mjs, an npm scope) cannot skip the check.
  */
 const REQUIRED = {
-  'baton-hub': ['dist/ui/index.html'],
-  'baton-agent': ['dist/ui/mcp-app.html', 'skills/baton/SKILL.md'],
+  backend: ['dist/ui/index.html'],
+  code: ['dist/ui/mcp-app.html', 'skills/baton/SKILL.md'],
 };
 
 const problems = [];
@@ -83,7 +84,7 @@ function checkPackage(ws) {
   const pkg = manifests[ws];
   const [info] = JSON.parse(execFileSync(npm, ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
   const files = new Set(info.files.map((f) => f.path));
-  for (const required of ['package.json', 'README.md', 'LICENSE', ...(REQUIRED[pkg.name] ?? [])]) {
+  for (const required of ['package.json', 'README.md', 'LICENSE', ...(REQUIRED[ws] ?? [])]) {
     if (!files.has(required)) fail(pkg.name, `${required} is not in the tarball`);
   }
   if (files.has('LICENSE') && !readFileSync(path.join(dir, 'LICENSE')).equals(license)) fail(pkg.name, 'LICENSE differs from the repository LICENSE');

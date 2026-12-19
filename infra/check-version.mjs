@@ -16,11 +16,13 @@ const read = (rel) => JSON.parse(readFileSync(path.join(root, rel), 'utf8'));
 const problems = [];
 
 const version = read('package.json').version;
+// Read, not hard-coded, so a rename or an npm scope (scripts/rename.mjs) keeps this check meaningful.
+const protocolName = read('protocol/package.json').name;
 for (const ws of ['protocol', 'backend', 'frontend', 'code']) {
   const pkg = read(`${ws}/package.json`);
   if (pkg.version !== version) problems.push(`${ws}/package.json is ${pkg.version}, the root is ${version}`);
-  const pinned = pkg.dependencies?.['baton-protocol'];
-  if (pinned !== undefined && pinned !== version) problems.push(`${ws}/package.json pins baton-protocol ${pinned}, not ${version}`);
+  const pinned = pkg.dependencies?.[protocolName];
+  if (pinned !== undefined && pinned !== version) problems.push(`${ws}/package.json pins ${protocolName} ${pinned}, not ${version}`);
 }
 
 let changelog = '';

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DIRS = ['infra', 'data', 'frontend/e2e', 'frontend/scripts', 'backend/scripts', 'code/scripts'];
+const DIRS = ['infra', 'data', 'frontend/e2e', 'frontend/scripts', 'backend/scripts', 'code/scripts', 'scripts'];
 
 const files = DIRS.flatMap((dir) =>
   readdirSync(path.join(root, dir))

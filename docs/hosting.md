@@ -28,6 +28,31 @@ npm run demo -- --open      # throwaway hub, seeded space, opens in your browser
 For a hub that keeps its data, run `npm run hub` (data in `./data/hub`) and
 create a space with `node code/dist/cli.js init 'my team'`.
 
+### On a LAN, over HTTPS, without a proxy
+
+`node code/dist/cli.js up 'my team' --tls` serves the hub (port 8787) and the MCP
+endpoint (8788) over HTTPS with a self-signed ECDSA certificate that the hub makes
+on first start and keeps in `<data>/tls/` (`cert.pem`, and `key.pem` with mode
+0600; default data directory `~/.baton/hub`). It is valid for 825 days and is
+replaced a week before it expires; `baton up` says so when that happens, and the
+line has to be handed out again.
+
+The printed line for the second machine ends in `--pin sha256:<fingerprint>`.
+That machine's client accepts exactly that certificate: no certificate authority,
+no hostname check, so a DHCP address change does not break it. Anything else is
+refused after the TLS handshake and before the request (with the token) is sent.
+To check by hand: `openssl x509 -in ~/.baton/hub/tls/cert.pem -noout -fingerprint -sha256`.
+
+Limits, on purpose (decision 013 in `key_decisions/`):
+
+- Browsers show a certificate warning. Compare the fingerprint the browser shows
+  with the printed one before continuing.
+- Agents with nothing installed (Claude Code's `--transport http`, Codex `url =`)
+  cannot pin a certificate, so `baton up --tls` does not print those snippets.
+  The second machine runs `baton join ... --pin ...` and uses its own `baton-mcp`.
+  For zero-install remote agents, use a real certificate (the recipes below).
+- To start over with a new certificate, stop the hub and delete `<data>/tls/`.
+
 ## 2. A public deployment on a VPS (recommended)
 
 You need a Linux host with Docker and a DNS name pointing at it, with ports 80

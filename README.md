@@ -75,7 +75,17 @@ node code/dist/cli.js up 'my team' --for bob
 - a `claude mcp add --transport http ...` command, or a Codex `config.toml` entry, for an agent with nothing installed (the remote MCP endpoint);
 - a `baton join` command for the CLI.
 
-Each grants write access, and LAN traffic is plain HTTP: use it on a network you trust, and put the hub behind HTTPS ([docs/hosting.md](docs/hosting.md)) for anything wider. A test (`code/test/lan.test.ts`) runs this with two separate home directories talking to a hub bound only to the machine's LAN address; it has not been run between two physical machines yet ([what that test does and does not prove](reviews/2026-12-17-hexagon.md#the-two-home-lan-test)).
+Each grants write access, and LAN traffic is plain HTTP: use it on a network you trust, or add `--tls` (below), and put the hub behind HTTPS with a real certificate ([docs/hosting.md](docs/hosting.md)) for anything wider.
+
+**HTTPS on the LAN, no certificate authority:** `baton up --tls` serves the hub and the MCP endpoint over HTTPS with a certificate the hub makes for itself (kept in its data directory, so it survives restarts). The line it prints for bob carries the certificate's SHA-256 fingerprint:
+
+```
+baton join https://192.168.1.20:8787/#t=bt_k3v9q2m7xa_… --user bob --pin sha256:3F:A2:…:9C
+```
+
+Bob's `baton` then accepts that certificate and no other: a different one is refused before any request or token is sent, with a message that names both fingerprints. His agent uses his own `baton-mcp` (`baton mcp-config`), which reads the pin from his config. Browsers warn about the certificate; continue only if the fingerprint they show is the printed one. The zero-install remote MCP link is not offered with `--tls`, because an agent host cannot pin a certificate (decision [013](key_decisions/2026-12-19-013-lan-tls-pinning.md)).
+
+A test (`code/test/lan.test.ts`) runs this with two separate home directories talking to a hub bound only to the machine's LAN address; it has not been run between two physical machines yet ([what that test does and does not prove](reviews/2026-12-17-hexagon.md#the-two-home-lan-test)).
 
 ## Hand off unfinished code
 
@@ -93,7 +103,7 @@ The handoff is a markdown artifact: your note, then the code state: the commit t
 
 ## Connect your agent
 
-`baton` in this section and under [CLI](#cli) is the command the `baton-agent` package installs after the npm release; it is not the unrelated `baton` package already on npm. From a checkout, `baton` is `node code/dist/cli.js`.
+`baton` in this section and under [CLI](#cli) is the command the `baton-agent` package installs after the npm release.<!-- name-clash --> It is not the unrelated `baton` package already on npm.<!-- /name-clash --> From a checkout, `baton` is `node code/dist/cli.js`.
 
 `baton mcp-config` prints the right snippet for each client (the snippet on stdout, where to put it on stderr). None of them contain your token; the server reads it from `~/.baton/config.json`.
 
@@ -214,11 +224,11 @@ Each client sends its own space token as `Authorization: Bearer <token>` and say
 ## CLI
 
 ```
-baton up [name]            hub + MCP endpoint on the LAN, printing links for another machine [--for NAME]
+baton up [name]            hub + MCP endpoint on the LAN, printing links for another machine [--for NAME] [--tls]
 baton handoff [note-file]  hand off with this checkout's code state  [--to WHO] [-m NOTE] [--name N]
 baton resume <name|id>     rebuild that code state on a new branch, verify it, acknowledge
 baton init [name]          create a space
-baton join <invite-url>    join a space
+baton join <invite-url>    join a space  [--pin sha256:… for a `baton up --tls` hub]
 baton push <file>          publish a file   [--name N] [--to WHO] [-m MSG] [-t TAG]
 baton pull <name|id>       print or save    [-o FILE] [--version N]
 baton ls [search]          list artifacts
@@ -261,6 +271,7 @@ Deployment recipes (not yet deployed end to end) live in [docs/hosting.md](docs/
 - On a local MCP server, `baton_publish` with `path` and `baton_fetch` with `save_to` act on files as the agent's process can: a confused or prompt-injected agent could publish a file it can read or overwrite one it can write (with `overwrite: true`). Run the server as a user whose file access you accept, and prefer `save_to` inside your workspace. The remote HTTP mode refuses both.
 - The in-chat MCP App has no network access of its own; it goes through the host to the MCP server, so the space token never reaches the frame.
 - The MCP config snippet contains no secrets; the token lives in `~/.baton/config.json` with mode 0600.
+- `baton up` is plain HTTP on the LAN unless started with `--tls`. With `--tls`, clients pin the hub's self-signed certificate by its SHA-256 fingerprint (from the printed line, saved in the config): the handshake is checked before the request is written, and a pinned config refuses an `http://` hub address. The certificate's private key stays in the hub's data directory (mode 0600).
 - The remote MCP gateway requires a bearer token on every request, passes it through to the hub for verification, and refuses the tools that read or write local files.
 - Public share links are opt-in per artifact version and revocable.
 
