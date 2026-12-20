@@ -1,8 +1,8 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
-// Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes) and an OpenCode
-// session, written where those agents keep them (under a sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME,
-// BATON_CURSOR_DIR, GEMINI_CLI_HOME and XDG_DATA_HOME), in the shapes the real agents write
-// (see code/test/session-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
+// Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
+// session and a GitHub Copilot CLI session, written where those agents keep them (under a sandbox's
+// CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME and COPILOT_HOME), in
+// the shapes the real agents write (see code/test/session-fixtures.ts, opencode-fixtures.ts and copilot-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
 // it reads a real session.
 //
 // Used by infra/try-handoff.mjs (`npm run try`) and infra/export-demo.mjs (`npm run demo:static`).
@@ -314,4 +314,39 @@ function sqliteWriter() {
     return undefined;
   }
   return (file, sql) => void execFileSync('sqlite3', [file], { input: `PRAGMA journal_mode = WAL;\n${sql}\n`, stdio: ['pipe', 'ignore', 'inherit'] });
+}
+
+/**
+ * A short GitHub Copilot CLI session for `cwd` under `copilotHome` ($COPILOT_HOME, else ~/.copilot), as
+ * Copilot CLI 1.0 keeps it (see code/test/copilot-fixtures.ts): `session-state/<id>/events.jsonl` and
+ * `workspace.yaml`. An update_todo checklist, an edit of greet.js, two runs of test.js with the exit
+ * code Copilot CLI records (one fails), a run moved to the background, and an ask_user the person skipped.
+ */
+export async function writeCopilotSession(copilotHome, cwd) {
+  const id = '7d3e9b10-5c2a-4f81-9e6d-3a0b8c4f2e17';
+  let t = Date.now() - 40_000;
+  let n = 0;
+  const lines = [];
+  const push = (type, data) => lines.push({ type, data, id: `ev-${++n}`, timestamp: new Date((t += 2000)).toISOString(), parentId: n > 1 ? `ev-${n - 1}` : null });
+  const call = (name, args, done) => {
+    const toolCallId = `toolu_${name}_${n}`;
+    push('assistant.message', { messageId: `m${n}`, content: '', toolRequests: [{ toolCallId, name, arguments: args, type: 'function' }] });
+    push('tool.execution_start', { toolCallId, toolName: name, arguments: args });
+    push('tool.execution_complete', { toolCallId, ...done });
+  };
+  const ok = (text, more = {}) => ({ success: true, result: { content: text, detailedContent: text }, ...more });
+  push('session.start', { sessionId: id, version: 1, producer: 'copilot-agent', copilotVersion: '1.0.62', startTime: new Date(t).toISOString(), context: { cwd, gitRoot: cwd, branch: 'main' } });
+  push('user.message', { content: 'Make greet() ignore spaces around GREETING.' });
+  call('update_todo', { todos: '- [x] Trim GREETING in greet.js\n- [~] Cover GREETING=" hi " in test.js' }, ok('TODO list updated'));
+  call('edit', { path: path.join(cwd, 'greet.js'), old_str: 'process.env.GREETING ||', new_str: 'process.env.GREETING?.trim() ||' }, ok('File greet.js updated with changes.'));
+  call('bash', { command: 'GREETING=hi node test.js', mode: 'sync' }, ok('', { shellExecution: { exitCode: 0 } }));
+  call('bash', { command: "GREETING=' hi ' node test.js", mode: 'sync' }, ok('<shellId: 2 completed with exit code 1>'));
+  call('bash', { command: 'npm run e2e', mode: 'async', detach: true }, ok('<command started in background with shellId: 3>'));
+  call('ask_user', { question: 'Should test.js trim GREETING too?', choices: ['Yes', 'No'] }, ok('User skipped question'));
+  const dir = path.join(copilotHome, 'session-state', id);
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, 'events.jsonl');
+  await writeFile(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  await writeFile(path.join(dir, 'workspace.yaml'), `id: ${id}\ncwd: ${JSON.stringify(cwd)}\nname: Trim GREETING\nuser_named: false\n`);
+  return file;
 }

@@ -11,6 +11,7 @@ import type { RunningHub } from 'baton-hub';
 import { LEAKS, claudeSession, codexExecSession, cursorSession, geminiSession, writeClaude, writeCodex, writeCursor, writeGemini } from './session-fixtures.js';
 import { programArgs } from './entry.js';
 import { openCodeV1Story, writeOpenCodeStorage } from './opencode-fixtures.js';
+import { COPILOT_ID, copilotStory, writeCopilotSession } from './copilot-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -36,7 +37,7 @@ const clients: Client[] = [];
 function homeEnv(home: string, user: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'].includes(k)) env[k] = v;
+    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'].includes(k)) env[k] = v;
   }
   return {
     ...env,
@@ -491,6 +492,63 @@ test('OpenCode on one machine, no hub: its session handed to Claude Code as olga
   const next = await baton(olga, 'olga', ['--user', 'olga', '--machine', 'o1', 'handoff', '--from-session', 'opencode', '--yes', '--json'], repo);
   assert.equal(next.code, 0, next.stderr);
   assert.ok(!JSON.parse(next.stdout).code_state.files.includes('AGENTS.md'), next.stdout);
+});
+
+test('Copilot CLI on one machine, no hub: its session handed to Codex as cleo/copilot with exit codes, and a Claude Code session handed to Copilot CLI as an instructions file kept out of git', async () => {
+  const cleo = path.join(dir, 'home-cleo');
+  await mkdir(cleo, { recursive: true });
+  const repo = await clone(cleo, 'cleo', 'app');
+  await writeFile(path.join(repo, 'src', 'config.js'), 'export const port = () => Number(process.env.PORT ?? 8080);\n');
+  // Copilot CLI's log of the session, where it keeps them: ~/.copilot/session-state/<id>/ (no COPILOT_HOME here).
+  await writeCopilotSession(path.join(cleo, '.copilot'), COPILOT_ID, copilotStory(repo), repo);
+
+  const sent = await baton(cleo, 'cleo', ['--user', 'cleo', '--machine', 'c1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Copilot CLI session 4f7c2a91 \(2026-12-20 10:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /\*\*Commands whose last run failed:\*\*\n\n- `npm test` \(exit 1\)\n- `npx tsc --noEmit` \(exit 2\)/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Copilot CLI\):\*\*\n\n- `npm run e2e`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by cleo\/copilot@c1 .*\| to: codex/);
+  assert.match(sent.stdout, /brief: prompts left out, 3 plan step\(s\), \d+ file\(s\), 2 failing command\(s\), 2 open question\(s\)/);
+
+  const codex = await baton(cleo, 'cleo', ['--user', 'cleo', '--machine', 'c1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as cleo\/codex@c1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Copilot CLI session/);
+  assert.match(codex.stdout, /1\. \[completed\] Read PORT in src\/server\.js\n2\. \[in_progress\] Update the server tests/);
+  assert.match(codex.stdout, /`src\/config\.js` \(created\)/);
+  assert.match(codex.stdout, /- `npx tsc --noEmit` \(exit 2\)/);
+  assert.match(codex.stdout, /- `npm run build` \(outcome not recorded by Copilot CLI\)/);
+  assert.match(codex.stdout, /- Should PORT=0 pick a free port\?/);
+  for (const leak of [...LEAKS, 'LEAK-SIDECHAIN', 'LEAK-PERSON']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to Copilot CLI: a Claude Code session, handed over by name; the brief goes where Copilot CLI reads custom instructions.
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  await writeClaude(path.join(cleo, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  const toCopilot = await baton(cleo, 'cleo', ['--user', 'cleo', '--machine', 'c1', 'handoff', '--from-session', 'claude-code', '--to', 'copilot', '--yes', '-m', 'Over to Copilot CLI.'], repo);
+  assert.equal(toCopilot.code, 0, toCopilot.stderr);
+  assert.match(toCopilot.stdout, /handoff\/main v2 .* by cleo\/claude-code@c1 .*\| to: copilot/);
+  const before = git(cleo, 'cleo', repo, 'status', '--porcelain');
+  const picked = await baton(cleo, 'cleo', ['--user', 'cleo', '--machine', 'c1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as cleo\/copilot@c1/);
+  assert.match(picked.stdout, /Brief written to \.github\/instructions\/baton-handoff\.instructions\.md for Copilot CLI \(a custom instructions file for every file, applyTo "\*\*"; listed in \.git\/info\/exclude, so never committed or handed on\)\. This repository's own AGENTS\.md is left as it is: Copilot CLI reads them together\./);
+  assert.match(picked.stdout, /Next: start Copilot CLI \(copilot\) in this folder/);
+  const md = await readFile(path.join(repo, '.github', 'instructions', 'baton-handoff.instructions.md'), 'utf8');
+  assert.match(md, /^---\napplyTo: "\*\*"\n---\n\n<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Copilot CLI\n/);
+  assert.match(md, /Handoff note from cleo\/claude-code@c1:\n\n> Over to Copilot CLI\./);
+  assert.match(md, /Recreate them with update_todo/);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  assert.equal(git(cleo, 'cleo', repo, 'status', '--porcelain'), before, 'the instructions file is not a change git sees');
+  // --agent copilot on an older handoff rewrites the brief in place; the exclude line is added once; JSON names the file.
+  const again = await baton(cleo, 'cleo', ['--user', 'cleo', '--machine', 'c1', 'resume', 'handoff/main', '--version', '2', '--agent', 'copilot', '--json'], repo);
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(JSON.parse(again.stdout).rule, path.join(await realpath(repo), '.github', 'instructions', 'baton-handoff.instructions.md'));
+  const exclude = await readFile(path.join(repo, '.git', 'info', 'exclude'), 'utf8');
+  assert.equal(exclude.split('\n').filter((l) => l === '/.github/instructions/baton-handoff.instructions.md').length, 1);
+  // The brief never travels: the next handoff's code state does not carry it.
+  const next = await baton(cleo, 'cleo', ['--user', 'cleo', '--machine', 'c1', 'handoff', '--from-session', 'copilot', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('baton-handoff')), next.stdout);
 });
 
 test('a hub named but no space for it: handoff fails before the brief, and says how to start one', async () => {

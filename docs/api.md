@@ -134,7 +134,7 @@ The `baton-mcp` server exposes the same operations as tools, so an agent needs n
 | Field | Meaning |
 | --- | --- |
 | `v` | `1` |
-| `agent` | `claude-code`, `codex`, `cursor`, `gemini` or `opencode`: whose session it was (a receiver older than Cursor, Gemini CLI or OpenCode support finds no brief in such a handoff; the code state still resumes) |
+| `agent` | `claude-code`, `codex`, `cursor`, `gemini`, `opencode` or `copilot`: whose session it was (a receiver older than Cursor, Gemini CLI, OpenCode or Copilot CLI support finds no brief in such a handoff; the code state still resumes) |
 | `session`, `started`, `ended` | session id (up to 100 characters) and its time span (ISO, UTC) |
 | `target` | the receiving agent the sender named (`--to`) |
 | `goal`, `latest` | the first prompt and the latest one (if different), up to 2,000 characters each; only when the sender passed `--prompts` (`buildBrief(rec, { prompts: true })`); otherwise absent and `prompts_omitted: true` |
@@ -142,7 +142,7 @@ The `baton-mcp` server exposes the same operations as tools, so an agent needs n
 | `plan`, `plan_tool` | up to 40 `{ step, status }` (`pending`, `in_progress`, `completed`) and the tool they came from |
 | `files`, `files_outside` | up to 60 `{ path, change }` (`edited`, `created`, `deleted`), relative to the repository; files outside it are only counted |
 | `failed` | up to 5 `{ command, exit? }`: commands whose most recent run failed |
-| `unrecorded` | up to 10 command lines run whose outcome the session's record does not hold (Cursor's: its transcript has no tool results; Gemini CLI's when it kept a run's output without the exit code, or the run went to the background; OpenCode's for a background run, a process it lost, or a run the session ended during), each once; absent when there are none. Shown as "outcome not recorded by Cursor" (or Gemini CLI, or OpenCode), never as passed or failed |
+| `unrecorded` | up to 10 command lines run whose outcome the session's record does not hold (Cursor's: its transcript has no tool results; Gemini CLI's when it kept a run's output without the exit code, or the run went to the background; OpenCode's for a background run, a process it lost, or a run the session ended during; Copilot CLI's for a run with no result, cut off on resume, still running or stopped), each once; absent when there are none. Shown as "outcome not recorded by Cursor" (or Gemini CLI, OpenCode, Copilot CLI), never as passed or failed |
 | `questions` | up to 5 open questions the agent asked |
 | `masked`, `truncated` | how many secrets were masked; whether anything was cut to fit (32 KB in all) |
 

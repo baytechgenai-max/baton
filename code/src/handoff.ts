@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
@@ -308,16 +308,18 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * Code sets `CLAUDECODE=1`; Codex sets `CODEX_THREAD_ID` (and `CODEX_SANDBOX`,
  * `CODEX_SANDBOX_NETWORK_DISABLED` when it runs a command in its sandbox); Gemini CLI sets
  * `GEMINI_CLI=1` (its shell tool's documentation); OpenCode sets `OPENCODE=1` for the commands it
- * runs (1.x `packages/opencode/src/index.ts`, 2.x `packages/core/src/tool/plugin/shell.ts`).
+ * runs (1.x `packages/opencode/src/index.ts`, 2.x `packages/core/src/tool/plugin/shell.ts`);
+ * Copilot CLI sets `COPILOT_CLI=1` in its shells' environment (`@github/copilot@1.0.62` `app.js`).
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
-export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | undefined {
-  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode')[] = [];
+export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | undefined {
+  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot')[] = [];
   if (env.CLAUDECODE === '1') found.push('claude-code');
   if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED) found.push('codex');
   if (env.GEMINI_CLI === '1') found.push('gemini');
   if (env.OPENCODE === '1') found.push('opencode');
+  if (env.COPILOT_CLI === '1') found.push('copilot');
   return found.length === 1 ? found[0] : undefined;
 }
 
@@ -336,6 +338,11 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
   if (format === 'opencode') {
     if (callingAgent(env) === 'opencode') return 'The brief is in OpenCode\'s instructions now: AGENTS.md is read again with your next message; a file named in opencode.json is read once OpenCode starts again.';
     return 'Next: start OpenCode in this folder: it reads the brief with its instructions (AGENTS.md, and the files opencode.json names). Delete the file once the work is picked up.';
+  }
+  if (format === 'copilot') {
+    // GitHub's documentation: instruction files changed during a session are read when it is resumed or a new one starts.
+    if (callingAgent(env) === 'copilot') return `The brief is in Copilot CLI's custom instructions now (${COPILOT_INSTRUCTIONS}): it is read when a session starts, so run /new (or exit and copilot --continue), or read the file now.`;
+    return `Next: start Copilot CLI (copilot) in this folder: it reads the brief with its custom instructions (/instructions lists them). Delete ${COPILOT_INSTRUCTIONS} once the work is picked up.`;
   }
   if (callingAgent(env)) return undefined;
   const [agent, file] = format === 'claude-code' ? ['Claude Code', 'CLAUDE.md'] : ['Codex', 'AGENTS.md'];
@@ -549,6 +556,49 @@ export async function writeOpenCodeInstructions(repoDir: string, text: string): 
   }
   const todo = `add "${HANDOFF_FILE}" to "instructions" in opencode.json (e.g. "instructions": ["${HANDOFF_FILE}"]), or paste the brief into your first message`;
   return { file, via: 'instructions', excluded, beside, todo };
+}
+
+export interface CopilotInstructionsResult {
+  /** The file the brief is in ({@link COPILOT_INSTRUCTIONS}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** The repository's own instruction files the brief sits beside (Copilot CLI reads them all). */
+  beside: string[];
+}
+
+/** The instruction files Copilot CLI reads at the top of a checkout, as GitHub's documentation lists them. */
+const COPILOT_OWN = ['.github/copilot-instructions.md', 'AGENTS.md', 'CLAUDE.md', '.claude/CLAUDE.md', 'GEMINI.md'];
+
+/**
+ * Write the brief, in the Copilot CLI format, where Copilot CLI reads custom instructions
+ * ({@link COPILOT_INSTRUCTIONS}, frontmatter `applyTo: "**"`), and keep it out of git (`info/exclude`,
+ * as for Cursor, Gemini CLI and OpenCode). Copilot CLI combines every instruction file it finds, and
+ * every release reads each `.github/instructions/*.instructions.md` beside the others, so a
+ * repository's own `.github/copilot-instructions.md`, AGENTS.md, CLAUDE.md, GEMINI.md and its other
+ * `.instructions.md` files are neither changed nor displaced. A file of that name that git tracks,
+ * or one Baton did not write (no {@link HANDOFF_MARK} in its first lines), is left alone (an error says so).
+ */
+export async function writeCopilotInstructions(repoDir: string, text: string): Promise<CopilotInstructionsResult> {
+  const repo = await topOf(repoDir);
+  const file = path.join(repo, ...COPILOT_INSTRUCTIONS.split('/'));
+  if (await tracked(repo, COPILOT_INSTRUCTIONS)) {
+    throw new Error(`${COPILOT_INSTRUCTIONS} is tracked by git in this repository; Baton does not overwrite it. The brief is printed below instead.`);
+  }
+  const existing = await readFile(file, 'utf8').catch(() => undefined);
+  if (existing !== undefined && !existing.split('\n').slice(0, 8).includes(HANDOFF_MARK)) {
+    throw new Error(`${COPILOT_INSTRUCTIONS} is already here and Baton did not write it; Baton does not overwrite it. The brief is printed below instead.`);
+  }
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
+  const excluded = await excludeFromGit(repo, COPILOT_INSTRUCTIONS, 'The handoff brief `baton resume` writes for Copilot CLI (never committed)');
+  const beside: string[] = [];
+  for (const rel of COPILOT_OWN) {
+    // A brief Baton wrote for another agent (AGENTS.md for OpenCode, GEMINI.md) is not the repository's own.
+    const own = await readFile(path.join(repo, ...rel.split('/')), 'utf8').catch(() => undefined);
+    if (own !== undefined && !own.startsWith(HANDOFF_MARK)) beside.push(rel);
+  }
+  return { file, excluded, beside };
 }
 
 const AGENT_NAME = /^[A-Za-z0-9][\w.-]{0,39}$/;
