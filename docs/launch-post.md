@@ -105,10 +105,10 @@ If you try it, the useful bug report is the workflow that broke, not the missing
 
 > I built Baton, a self-hosted space for passing artifacts between agents and people. Publish a plan/diff/CSV/binary from Claude Code, address it to a teammate's Codex (`bob/codex`), and they see it in their inbox and acknowledge it. Every artifact records user, agent and machine. It can also hand a Claude Code session to Codex and back, with a short brief and the code checked byte for byte (`npm run try` shows it in a sandbox). There is a web gallery and an in-chat MCP App (tested through the official App Bridge and in MCP Inspector and Open WebUI; not yet inside Claude, ChatGPT or VS Code).
 >
-> A 45-second read-only replay (a Claude Code session handed to Codex, then the space) is at https://baton-hub-demo.pages.dev/, the source is at https://github.com/baytechgenai-max/baton, and `npm run try` / `npm run demo` run from a clone; it is early software (0.1.0, single-writer hub, self-declared identity), and I would rather hear which workflow breaks than which feature is missing.
+> A one-minute read-only replay (a Claude Code session handed to Codex with no server running, then a teammate and the space) is at https://baton-hub-demo.pages.dev/, the source is at https://github.com/baytechgenai-max/baton, and `npm run try` / `npm run demo` run from a clone; it is early software (0.1.0, single-writer hub, self-declared identity), and I would rather hear which workflow breaks than which feature is missing.
 
 **X:**
 
 > Baton 0.1: a self-hosted handoff space for agents and people.
 > Publish a plan from an agent, address it to `bob/codex` on another machine, see it picked up. Hand a Claude Code session to Codex and back. Markdown/diffs/CSV/binaries, versions, an MCP App gallery for chat (not yet inside Claude or ChatGPT).
-> 45-second replay: https://baton-hub-demo.pages.dev/ · source: https://github.com/baytechgenai-max/baton (`npm run try` after the build) — limits and build notes in the repo. MIT.
+> One-minute replay: https://baton-hub-demo.pages.dev/ · source: https://github.com/baytechgenai-max/baton (`npm run try` after the build) — limits and build notes in the repo. MIT.
