@@ -220,3 +220,60 @@ export async function writeCodex(codexHome: string, id: string, text: string): P
   await writeFile(file, text);
   return file;
 }
+
+/**
+ * A Cursor agent transcript for `cwd` (the editor's Agent and `cursor-agent` write the same shape):
+ * `{ role, message: { content: [text | tool_use] } }` lines and `turn_ended`, with the tools as real
+ * transcripts call them (StrReplace, Write, ApplyPatch, Delete, Read, Grep, Shell, CreatePlan,
+ * TodoWrite with merge, AskQuestion). No tool results, as in Cursor's own files.
+ */
+export function cursorSession(cwd: string, outside = '/elsewhere/notes.txt'): string {
+  const user = (text: string, ...more: string[]) => ({ role: 'user', message: { content: [{ type: 'text', text }, ...more.map((t) => ({ type: 'text', text: t }))] } });
+  const assistant = (...content: unknown[]) => ({ role: 'assistant', message: { content } });
+  const text = (t: string) => ({ type: 'text', text: t });
+  const use = (name: string, input: unknown) => ({ type: 'tool_use', name, input });
+  const file = (p: string) => path.join(cwd, p);
+  return jsonl([
+    user(
+      '<timestamp>Saturday, Dec 19, 2026, 5:00 PM (UTC+8)</timestamp>\n<user_query>\nAdd a --port flag to the server, default 8080, and make the tests pass.\n</user_query>',
+      '<attached_files>\nLEAK-REMINDER: the open editor tabs Cursor attaches\n</attached_files>',
+    ),
+    assistant(text('LEAK-AGENT-CHATTER: I will plan this first.'), use('CreatePlan', {
+      name: 'Port flag',
+      overview: 'LEAK-AGENT-CHATTER overview',
+      plan: 'LEAK-AGENT-CHATTER plan body',
+      todos: [
+        { id: 'cli', content: 'Parse --port in the CLI' },
+        { id: 'tests', content: 'Update the server tests' },
+        { id: 'docs', content: 'Document --port in README.md' },
+      ],
+    })),
+    assistant(use('TodoWrite', { merge: true, todos: [{ id: 'cli', status: 'completed' }, { id: 'tests', status: 'in_progress' }] })),
+    assistant(use('Read', { path: file('src/server.js') }), use('Grep', { pattern: 'listen', path: cwd })),
+    assistant(use('StrReplace', { path: file('src/server.js'), old_string: 'listen(80);', new_string: 'LEAK-FILE-BODY listen(port());' })),
+    assistant(use('Write', { path: file('src/port.js'), contents: 'LEAK-FILE-BODY\nexport const port = () => 8080;\n' })),
+    assistant(use('ApplyPatch', '*** Begin Patch\n*** Add File: test/port.test.js\n+LEAK-FILE-BODY\n*** End Patch')),
+    assistant(use('Delete', { path: file('old.js') })),
+    assistant(use('Shell', { command: 'npm test', description: 'Run the tests', working_directory: cwd, block_until_ms: 30000 })),
+    assistant(use('Shell', { command: 'export API_TOKEN=abc123secretvalue && npm run e2e', description: 'e2e' })),
+    assistant(use('Shell', { command: 'npm test', description: 'Run the tests again' })),
+    assistant(use('Write', { path: outside, contents: 'LEAK-FILE-BODY' })),
+    assistant(use('TodoWrite', { merge: true, todos: [{ id: 'flaky', content: 'Fix the flaky retry test', status: 'cancelled' }] })),
+    assistant(text('LEAK-AGENT-CHATTER: the tests ran.')),
+    { type: 'turn_ended', status: 'success' },
+    user('<timestamp>Saturday, Dec 19, 2026, 5:20 PM (UTC+8)</timestamp>\n<user_query>\nNow make it work on Windows too.\n</user_query>'),
+    assistant(use('AskQuestion', { title: 'Port', questions: [{ id: 'q1', prompt: 'Should --port accept 0 for a random port?', options: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }] }] })),
+    assistant(text('Port 8080 stays the default. Which README section should document --port?')),
+    { type: 'turn_ended', status: 'aborted' },
+  ]);
+}
+
+/** Where Cursor files a transcript for the workspace folder `cwd` under its data folder `cursorDir` (~/.cursor). */
+export async function writeCursor(cursorDir: string, cwd: string, id: string, text: string): Promise<string> {
+  const project = cwd.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const folder = path.join(cursorDir, 'projects', project, 'agent-transcripts', id);
+  await mkdir(folder, { recursive: true });
+  const file = path.join(folder, `${id}.jsonl`);
+  await writeFile(file, text);
+  return file;
+}

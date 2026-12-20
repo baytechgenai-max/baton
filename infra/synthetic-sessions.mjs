@@ -1,7 +1,7 @@
-// Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript and a
-// Codex rollout, written where those agents keep them (under a sandbox's CLAUDE_CONFIG_DIR and
-// CODEX_HOME), in the shapes the real agents write (see code/test/session-fixtures.ts). No real
-// agent runs and no real account is used; `baton handoff --from-session` reads these files the way
+// Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
+// Codex rollout and a Cursor agent transcript, written where those agents keep them (under a
+// sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME and BATON_CURSOR_DIR), in the shapes the real agents write
+// (see code/test/session-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
 // it reads a real session.
 //
 // Used by infra/try-handoff.mjs (`npm run try`) and infra/export-demo.mjs (`npm run demo:static`).
@@ -99,4 +99,48 @@ export async function writeCodexRollout(codexHome, cwd) {
   const dir = path.join(codexHome, 'sessions', String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0'));
   await mkdir(dir, { recursive: true });
   await writeFile(path.join(dir, `rollout-${day.toISOString().slice(0, 19).replace(/:/g, '-')}-${id}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+}
+
+/**
+ * A short Cursor agent transcript for `cwd` under `cursorDir` (what BATON_CURSOR_DIR points at; Cursor's
+ * own is ~/.cursor), filed as Cursor files them: projects/<folder>/agent-transcripts/<id>/<id>.jsonl,
+ * <folder> being the workspace path with each run of other characters than letters and digits turned
+ * into one "-". The shape Cursor writes (see cursorSession in code/test/session-fixtures.ts): role and
+ * message.content lines with text and tool_use parts, `turn_ended`, and no tool results: a prompt with
+ * Cursor's <timestamp> and <user_query>, a TodoWrite to-do list, a Write, two Shell runs and an open question.
+ */
+export async function writeCursorSession(cursorDir, cwd) {
+  const id = '3c5d7e9f-1a2b-4c3d-8e4f-5a6b7c8d9e0f';
+  const now = new Date(Date.now() - 60_000);
+  // Cursor's own wording, e.g. "Sunday, Dec 20, 2026, 4:29 PM (UTC)" (written out, not left to the locale).
+  const weekday = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][now.getUTCDay()];
+  const month = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][now.getUTCMonth()];
+  const day = `${weekday}, ${month} ${now.getUTCDate()}, ${now.getUTCFullYear()}`;
+  const clock = `${now.getUTCHours() % 12 || 12}:${String(now.getUTCMinutes()).padStart(2, '0')} ${now.getUTCHours() < 12 ? 'AM' : 'PM'}`;
+  const user = (text) => ({ role: 'user', message: { content: [{ type: 'text', text }] } });
+  const assistant = (...content) => ({ role: 'assistant', message: { content } });
+  const use = (name, input) => ({ type: 'tool_use', name, input });
+  const lines = [
+    user(`<timestamp>${day}, ${clock} (UTC)</timestamp>\n<user_query>\nDocument GREETING in README.md and check the tests still pass.\n</user_query>`),
+    assistant(
+      { type: 'text', text: 'I will add a README section first.' },
+      use('TodoWrite', {
+        merge: false,
+        todos: [
+          { id: 'readme', content: 'Mention GREETING in README.md', status: 'in_progress' },
+          { id: 'empty', content: 'Decide what an empty GREETING means', status: 'pending' },
+        ],
+      }),
+    ),
+    assistant(use('Write', { path: path.join(cwd, 'README.md'), contents: '# greeter\n\nSet GREETING to change the greeting.\n' })),
+    assistant(use('TodoWrite', { merge: true, todos: [{ id: 'readme', status: 'completed' }, { id: 'empty', status: 'in_progress' }] })),
+    assistant(use('Shell', { command: 'node test.js', description: 'Run the test', working_directory: cwd })),
+    assistant(use('Shell', { command: 'GREETING= node test.js', description: 'Run it with an empty GREETING', working_directory: cwd })),
+    assistant({ type: 'text', text: 'README.md documents GREETING now. Should an empty GREETING fall back to hello?' }),
+    { type: 'turn_ended', status: 'success' },
+  ];
+  const project = cwd.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const dir = path.join(cursorDir, 'projects', project, 'agent-transcripts', id);
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, `${id}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
 }

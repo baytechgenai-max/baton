@@ -11,9 +11,9 @@ import type { ArtifactMeta } from './client.js';
 import { configPath, hubConfigured, loadConfig, parseInvite, writeConfigFile } from './config.js';
 import { fetchLocal, findLocal, listLocal, listLocalArtifacts, localDir, localLine, markSent, resumeLocal, saveLocal } from './local.js';
 import { createInterface } from 'node:readline/promises';
-import { buildBrief, formatBrief, formatFor, parseBrief, renderBriefSection, sessionSpan } from './brief.js';
+import { BRIEF_FORMATS, CURSOR_RULE, buildBrief, formatBrief, formatFor, knownAgent, parseBrief, renderBriefSection, sessionSpan } from './brief.js';
 import type { BriefFormat } from './brief.js';
-import { briefNextStep, captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary } from './handoff.js';
+import { briefNextStep, captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary, writeCursorRule } from './handoff.js';
 import type { CodeState } from './handoff.js';
 import { AGENT_LABEL, findSessions, pickSession, readSession } from './session.js';
 import { joinSnippets, up } from './up.js';
@@ -45,13 +45,16 @@ const HELP = [
   '  committed, seen from every worktree of it, no daemon. With a hub, it goes to the space.',
   '  handoff [note-file]    hand off with this checkout\'s code state: unpushed commits and uncommitted',
   '                         changes as patches  [--to WHO] [-m NOTE] [--name N] [--repo DIR] [--local]',
-  '                         --from-session [latest|ID|claude-code|codex|FILE.jsonl]: add a brief from your',
-  '                         Claude Code or Codex session (plan, files, failed commands, open questions);',
-  '                         then --to names the receiving agent (codex|claude-code) [--to-user bob]',
+  '                         --from-session [latest|ID|claude-code|codex|cursor|FILE.jsonl]: add a brief',
+  '                         of your Claude Code, Codex or Cursor session (plan, files, commands, open questions;',
+  '                         latest = the newest of the three, an agent name = that agent\'s newest); then',
+  '                         --to names the receiving agent (codex|claude-code|cursor) [--to-user bob]',
   '                         [--prompts] also send your first and latest prompt (left out by default)',
   '                         [-y, --yes] publish without asking',
   '  resume [name|id]       rebuild that code state here on a new branch and acknowledge the handoff',
-  '                         [--repo DIR] [--branch NAME] [--format codex|claude-code] for the brief;',
+  '                         [--repo DIR] [--branch NAME] [--format codex|claude-code|cursor] for the brief;',
+  '                         as Cursor (--agent cursor, or a handoff --to cursor) the brief is also written',
+  '                         to .cursor/rules/baton-handoff.mdc, a rule Cursor applies to every chat (kept out of git);',
   '                         in the very folder it came from: checks the files, rebuilds nothing.',
   '                         No name: the newest handoff waiting in this repository. [--local]',
   '                         [--list] the handoffs kept in this repository, waiting and picked up',
@@ -76,6 +79,20 @@ const HELP = [
   `Config file: ${configPath()} (override with BATON_CONFIG).`,
   'Environment: BATON_HUB, BATON_TOKEN, BATON_USER, BATON_AGENT, BATON_MACHINE, BATON_PIN.',
 ].join('\n');
+
+/**
+ * The brief for Cursor goes where Cursor reads project rules ({@link CURSOR_RULE}); the line that
+ * says so. When it cannot be written (a tracked file of that name), the line says why: the brief is
+ * printed all the same.
+ */
+async function cursorRule(repoDir: string, text: string): Promise<{ file?: string; line: string }> {
+  try {
+    const { file, excluded } = await writeCursorRule(repoDir, text);
+    return { file, line: `Brief written to ${CURSOR_RULE} for Cursor (a rule applied to every chat${excluded ? '; listed in .git/info/exclude, so never committed or handed on' : ''}).` };
+  } catch (err) {
+    return { line: `warning: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
 
 /** `--from-session` may be given without a value (it means `latest`). */
 function withSessionDefault(argv: string[]): string[] {
@@ -481,8 +498,8 @@ async function main(): Promise<void> {
         const root = [captured.root ?? repo, repo];
         const session = await pickSession(await findSessions(root), fromSession, repo);
         const rec = await readSession(session);
-        // The receiving agent: --to, or by default the other of the two.
-        const target = values.to ?? (session.agent === 'claude-code' ? 'codex' : 'claude-code');
+        // The receiving agent: --to, or by default the other of Claude Code and Codex (from Cursor: Codex).
+        const target = values.to ?? (session.agent === 'codex' ? 'claude-code' : 'codex');
         // Published as the agent whose session this is (alice/claude-code), unless --agent or the config names one.
         if (!values.agent && ident.agent === 'cli') ident.agent = session.agent;
         brief = buildBrief(rec, { root, prompts: values.prompts === true, target, uncommitted: captured.state.files });
@@ -561,7 +578,7 @@ async function main(): Promise<void> {
     }
 
     case 'resume': {
-      if (values.format !== undefined && values.format !== 'codex' && values.format !== 'claude-code') throw new Error('--format must be codex or claude-code.');
+      if (values.format !== undefined && !(BRIEF_FORMATS as readonly string[]).includes(values.format)) throw new Error('--format must be codex, claude-code or cursor.');
       const repoDir = path.resolve(values.repo ?? '.');
       if (values.list) {
         const all = await listLocal(repoDir);
@@ -581,13 +598,15 @@ async function main(): Promise<void> {
           agentNamed: Boolean(values.agent),
         });
         const [first, ...more] = resumeSummary(`${r.handoff.name} v${r.handoff.version}`, r.from, r.result, r.captured.state.tree);
+        const rule = r.brief && r.format === 'cursor' ? await cursorRule(repoDir, r.text) : undefined;
         show(
-          { handoff: r.handoff, resume: r.result, ...(r.brief ? { brief: r.brief } : {}) },
+          { handoff: r.handoff, resume: r.result, ...(r.brief ? { brief: r.brief } : {}), ...(rule?.file ? { rule: rule.file } : {}) },
           [
             first!,
             ...more.map((l) => `  ${l}`),
             ...r.result.warnings.map((w) => `  warning: ${w}`),
             `  Pickup recorded as ${whoLabel(r.me)} in this repository (no hub), so ${r.from} sees it in \`baton resume --list\`.`,
+            ...(rule ? [`  ${rule.line}`] : []),
             ...(r.brief && r.format ? [briefNextStep(r.format)].filter((l): l is string => Boolean(l)).map((l) => `  ${l}`) : []),
             '',
             r.text,
@@ -609,20 +628,21 @@ async function main(): Promise<void> {
       const sent = handoffNote(a.content!);
       // The brief is written for the agent picking it up when that is known, as baton_resume does.
       const me = c.cfg.agent;
-      const format: BriefFormat = (values.format as BriefFormat | undefined) ?? formatFor(/^(claude|codex)/i.test(me) ? me : brief?.target);
+      const format: BriefFormat = (values.format as BriefFormat | undefined) ?? formatFor(knownAgent(me) ? me : brief?.target);
       const [first, ...more] = resumeSummary(`${a.name} v${a.version}`, whoLabel(a.author), result, captured.state.tree);
+      const text = brief ? formatBrief(brief, format, { from: whoLabel(a.author), note: sent, branch: result.branch, matches: result.matches, in_place: result.in_place }).trimEnd() : '';
+      const rule = brief && format === 'cursor' ? await cursorRule(path.resolve(values.repo ?? '.'), text) : undefined;
       show(
-        { artifact: acked, resume: result, ...(brief ? { brief } : {}) },
+        { artifact: acked, resume: result, ...(brief ? { brief } : {}), ...(rule?.file ? { rule: rule.file } : {}) },
         [
           first!,
           ...more.map((l) => `  ${l}`),
           ...result.warnings.map((w) => `  warning: ${w}`),
           `  Acknowledged as ${whoLabel(c.identity)}, so ${whoLabel(a.author)} sees the pickup.`,
+          ...(rule ? [`  ${rule.line}`] : []),
           ...(brief ? [briefNextStep(format)].filter((l): l is string => Boolean(l)).map((l) => `  ${l}`) : []),
           '',
-          ...(brief
-            ? [formatBrief(brief, format, { from: whoLabel(a.author), note: sent, branch: result.branch, matches: result.matches, in_place: result.in_place }).trimEnd()]
-            : ['The note:', '', sent]),
+          ...(brief ? [text] : ['The note:', '', sent]),
         ].join('\n'),
       );
       return;

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { formatBrief, formatFor, parseBrief } from './brief.js';
+import { formatBrief, formatFor, knownAgent, parseBrief } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 import type { ArtifactDetail, ArtifactMeta, ArtifactSummary, ListQuery } from './client.js';
 import { replaceFile } from './config.js';
@@ -250,7 +250,7 @@ export async function resumeLocal(
   const result = await resumeHandoff(repoDir, captured, branch, { fallbackCommitter: fallbackCommitter(me) });
   const handoff = await markPickedUp(repoDir, h.id, me, resumeAckNote(result));
   const from = label(h.from);
-  const format = o.format ?? formatFor(/^(claude|codex)/i.test(me.agent) ? me.agent : brief?.target);
+  const format = o.format ?? formatFor(knownAgent(me.agent) ? me.agent : brief?.target);
   const note = handoffNote(content);
   const text = brief
     ? formatBrief(brief, format, { from, note, branch: result.branch, matches: result.matches, in_place: result.in_place }).trimEnd()

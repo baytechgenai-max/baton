@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -8,7 +8,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { startHub } from 'baton-hub';
 import type { RunningHub } from 'baton-hub';
-import { LEAKS, claudeSession, codexExecSession, writeClaude, writeCodex } from './session-fixtures.js';
+import { LEAKS, claudeSession, codexExecSession, cursorSession, writeClaude, writeCodex, writeCursor } from './session-fixtures.js';
 import { programArgs } from './entry.js';
 
 /**
@@ -319,6 +319,66 @@ test('and back: a Codex session to Claude Code in the same folder, published as 
   const v1 = JSON.parse(history.stdout).versions[0];
   const pulled = await baton(erin, 'erin', ['pull', v1.id, '--json']);
   assert.deepEqual(JSON.parse(pulled.stdout).acks[0].by, { user: 'erin', agent: 'claude-code', machine: 'e1' });
+});
+
+test('Cursor on one machine, no hub: its session handed to Codex as gina/cursor, and a Claude Code session handed to Cursor as a .cursor rule kept out of git', async () => {
+  const gina = path.join(dir, 'home-gina');
+  await mkdir(gina, { recursive: true });
+  const repo = await clone(gina, 'gina', 'app');
+  await writeFile(path.join(repo, 'src', 'server.js'), 'listen(port());\n');
+  await writeFile(path.join(repo, 'src', 'port.js'), 'export const port = () => 8080;\n');
+  // Cursor's record of the chat, where Cursor keeps it: ~/.cursor/projects/<folder>/agent-transcripts/<id>/<id>.jsonl.
+  const id = 'dddd0000-1111-4222-8333-944445555666';
+  await writeCursor(path.join(gina, '.cursor'), repo, id, cursorSession(repo));
+  await writeClaude(path.join(gina, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+
+  // --from-session cursor names the source (the Claude Code transcript is the newest here).
+  const sent = await baton(gina, 'gina', ['--user', 'gina', '--machine', 'g1', 'handoff', '--from-session', 'cursor', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Cursor session dddd0000 \(2026-12-19 09:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Cursor\):\*\*/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by gina\/cursor@\S+ .*\| to: codex/);
+  assert.match(sent.stdout, /brief: prompts left out, 3 plan step\(s\), 4 file\(s\), 0 failing command\(s\), 2 open question\(s\)/);
+
+  const codex = await baton(gina, 'gina', ['--user', 'gina', '--machine', 'g1', 'resume', '--agent', 'codex'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /in place, on main\./);
+  assert.match(codex.stdout, /Pickup recorded as gina\/codex@/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Cursor session/);
+  assert.match(codex.stdout, /1\. \[completed\] Parse --port in the CLI\n2\. \[in_progress\] Update the server tests/);
+  assert.match(codex.stdout, /- `npm test` \(outcome not recorded by Cursor\)/);
+  assert.ok(!/\(exit \d+\)/.test(codex.stdout), 'no exit code is made up');
+  assert.match(codex.stdout, /- Should --port accept 0 for a random port\?/);
+  assert.ok(!codex.stdout.includes('.cursor/rules'), 'a Codex pickup writes no Cursor rule');
+  for (const leak of LEAKS) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to Cursor: the brief goes where Cursor reads project rules.
+  const toCursor = await baton(gina, 'gina', ['--user', 'gina', '--machine', 'g1', 'handoff', '--from-session', 'claude-code', '--to', 'cursor', '--yes', '-m', 'Over to Cursor.'], repo);
+  assert.equal(toCursor.code, 0, toCursor.stderr);
+  assert.match(toCursor.stdout, /handoff\/main v2 .* by gina\/claude-code@\S+ .*\| to: cursor/);
+  const before = git(gina, 'gina', repo, 'status', '--porcelain');
+  const picked = await baton(gina, 'gina', ['--user', 'gina', '--machine', 'g1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as gina\/cursor@/);
+  assert.match(picked.stdout, /Brief written to \.cursor\/rules\/baton-handoff\.mdc for Cursor \(a rule applied to every chat; listed in \.git\/info\/exclude, so never committed or handed on\)\./);
+  assert.match(picked.stdout, /Next: open this folder in Cursor/);
+  const rule = await readFile(path.join(repo, '.cursor', 'rules', 'baton-handoff.mdc'), 'utf8');
+  assert.match(rule, /^---\ndescription: Handoff from a Claude Code session, passed on by Baton\. [^\n]*\nalwaysApply: true\n---\n\n# \.cursor\/rules\/baton-handoff\.mdc: handoff from a Claude Code session\n/);
+  assert.match(rule, /Handoff note from gina\/claude-code@\S+:\n\n> Over to Cursor\./);
+  assert.match(rule, /## To-dos/);
+  assert.equal(git(gina, 'gina', repo, 'status', '--porcelain'), before, 'the rule is not a change git sees');
+  // A second pickup as Cursor rewrites it; the exclude line is added once.
+  const again = await baton(gina, 'gina', ['--user', 'gina', '--machine', 'g1', 'resume', 'handoff/main', '--version', '2', '--agent', 'cursor', '--json'], repo);
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(JSON.parse(again.stdout).rule, path.join(await realpath(repo), '.cursor', 'rules', 'baton-handoff.mdc'));
+  const exclude = await readFile(path.join(repo, '.git', 'info', 'exclude'), 'utf8');
+  assert.equal(exclude.split('\n').filter((l) => l === '/.cursor/rules/baton-handoff.mdc').length, 1);
+  // The rule never travels: the next handoff's code state does not carry it.
+  const next = await baton(gina, 'gina', ['--user', 'gina', '--machine', 'g1', 'handoff', '--from-session', 'cursor', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.startsWith('.cursor/')), next.stdout);
+  const list = await baton(gina, 'gina', ['--user', 'gina', '--machine', 'g1', 'resume', '--list'], repo);
+  assert.match(list.stdout, /handoff\/main v2 .*picked up by gina\/cursor@/);
 });
 
 test('a hub named but no space for it: handoff fails before the brief, and says how to start one', async () => {

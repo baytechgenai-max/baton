@@ -10,18 +10,25 @@ import { createInterface } from 'node:readline';
  * Claude Code keeps each session as JSONL under `~/.claude/projects/<folder>/<id>.jsonl`, where
  * `<folder>` is the working folder with every character that is not a letter or digit turned
  * into `-`. Codex keeps rollouts under `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, filed by
- * date; the first line (`session_meta`) names the folder.
+ * date; the first line (`session_meta`) names the folder. Cursor's agent (the editor's Agent and
+ * the `cursor-agent` CLI) keeps one transcript per chat under
+ * `~/.cursor/projects/<folder>/agent-transcripts/<id>/<id>.jsonl`, where `<folder>` is the
+ * workspace folder with each run of characters that are not letters or digits turned into one
+ * `-` (none at the ends); the transcript itself does not name the folder.
  *
  * What is read, and nothing else:
  * - the user's prompts (typed text only; harness notes such as `<system-reminder>`, command
  *   output and Codex's environment context are skipped);
  * - the plan or todo list: Claude Code's `TodoWrite` (and `TaskCreate` / `TaskUpdate`), Codex's
- *   `update_plan`; the last state wins;
+ *   `update_plan`, Cursor's `CreatePlan` and `TodoWrite` (merged by todo id); the last state wins;
  * - which files the edit tools changed (paths only, never the text written), and the files its
  *   successful shell commands wrote, as far as the command line shows (`sed -i`, `> file`, ...);
- * - shell command lines and whether each run failed (the exit code only, never the output);
- * - questions the agent asked: `AskUserQuestion` calls left unanswered, and question sentences
- *   in the agent's last message after the user's last prompt.
+ * - shell command lines and whether each run failed (the exit code only, never the output).
+ *   Cursor's transcript holds no tool results at all: its commands are kept with their outcome
+ *   marked as not recorded (never guessed), its edits are counted as made, and files its commands
+ *   may have written are not read off the command line (git's list of uncommitted files has them);
+ * - questions the agent asked: `AskUserQuestion` (Cursor: `AskQuestion`) calls left unanswered,
+ *   and question sentences in the agent's last message after the user's last prompt.
  * Never read into the brief: reasoning / thinking blocks, tool outputs, file contents, the
  * agent's other messages, images.
  *
@@ -31,12 +38,16 @@ import { createInterface } from 'node:readline';
  * `session_meta`, `turn_context`, `response_item` (`message`, `function_call`,
  * `custom_tool_call`, `local_shell_call` and their outputs) and `event_msg` (`user_message`,
  * `exec_command_end`, `item_completed` with `UserMessage`, `CommandExecution`, `FileChange`,
- * `AgentMessage`).
+ * `AgentMessage`); Cursor `{ role, message: { content: [text | tool_use] } }` lines and
+ * `turn_ended`, with the tools `StrReplace`, `Write`, `ApplyPatch`, `Delete`, `Shell`, `TodoWrite`,
+ * `CreatePlan` and `AskQuestion` (inputs as listed at {@link CursorSession}).
  */
 
-export type SessionAgent = 'claude-code' | 'codex';
+export type SessionAgent = 'claude-code' | 'codex' | 'cursor';
 
-export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex' };
+export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor'];
+
+export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor' };
 
 export type StepStatus = 'pending' | 'in_progress' | 'completed';
 
@@ -52,6 +63,8 @@ export interface CommandRun {
   command: string;
   failed: boolean;
   exit?: number;
+  /** The session's record does not hold how the run ended (Cursor keeps no tool results): `failed` says nothing. */
+  unrecorded?: boolean;
 }
 
 /** Everything a brief is built from, before paths are made relative and text is masked and capped. */
@@ -258,7 +271,8 @@ export function commandFiles(command: string, cwd = '.'): { path: string; change
 /** Add the files successful commands wrote, after what the edit tools recorded (which wins). */
 function addCommandFiles(rec: SessionRecord): void {
   for (const run of rec.commands) {
-    if (run.failed) continue;
+    // A run whose outcome is not recorded may have changed nothing: not guessed.
+    if (run.failed || run.unrecorded) continue;
     for (const f of commandFiles(run.command, rec.cwd ?? '.')) {
       const had = rec.files.get(f.path);
       if (f.change === 'deleted') rec.files.set(f.path, 'deleted');
@@ -623,9 +637,165 @@ export class CodexSession {
   }
 }
 
-/** Parse a whole session held in memory (tests, small files). */
-export function parseSession(agent: SessionAgent, text: string): SessionRecord {
-  const parser = agent === 'claude-code' ? new ClaudeSession() : new CodexSession();
+// ---------------------------------------------------------------------------------------------
+// Cursor
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/**
+ * Cursor's turn time: `<timestamp>Sunday, Dec 20, 2026, 7:05 PM (UTC+8)</timestamp>` at the start of
+ * a person's message (the weekday is optional; the zone may be `UTC-5`, `UTC+5:30` or `UTC`).
+ * Unix ms of that minute, or undefined when the text holds none.
+ */
+export function cursorTurnTime(text: string): number | undefined {
+  const m = /<timestamp>\s*(?:[A-Za-z]+,\s*)?([A-Za-z]{3,9})\.?\s+(\d{1,2}),\s*(\d{4}),?\s+(\d{1,2}):(\d{2})\s*([AaPp][Mm])\s*\(\s*(?:UTC|GMT)\s*(?:([+-])(\d{1,2})(?::?(\d{2}))?)?\s*\)\s*<\/timestamp>/.exec(text);
+  if (!m) return undefined;
+  const month = MONTHS.indexOf(m[1]!.slice(0, 3).toLowerCase());
+  if (month < 0) return undefined;
+  let hour = Number(m[4]) % 12;
+  if (m[6]!.toLowerCase() === 'pm') hour += 12;
+  const offset = m[7] ? (m[7] === '-' ? -1 : 1) * (Number(m[8]) * 60 + Number(m[9] ?? 0)) : 0;
+  const ms = Date.UTC(Number(m[3]), month, Number(m[2]), hour, Number(m[5])) - offset * 60_000;
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+/** The person's own words in a Cursor message: `<user_query>` when Cursor wraps them, else the plain text. */
+function cursorPrompt(text: string): string | undefined {
+  const query = /<user_query>([\s\S]*?)(?:<\/user_query>|$)/.exec(text);
+  const said = (query ? query[1]! : text.replace(/<timestamp>[\s\S]*?<\/timestamp>/g, '')).trim();
+  // Context Cursor attaches on its own (open files, rules, attachments) comes as tagged blocks.
+  if (!said || (!query && said.startsWith('<'))) return undefined;
+  return promptText(said);
+}
+
+/** Why a Cursor command's outcome is not in the brief. */
+export const CURSOR_NO_RESULT = "Cursor's transcript records the command, not its output or exit code";
+
+/**
+ * Cursor agent transcript, one line at a time ({@link line}, then {@link finish}). Its format is not
+ * documented; only this shape is read (checked read-only against local transcripts, counting entry,
+ * tool and field kinds only):
+ *
+ *     { "role": "user" | "assistant", "message": { "content": [ { "type": "text", "text" }
+ *                                                             | { "type": "tool_use", "name", "input" } ] } }
+ *     { "type": "turn_ended", "status": "success" | "error" | "aborted" }
+ *
+ * Tools read: `StrReplace` / `Write` / `Delete` `{ path, ... }` and `ApplyPatch` (the input is a
+ * `*** Begin Patch` envelope) for files; `Shell` `{ command, working_directory?, is_background? }`;
+ * `TodoWrite` `{ merge, todos: [{ id, content?, status }] }` (with `merge` the todos update the
+ * list by id) and `CreatePlan` `{ name, overview, plan, todos: [{ id, content }] }` for the plan;
+ * `AskQuestion` `{ title?, questions: [{ id, prompt, options }] }` for questions. There are no tool
+ * results: an edit is counted as made, a command's outcome is not known, and a question counts as
+ * answered once the agent went on to call another tool or the person wrote again.
+ */
+export class CursorSession {
+  readonly rec = emptyRecord('cursor');
+  private readonly todos = new Map<string, PlanStep>();
+  private readonly tools = new Set<string>();
+  private asks: string[] = [];
+  private lastAssistantText = '';
+
+  constructor(cwd?: string) {
+    if (cwd) this.rec.cwd = cwd;
+  }
+
+  line(text: string): void {
+    if (!text.includes('"user"') && !text.includes('"assistant"')) return;
+    let e: Record<string, unknown>;
+    try {
+      e = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (e.type !== undefined || (e.role !== 'user' && e.role !== 'assistant')) return;
+    const content = obj(e.message).content;
+    if (!Array.isArray(content)) return;
+    for (const b of content as unknown[]) {
+      const part = obj(b);
+      if (e.role === 'user') {
+        if (part.type === 'text' && typeof part.text === 'string') this.userText(part.text);
+      } else if (part.type === 'text' && typeof part.text === 'string') {
+        this.lastAssistantText = part.text;
+      } else if (part.type === 'tool_use') {
+        this.toolUse(str(part.name) ?? '', part.input);
+      }
+    }
+  }
+
+  private userText(text: string): void {
+    span(this.rec, cursorTurnTime(text.slice(0, 400)));
+    const said = cursorPrompt(text);
+    if (said === undefined) return;
+    this.rec.prompts.push(said);
+    this.asks = [];
+    this.lastAssistantText = '';
+  }
+
+  private file(p: string, change: FileChange): void {
+    const file = path.resolve(this.rec.cwd ?? '.', p);
+    const had = this.rec.files.get(file);
+    // Anything then deleted is deleted; created then edited stays created.
+    this.rec.files.set(file, change === 'deleted' ? 'deleted' : had === 'created' ? 'created' : change);
+  }
+
+  private toolUse(name: string, input: unknown): void {
+    this.rec.toolCalls++;
+    // The agent went on: whatever it asked before was answered (or set aside).
+    if (name !== 'AskQuestion') this.asks = [];
+    const given = obj(input);
+    if (name === 'StrReplace' || name === 'Write') {
+      const p = str(given.path);
+      if (p) this.file(p, 'edited');
+    } else if (name === 'Delete') {
+      const p = str(given.path);
+      if (p) this.file(p, 'deleted');
+    } else if (name === 'ApplyPatch') {
+      const patch = typeof input === 'string' ? input : (str(given.patch) ?? str(given.raw) ?? str(given.input) ?? '');
+      for (const f of patchFiles(patch)) this.file(f.path, f.change);
+    } else if (name === 'Shell') {
+      const command = str(given.command);
+      if (command) this.rec.commands.push({ command, failed: false, unrecorded: true });
+    } else if (name === 'TodoWrite' && Array.isArray(given.todos)) {
+      if (given.merge !== true) this.todos.clear();
+      this.mergeTodos(given.todos as unknown[]);
+      this.tools.add('TodoWrite');
+    } else if (name === 'CreatePlan') {
+      this.todos.clear();
+      this.mergeTodos(Array.isArray(given.todos) ? (given.todos as unknown[]) : []);
+      this.tools.add('CreatePlan');
+    } else if (name === 'AskQuestion' && Array.isArray(given.questions)) {
+      this.asks = (given.questions as unknown[]).flatMap((q) => (str(obj(q).prompt) ? [str(obj(q).prompt)!] : []));
+    }
+  }
+
+  private mergeTodos(list: unknown[]): void {
+    list.forEach((t, i) => {
+      const todo = obj(t);
+      const id = str(todo.id) ?? `#${this.todos.size + i}`;
+      const had = this.todos.get(id);
+      // A cancelled todo is no longer work to do.
+      if (todo.status === 'cancelled') {
+        this.todos.delete(id);
+        return;
+      }
+      const step = str(todo.content) ?? had?.step;
+      if (!step) return;
+      this.todos.set(id, { step, status: todo.status === undefined && had ? had.status : stepStatus(todo.status) });
+    });
+  }
+
+  finish(): SessionRecord {
+    const rec = this.rec;
+    rec.plan = [...this.todos.values()].map((t) => ({ ...t }));
+    if (rec.plan.length) rec.planTool = [...this.tools].join(' / ');
+    rec.questions = [...this.asks, ...questionsIn(this.lastAssistantText)].slice(-5);
+    return rec;
+  }
+}
+
+/** Parse a whole session held in memory (tests, small files). `cwd`: the folder a Cursor session ran in (its transcript does not say). */
+export function parseSession(agent: SessionAgent, text: string, cwd?: string): SessionRecord {
+  const parser = agent === 'claude-code' ? new ClaudeSession() : agent === 'codex' ? new CodexSession() : new CursorSession(cwd);
   for (const line of text.split('\n')) if (line.trim()) parser.line(line);
   return parser.finish();
 }
@@ -639,6 +809,8 @@ export interface SessionFile {
   file: string;
   /** Unix ms of the last write. */
   modified: number;
+  /** The folder the session ran in, when the file does not say (Cursor: the folder it is filed under). */
+  cwd?: string;
 }
 
 /** Claude Code's config folder: `$CLAUDE_CONFIG_DIR`, else `~/.claude`. */
@@ -649,6 +821,38 @@ export function claudeDir(env: NodeJS.ProcessEnv = process.env): string {
 /** Codex's home: `$CODEX_HOME`, else `~/.codex`. */
 export function codexDir(env: NodeJS.ProcessEnv = process.env): string {
   return env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex');
+}
+
+/**
+ * Cursor's data folder: `$BATON_CURSOR_DIR` (Baton's own setting, for tests and unusual installs;
+ * Cursor has none), else `~/.cursor`.
+ */
+export function cursorDir(env: NodeJS.ProcessEnv = process.env): string {
+  return env.BATON_CURSOR_DIR || path.join(env.HOME || os.homedir(), '.cursor');
+}
+
+/** The project folder name Cursor files a workspace folder's transcripts under. */
+export function cursorFolderName(dir: string): string {
+  return dir.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+/** Whether a file's first line is a Cursor transcript line: `{ role, message }` with no `type` (Claude Code's all carry one), or `turn_ended`. */
+async function isCursorFile(file: string): Promise<boolean> {
+  let handle: fs.FileHandle | undefined;
+  try {
+    handle = await fs.open(file, 'r');
+    const buf = Buffer.alloc(256 * 1024);
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+    const text = buf.subarray(0, bytesRead).toString('utf8');
+    const newline = text.indexOf('\n');
+    const e = obj(JSON.parse(newline >= 0 ? text.slice(0, newline) : text));
+    if (e.type === 'turn_ended') return true;
+    return e.type === undefined && (e.role === 'user' || e.role === 'assistant') && Object.keys(obj(e.message)).length > 0;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close();
+  }
 }
 
 /** The transcript folder name Claude Code uses for a working folder. */
@@ -733,8 +937,10 @@ async function jsonlFiles(dir: string, depth: number, out: string[] = []): Promi
 const MAX_CODEX_HEADS = 2000;
 
 /**
- * The Claude Code and Codex sessions that ran in `root` or a folder inside it, newest first.
- * Codex sub-agents' rollouts and Claude Code's sub-agent transcripts are not listed.
+ * The Claude Code, Codex and Cursor sessions that ran in `root` or a folder inside it, newest first.
+ * Codex sub-agents' rollouts and Claude Code's and Cursor's sub-agent transcripts are not listed.
+ * Cursor's transcripts do not name their folder, so only those filed under `root` itself are
+ * found (a Cursor workspace opened on a folder inside the repository is not).
  */
 export async function findSessions(root: string | string[], env: NodeJS.ProcessEnv = process.env): Promise<SessionFile[]> {
   const roots = folderAliases(root);
@@ -772,12 +978,38 @@ export async function findSessions(root: string | string[], env: NodeJS.ProcessE
     const id = h.id ?? /([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$/i.exec(file)?.[1] ?? path.basename(file, '.jsonl');
     found.push({ agent: 'codex', id, file, modified });
   }
+
+  // Cursor: agent-transcripts/<id>/<id>.jsonl in the project filed under the folder's name.
+  const cursorProjects = path.join(cursorDir(env), 'projects');
+  const seen = new Set<string>();
+  let available: string[] | undefined;
+  for (const root of roots) {
+    const name = cursorFolderName(root);
+    if (!name) continue;
+    let folder = path.join(cursorProjects, name, 'agent-transcripts');
+    let ids = await fs.readdir(folder).catch(() => null);
+    if (ids === null) {
+      // Letter case may differ (a Windows drive letter): look the name up once, ignoring case.
+      available ??= await fs.readdir(cursorProjects).catch(() => [] as string[]);
+      const match = available.find((n) => n.toLowerCase() === name.toLowerCase());
+      if (!match) continue;
+      folder = path.join(cursorProjects, match, 'agent-transcripts');
+      ids = await fs.readdir(folder).catch(() => [] as string[]);
+    }
+    for (const id of ids) {
+      const file = path.join(folder, id, `${id}.jsonl`);
+      if (seen.has(file)) continue;
+      seen.add(file);
+      const modified = await stamp(file);
+      if (modified !== null) found.push({ agent: 'cursor', id, file, modified, cwd: root });
+    }
+  }
   return found.sort((a, b) => b.modified - a.modified);
 }
 
 /**
- * Pick a session: `latest` (or nothing) = the newest; `claude-code` / `codex` = that agent's
- * newest; a path to a `.jsonl` file; or an id, or an id prefix of at least 4 characters.
+ * Pick a session: `latest` (or nothing) = the newest; `claude-code` / `codex` / `cursor` = that
+ * agent's newest; a path to a `.jsonl` file; or an id, or an id prefix of at least 4 characters.
  */
 export async function pickSession(sessions: SessionFile[], wanted: string | undefined, root: string): Promise<SessionFile> {
   // `root` only names the folder in messages.
@@ -787,16 +1019,18 @@ export async function pickSession(sessions: SessionFile[], wanted: string | unde
     const info = await fs.stat(file).catch(() => null);
     if (!info?.isFile()) throw new Error(`Session file not found: ${file}`);
     const h = await head(file);
+    if (!h && (await isCursorFile(file))) return { agent: 'cursor', id: path.basename(file, '.jsonl'), file, modified: info.mtimeMs, cwd: path.resolve(root) };
     return { agent: h?.codex ? 'codex' : 'claude-code', id: h?.id ?? path.basename(file, '.jsonl'), file, modified: info.mtimeMs };
   }
-  const pool = w === 'claude-code' || w === 'codex' ? sessions.filter((s) => s.agent === w) : sessions;
+  const agent = (SESSION_AGENTS as readonly string[]).includes(w) ? (w as SessionAgent) : undefined;
+  const pool = agent ? sessions.filter((s) => s.agent === agent) : sessions;
   if (pool.length === 0) {
     throw new Error(
-      `No ${w === 'codex' ? 'Codex' : w === 'claude-code' ? 'Claude Code' : 'Claude Code or Codex'} session found for ${path.basename(root)}. ` +
-        'Sessions are read from ~/.claude/projects and ~/.codex/sessions (or CLAUDE_CONFIG_DIR / CODEX_HOME); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file>.',
+      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex or Cursor'} session found for ${path.basename(root)}. ` +
+        'Sessions are read from ~/.claude/projects, ~/.codex/sessions and ~/.cursor/projects (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file>.',
     );
   }
-  if (w === 'latest' || w === 'claude-code' || w === 'codex') return pool[0]!;
+  if (w === 'latest' || agent) return pool[0]!;
   const matches = w.length >= 4 ? pool.filter((s) => s.id === w || s.id.startsWith(w)) : [];
   if (matches.length === 1) return matches[0]!;
   const list = pool.slice(0, 5).map((s) => `  ${s.id.slice(0, 8)}  ${AGENT_LABEL[s.agent]}  ${new Date(s.modified).toISOString().slice(0, 16).replace('T', ' ')}`).join('\n');
@@ -805,10 +1039,12 @@ export async function pickSession(sessions: SessionFile[], wanted: string | unde
 
 /** Read a session file, one line at a time (transcripts reach hundreds of MB). */
 export async function readSession(session: SessionFile): Promise<SessionRecord> {
-  const parser = session.agent === 'claude-code' ? new ClaudeSession() : new CodexSession();
+  const parser = session.agent === 'claude-code' ? new ClaudeSession() : session.agent === 'codex' ? new CodexSession() : new CursorSession(session.cwd);
   const lines = createInterface({ input: createReadStream(session.file, { encoding: 'utf8' }), crlfDelay: Infinity });
   for await (const line of lines) if (line) parser.line(line);
   const rec = parser.finish();
   rec.id ||= session.id;
+  // Cursor times each turn to the minute only: the session ran at least until its file was last written.
+  if (session.agent === 'cursor' && rec.start !== undefined && rec.end !== undefined && session.modified > rec.end) rec.end = session.modified;
   return rec;
 }

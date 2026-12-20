@@ -11,20 +11,24 @@
 // and back: Codex works on (its rollout goes where Codex keeps them, in the sandbox's CODEX_HOME), then
 //   4. baton handoff --from-session --yes -m   the newest session is now Codex's: sent as <you>/codex
 //   5. baton resume                            Claude Code, in the same folder: a CLAUDE.md brief for TodoWrite
+// and Cursor: its agent works on (its transcript goes where Cursor keeps them, in the sandbox's BATON_CURSOR_DIR), then
+//   6. baton handoff --from-session cursor ... the Cursor chat, named explicitly: sent as <you>/cursor, for Codex
+//   7. baton resume                            Codex, in the same folder: commands marked "outcome not recorded by Cursor"
+//   8. baton handoff --from-session codex --to cursor, then baton resume: the brief written as a Cursor project rule
 // Then a teammate's machine, which needs a hub: `baton up --local` on a free port stands in for it,
-//   6. baton handoff --from-session --yes -m   now published to the hub's space
-//   7. baton resume handoff/main               in a separate clone (another machine): rebuilt
-// Nothing touches your ~/.baton, ~/.claude, ~/.codex or git config, and nothing listens beyond 127.0.0.1.
+//   9. baton handoff --from-session codex ...  now published to the hub's space
+//  10. baton resume handoff/main               in a separate clone (another machine): rebuilt
+// Nothing touches your ~/.baton, ~/.claude, ~/.codex, ~/.cursor or git config, and nothing listens beyond 127.0.0.1.
 //
 //   npm run build && npm run try          (add -- --keep to keep the sandbox and print its path)
 //   node infra/try-handoff.mjs --cli <cli.js>   the same with another build of `baton`, such as the one
 //                                         an npx install from git put in npm's cache (infra/git-install-check.mjs)
 import { execFile, spawn } from 'node:child_process';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeClaudeSession, writeCodexRollout } from './synthetic-sessions.mjs';
+import { writeClaudeSession, writeCodexRollout, writeCursorSession } from './synthetic-sessions.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cliAt = process.argv.indexOf('--cli');
@@ -38,6 +42,8 @@ const env = {
   BATON_CONFIG: path.join(sandbox, 'baton', 'config.json'),
   CLAUDE_CONFIG_DIR: path.join(sandbox, 'claude'),
   CODEX_HOME: path.join(sandbox, 'codex'),
+  // Where Baton looks for Cursor's transcripts instead of ~/.cursor.
+  BATON_CURSOR_DIR: path.join(sandbox, 'cursor'),
   // A scratch identity for the scratch project's commits; your own git config is not read or changed.
   GIT_CONFIG_GLOBAL: path.join(sandbox, 'gitconfig'),
   GIT_CONFIG_NOSYSTEM: '1',
@@ -137,6 +143,29 @@ try {
   await baton('5. Claude Code, in the same folder:', ['resume'], project, /in place[\s\S]*as \S+\/claude-code@[\s\S]*# CLAUDE\.md: handoff from a Codex session[\s\S]*TodoWrite[\s\S]*\[ \] Decide what an empty GREETING means \(in progress\)[\s\S]*`test\.js` \(edited\)[\s\S]*`GREETING= node test\.js` \(exit 1\)[\s\S]*Should an empty GREETING fall back to hello\?/);
   await baton('   Both handoffs, as the project keeps them:', ['resume', '--list'], project, /handoff\/main v2 .*picked up by \S+\/claude-code@[\s\S]*handoff\/main v1 .*picked up by \S+\/codex@/);
 
+  // Cursor too: its agent works on in the same folder, and its chat goes to Codex.
+  await writeFile(path.join(project, 'README.md'), '# greeter\n\nSet GREETING to change the greeting.\n');
+  await writeCursorSession(env.BATON_CURSOR_DIR, project);
+  console.log(`\n   (Cursor's agent works on in ${path.basename(project)}/: it documents GREETING in README.md and runs the test; its chat transcript holds the commands, not their results.)`);
+  await baton(
+    '6. Cursor stops. `--from-session cursor` names the source (plain --from-session takes the newest of Claude Code, Codex and Cursor):',
+    ['handoff', '--from-session', 'cursor', '--yes', '-m', 'Over to Codex: does test.js pass, and what should an empty GREETING do?'],
+    project,
+    /handoff\/main v3 .* by \S+\/cursor@\S+ .*\| to: codex/,
+  );
+  await baton(
+    '7. Codex, in the same folder:',
+    ['resume'],
+    project,
+    /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from a Cursor session[\s\S]*1\. \[completed\] Mention GREETING in README\.md\n2\. \[in_progress\] Decide what an empty GREETING means[\s\S]*`README\.md` \(edited\)[\s\S]*- `node test\.js` \(outcome not recorded by Cursor\)\n- `GREETING= node test\.js` \(outcome not recorded by Cursor\)[\s\S]*Should an empty GREETING fall back to hello\?/,
+  );
+  await baton('8. And to Cursor: hand the Codex session over by name, to Cursor:', ['handoff', '--from-session', 'codex', '--to', 'cursor', '--yes', '-m', 'Over to Cursor.'], project, /handoff\/main v4 .* by \S+\/codex@\S+ .*\| to: cursor/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+  await baton('   Cursor, in the same folder (or `baton resume --agent cursor`): the brief goes where Cursor reads project rules', ['resume'], project, /as \S+\/cursor@[\s\S]*Brief written to \.cursor\/rules\/baton-handoff\.mdc for Cursor[\s\S]*alwaysApply: true/, { headOnly: 6, then: 'the rule itself, as written to the file' });
+  const rule = await readFile(path.join(project, '.cursor', 'rules', 'baton-handoff.mdc'), 'utf8');
+  if (!/^---\ndescription: [^\n]+\nalwaysApply: true\n---\n/.test(rule) || (await git(project, 'status', '--porcelain')).includes('.cursor')) {
+    throw new Error('The Cursor rule is not where Cursor reads it, or git sees it.');
+  }
+
   // A teammate's machine needs a hub. `baton up --local` (this machine only) stands in for `baton up`.
   console.log('\nFor a teammate or another machine you need a hub; you would leave this running in another terminal\n(`baton up` for the LAN; here `--local`, so nothing listens beyond 127.0.0.1):\n  $ baton up --local');
   hub = spawn(process.execPath, [cli, 'up', '--local', '--port', '0', '--mcp-port', '0', '--data', path.join(sandbox, 'hub'), '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -159,23 +188,24 @@ try {
     });
   });
   console.log(indent(`Baton is up: space "${info.space.name}", hub ${info.localHub}, saved as the default, so handoffs now go there.`));
-  await baton('6. With a hub set up, the same command publishes to the space:', ['handoff', '--from-session', '--yes', '-m', 'For a teammate: the empty GREETING case is still open.'], project, /Handed off: handoff\/main v1 .* by \S+\/codex@/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4; the brief preview printed first is left out here' });
+  await baton('9. With a hub set up, the same command publishes to the space:', ['handoff', '--from-session', 'codex', '--yes', '-m', 'For a teammate: the empty GREETING case is still open.'], project, /Handed off: handoff\/main v1 .* by \S+\/codex@/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4; the brief preview printed first is left out here' });
   const clone = path.join(sandbox, 'greeter-teammate');
   await git(sandbox, 'clone', '--quiet', origin, clone);
-  await baton(`7. In a separate clone (as on a teammate's machine), ${path.basename(clone)}/:`, ['resume', name], clone, /Resumed [\s\S]*matches the sender's byte for byte[\s\S]*Acknowledged as/, { headOnly: 5, then: 'the CLAUDE.md brief, as in step 5' });
+  await baton(`10. In a separate clone (as on a teammate's machine), ${path.basename(clone)}/:`, ['resume', name], clone, /Resumed [\s\S]*matches the sender's byte for byte[\s\S]*Acknowledged as/, { headOnly: 5, then: 'the CLAUDE.md brief, as in step 5' });
 
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
   console.log(
     [
       '',
-      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
+      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
       '',
       'Your turn, with your own project (after `npm link -w code` puts baton and baton-mcp on your PATH;',
       `without it, run alias baton="node '${cli}'" in each terminal, or type that path;`,
       "with no checkout at all: alias baton='npx -y github:baytechgenai-max/baton#main'):",
       '  in the folder Claude Code worked in:       baton handoff --from-session',
       '  Codex, in the same folder or a worktree:   baton resume',
-      '  and back: the same two commands; the newest session (Claude Code or Codex) is the one handed off.',
+      '  and back: the same two commands; the newest session (Claude Code, Codex or Cursor) is the one handed off,',
+      '  or name it: --from-session cursor (or claude-code, codex). Cursor picks up with: baton resume --agent cursor',
       '  For a teammate\'s machine: `baton up --for <name>` once, then the same two commands.',
     ].join('\n'),
   );

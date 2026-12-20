@@ -11,7 +11,7 @@ import type { GalleryContent } from 'baton-protocol';
 import { z } from 'zod';
 import { HubClient, HubError } from './client.js';
 import type { ArtifactDetail, ArtifactMeta, Identity } from './client.js';
-import { formatBrief, formatFor, parseBrief } from './brief.js';
+import { formatBrief, formatFor, knownAgent, parseBrief } from './brief.js';
 import { captureCodeState, fallbackCommitter, handoffNote, parseHandoff, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary } from './handoff.js';
 import { fetchLocal, listLocal, listLocalArtifacts, localLine, resumeLocal, waiting as isWaiting } from './local.js';
 import { VERSION } from './version.js';
@@ -439,9 +439,9 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
         version: z.number().int().positive().optional().describe('Specific version; latest when omitted.'),
         branch: z.string().max(L.branch).regex(/^[\w./-]+$/).optional().describe('Branch to create. Default baton/<handoff name>.'),
         format: z
-          .enum(['auto', 'codex', 'claude-code'])
+          .enum(['auto', 'codex', 'claude-code', 'cursor'])
           .optional()
-          .describe('How to write the session brief: codex (an AGENTS.md block, plan for update_plan) or claude-code (a CLAUDE.md block, todo list for TodoWrite). Default auto: your agent name.'),
+          .describe('How to write the session brief: codex (an AGENTS.md block, plan for update_plan), claude-code (a CLAUDE.md block, todo list for TodoWrite) or cursor (a .cursor/rules project rule, to-dos for TodoWrite). Default auto: your agent name.'),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     },
@@ -487,7 +487,7 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
         if (brief) {
           // auto: written for the agent calling (its label is the MCP client's name), else for the agent the sender named.
           const me = client.identity.agent;
-          const format = args.format && args.format !== 'auto' ? args.format : formatFor(/^(claude|codex)/i.test(me) ? me : brief.target);
+          const format = args.format && args.format !== 'auto' ? args.format : formatFor(knownAgent(me) ? me : brief.target);
           lines.push(formatBrief(brief, format, { from: whoLabel(a.author), note: sent, branch: result.branch, matches: result.matches, in_place: result.in_place }).trimEnd());
         } else if (sent) lines.push('Handoff note:', '', sent);
         return ok(lines.join('\n'), { artifact: acked, resume: result, ...(brief ? { brief } : {}) });

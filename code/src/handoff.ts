@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { renderBriefSection } from './brief.js';
-import type { SessionBrief } from './brief.js';
+import { CURSOR_RULE, renderBriefSection } from './brief.js';
+import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
  * Resumable handoffs: the code state that travels with a handoff note.
@@ -319,10 +319,41 @@ export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code
  * For a person who ran `baton resume` in a terminal: how the brief reaches the agent. Nothing when
  * the agent itself ran the command ({@link callingAgent}): it has just read the brief.
  */
-export function briefNextStep(format: 'codex' | 'claude-code', env: NodeJS.ProcessEnv = process.env): string | undefined {
+export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (format === 'cursor') {
+    return `Next: open this folder in Cursor (or run cursor-agent in it) and start a new Agent chat: Cursor applies ${CURSOR_RULE} to every chat. Delete that file once the work is picked up.`;
+  }
   if (callingAgent(env)) return undefined;
   const [agent, file] = format === 'claude-code' ? ['Claude Code', 'CLAUDE.md'] : ['Codex', 'AGENTS.md'];
   return `Next: start ${agent} in this folder and give it the ${file} block below (paste it as your first message, or add it to ${file}); ${agent} running \`baton resume\` itself, or the baton_resume tool, gets it directly.`;
+}
+
+/**
+ * Write the brief, in the Cursor format, where Cursor reads project rules ({@link CURSOR_RULE} at
+ * the top of the checkout), and keep it out of git: the path goes into the repository's
+ * `info/exclude` (shared by its worktrees), so the rule is never committed and never travels in a
+ * later handoff's code state. A file of that name that git tracks is left alone (an error says so).
+ */
+export async function writeCursorRule(repoDir: string, text: string): Promise<{ file: string; excluded: boolean }> {
+  const repo = (await maybe(repoDir, ['rev-parse', '--show-toplevel'])) || path.resolve(repoDir);
+  if ((await git(repo, ['ls-files', '--error-unmatch', '--', CURSOR_RULE], { okCodes: [1] })).code === 0) {
+    throw new Error(`${CURSOR_RULE} is tracked by git in this repository; Baton does not overwrite it. The brief is printed below instead.`);
+  }
+  const file = path.join(repo, ...CURSOR_RULE.split('/'));
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
+  let excluded = (await git(repo, ['check-ignore', '-q', '--no-index', '--', CURSOR_RULE], { okCodes: [1, 128] })).code === 0;
+  if (!excluded) {
+    const where = await maybe(repo, ['rev-parse', '--git-path', 'info/exclude']);
+    if (where) {
+      const exclude = path.resolve(repo, where);
+      const had = await readFile(exclude, 'utf8').catch(() => '');
+      await mkdir(path.dirname(exclude), { recursive: true });
+      await appendFile(exclude, `${had && !had.endsWith('\n') ? '\n' : ''}# The handoff brief \`baton resume\` writes for Cursor (never committed)\n/${CURSOR_RULE}\n`);
+      excluded = true;
+    }
+  }
+  return { file, excluded };
 }
 
 const AGENT_NAME = /^[A-Za-z0-9][\w.-]{0,39}$/;

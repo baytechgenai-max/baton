@@ -55,6 +55,7 @@ const env = {
   BATON_CONFIG: path.join(scratch, 'baton', 'config.json'),
   CLAUDE_CONFIG_DIR: path.join(scratch, 'claude'),
   CODEX_HOME: path.join(scratch, 'codex'),
+  BATON_CURSOR_DIR: path.join(scratch, 'cursor'),
   GIT_CONFIG_GLOBAL: path.join(scratch, 'gitconfig'),
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'You',

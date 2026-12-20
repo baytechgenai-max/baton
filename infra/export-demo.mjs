@@ -81,6 +81,7 @@ try {
     BATON_MACHINE: 'alice-mbp',
     CLAUDE_CONFIG_DIR: path.join(sandbox, 'claude'),
     CODEX_HOME: path.join(sandbox, 'codex'),
+    BATON_CURSOR_DIR: path.join(sandbox, 'cursor'),
     GIT_CONFIG_GLOBAL: path.join(sandbox, 'gitconfig'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'alice',
