@@ -218,6 +218,8 @@ documented way to add an MCP server. Until the check is done, nothing here claim
 renders in them. First follow the [quick start](#quick-start): a running hub and a space saved by
 `init` (or `join`) on this machine.
 
+DeepSeek Harness (`dsh web`) draws the gallery with the community `dsh-mcp-apps` 0.3.1 plugin (run by a robot with a stand-in model on dsh 0.2.3-alpha.4 and 0.3.0-rc.4); opening an artifact in it needs `allowAppToolCalls: allow` ([config and results](docs/HOST_RUNS.md#2026-12-21-deepseek-harness-dsh)).
+
 ### Claude Desktop
 
 ```bash

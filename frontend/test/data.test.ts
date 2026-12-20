@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { clipboardPort, downloadName, isExternalLink } from '../src/data/env';
 import { coalesce, followSpace, inPlaceEvent, parseSse } from '../src/data/live';
-import { askAgentText, callTool, isSnapshot, mcpSource, toSnapshot, viewingText, type ToolCaller, type ToolResult } from '../src/data/mcp-source';
+import { askAgentText, callTool, isSnapshot, mcpSource, refusedCallText, toSnapshot, viewingText, type ToolCaller, type ToolResult } from '../src/data/mcp-source';
 import { ApiError, hubApi, restSource } from '../src/data/rest-source';
 import { tokenFromInput } from '../src/flows/landing';
 import type { Artifact } from '../src/types';
@@ -258,6 +258,30 @@ test('mcpSource: tool errors carry the tool text; bad gallery data is refused', 
   assert.equal((await source.history('plans/auth.md')).length, 1);
   await assert.rejects(callTool(host, 'baton_missing', {}), /baton_missing failed\./);
   assert.equal(source.raw, undefined, 'the chat frame has no byte download');
+});
+
+test('mcpSource: a chat app refusing the call says so and what to do; other failures pass through', async () => {
+  // dsh-mcp-apps 0.3.1's refusals, as seen in DeepSeek Harness on 2026-12-21 (infra/dsh-check.mjs).
+  const refusals = [
+    'Tool "baton_fetch" is not permitted for this session',
+    'Cannot request approval while agent "session-1" is idle',
+    'Tool call "baton_fetch" was rejected by approval policy (denied)',
+    'Approval request for tool "baton_fetch" was cancelled',
+    'Approval service is unavailable for tool "baton_fetch"',
+  ];
+  for (const message of refusals) {
+    const host: ToolCaller = { callServerTool: async () => Promise.reject(new Error(message)) };
+    await assert.rejects(mcpSource(host, { maxBytes: 1 }).read({ id: 'a1' } as Artifact), (err: Error) => {
+      assert.ok(err.message.startsWith('The chat app did not let this view call Baton ('), err.message);
+      assert.ok(err.message.includes(message));
+      assert.ok(err.message.includes('baton_fetch itself'));
+      assert.ok(err.message.includes('allowAppToolCalls: allow'));
+      return true;
+    });
+  }
+  const down = new Error('MCP error -32001: Request timed out');
+  await assert.rejects(callTool({ callServerTool: async () => Promise.reject(down) }, 'baton_fetch', {}), (err) => err === down);
+  assert.equal(refusedCallText('baton_fetch', 'fetch failed'), undefined);
 });
 
 test('mcpSource maps baton_gallery counts onto the snapshot, and tolerates older servers', async () => {

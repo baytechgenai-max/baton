@@ -29,9 +29,30 @@ export function resultText(res: ToolResult, fallback: string): string {
   return text || fallback;
 }
 
+/**
+ * A chat app refusing the view's own call by policy, not failing to reach Baton. DeepSeek Harness
+ * with dsh-mcp-apps refuses by default (`Tool "baton_fetch" is not permitted for this session`) and,
+ * under `approve`, once the chat turn is over (`Cannot request approval while agent "…" is idle`).
+ * Wording of dsh-mcp-apps 0.3.1, read and seen on 2026-12-21 (infra/dsh-check.mjs).
+ */
+const REFUSED = /not permitted for this session|cannot request approval|rejected by approval policy|approval request .* was cancelled|approval service is unavailable/i;
+
+/** The message for a refused call: what happened and what to do instead; undefined for anything else. */
+export function refusedCallText(name: string, err: unknown): string | undefined {
+  const message = (err instanceof Error ? err.message : String(err)).trim();
+  if (!REFUSED.test(message)) return undefined;
+  return `The chat app did not let this view call Baton (${message}). Ask in the chat instead (the agent can run ${name} itself), or allow this app's tool calls in the chat app's settings (DeepSeek Harness: allowAppToolCalls: allow).`;
+}
+
 /** Call one tool; a tool-level error becomes an exception carrying the tool's own text. */
 export async function callTool(host: ToolCaller, name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const res = await host.callServerTool({ name, arguments: args });
+  let res: ToolResult;
+  try {
+    res = await host.callServerTool({ name, arguments: args });
+  } catch (err) {
+    const refused = refusedCallText(name, err);
+    throw refused ? new Error(refused) : err;
+  }
   if (res.isError) throw new Error(resultText(res, `${name} failed.`));
   const data = res.structuredContent;
   return data && typeof data === 'object' ? (data as Record<string, unknown>) : {};

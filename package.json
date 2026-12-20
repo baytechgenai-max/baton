@@ -42,6 +42,7 @@
     "demo:static": "npm run build:demo -w frontend && node infra/export-demo.mjs",
     "prepare": "node infra/git-install-prepare.mjs",
     "check:git-install": "node infra/git-install-check.mjs",
+    "check:dsh": "node infra/dsh-check.mjs",
     "check:app": "npm exec --yes --package=github:baytechgenai-max/tripcanvas#fd48ebd -- mcp-app-check --render --strict --calls infra/app-check.calls.json -- node infra/app-check-server.mjs"
   },
   "dependencies": {

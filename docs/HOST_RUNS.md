@@ -5,6 +5,59 @@ robot** (a script with headless Chrome): they show that an independent host list
 the view, and passes the view's clicks back to the server. They say nothing yet about Claude, ChatGPT
 or VS Code, where Baton has not been run.
 
+## 2026-12-21: DeepSeek Harness (dsh)
+
+- **App:** branch `r13/dsh` from `main` at `15075a8`, `npm run build`, Baton's stdio server through
+  `infra/app-check-server.mjs` (a throwaway hub on a free port with the sample space from
+  `data/seed.mjs`, the server as bob's Codex, a temporary `HOME`; all removed on exit).
+- **Host:** DeepSeek Harness `@deepseek-ai/dsh` (`dsh web`) with the community host plugin
+  `dsh-mcp-apps` 0.3.1. Core dsh has no MCP Apps view of its own; this plugin draws the view in
+  the tool card.
+- **Machine:** macOS, Node 24.22.0, pnpm 11.19.0, Chrome headless with a throwaway profile
+  (playwright-core 1.65.2). No account, API key or model: a scripted stand-in on 127.0.0.1 plays
+  the model (calls `baton_gallery`, then answers one fixed sentence).
+- **How:** `npm run check:dsh` ([`infra/dsh-check.mjs`](../infra/dsh-check.mjs)) installs both dsh
+  versions and the plugin into its own cache folder with a throwaway `HOME`, runs `dsh web` once per
+  `allowAppToolCalls` mode, and opens an artifact in the gallery (the view calls `baton_fetch` and
+  `baton_history`). 22 of 22 checks on each version.
+
+| `allowAppToolCalls` | dsh 0.2.3-alpha.4 | dsh 0.3.0-rc.4 |
+|---|---|---|
+| install | `dsh plugin add dsh-mcp-apps@0.3.1` | refused (the plugin asks for dsh `^0.2.1-rc.5`) until `dsh plugin allow-version dsh-mcp-apps@0.3.1 --dsh-version 0.3.0-rc.4 --accept-risk` |
+| `allow` | the gallery draws in the tool card (space, 4 artifacts, the open handoff); opening `results/bench.json` shows its content | same |
+| `deny` (the default) | the gallery draws; opening an artifact is refused. Before this branch the view showed only `Tool "baton_fetch" is not permitted for this session`; now "The chat app did not let this view call Baton (…). Ask in the chat instead (the agent can run baton_fetch itself), or allow this app's tool calls…" | same |
+| `approve` | the gallery draws; opening an artifact while the model's turn runs asks "Allow once" (twice: `baton_fetch`, `baton_history`) and shows it; after the turn ends it is refused (`Cannot request approval while agent "…" is idle`), with the same new message | same |
+| what the model reads | the `baton_gallery` text only, 991 bytes, the same in every mode; all 11 tools offered (none is view-only) | same |
+
+Notes:
+
+- dsh-mcp-apps 0.3.1 offers the view `serverTools`, `serverResources` and `message` only (read in
+  its client bundle). No `ui/update-model-context`: the `allow` run's second message carried no
+  "The user is viewing…" line. No `openLinks`: links inside an artifact cannot open from the view
+  there (from the code; not clicked in this run).
+- A long turn ends folded ("Completed in 40s", then "Called tools"); the gallery is inside. In the
+  `approve` run, after the turn, Chrome's pointer could not reach the list in the tool card, so the
+  script pressed the artifact from the page (the same handler and the same host call).
+- So in dsh, set `allowAppToolCalls: allow` for Baton to open artifacts in the gallery. The view's
+  calls go only to Baton's own tools with the space token the server already holds (reads, plus an
+  acknowledgement or share link when you press those buttons); with the default
+  `deny` the list still draws, and the agent can fetch an artifact when asked.
+- Not covered: a real model, dsh's `tui` and desktop profiles, Windows and Linux, the view's "Ask
+  the agent to use this" button (`ui/message`, behind dsh-mcp-apps's `allowAppMessages`, default
+  `approve`).
+
+```yaml
+# $HOME/.dsh/profiles/web/cordis.patch.yml, after `dsh plugin --profile web add dsh-mcp-apps@0.3.1`
+- id: mcp-apps
+  config:
+    servers:
+      baton:
+        transport: stdio
+        command: node
+        args: ["/path/to/baton/code/dist/mcp.js"]
+        allowAppToolCalls: allow
+```
+
 ## 2026-12-20
 
 - **App:** `main` at `e6e1490`, built from a copy of the checkout (`npm run build`), MCP server over Streamable HTTP on 127.0.0.1: Baton's stdio MCP server (`baton-mcp`) behind supergateway 4.5.0, joined to the throwaway demo space from `npm run demo`.
