@@ -246,7 +246,7 @@ try {
       `Done in ${seconds} s: Claude Code to Codex (picked up twice) and back to Claude Code, each pickup checked byte for byte.`,
       '',
       'Your turn, with your own project (after `npm link -w code` puts baton and baton-mcp on your PATH;',
-      `without it, run alias baton="node ${cli}" in each terminal, or type that path):`,
+      `without it, run alias baton="node '${cli}'" in each terminal, or type that path):`,
       '  terminal 2:                                baton up --local',
       '  in the folder Claude Code worked in:       baton handoff --from-session',
       `  Codex, in the same folder:                 baton resume ${name.startsWith('handoff/') ? 'handoff/<your branch>' : name}`,
