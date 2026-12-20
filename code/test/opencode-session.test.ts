@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { statSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { HANDOFF_FILE, HANDOFF_MARK, buildBrief, formatBrief, formatFor, knownAgent, parseBrief, renderBriefSection } from '../src/brief.js';
 import { briefNextStep, callingAgent, renderHandoff, writeOpenCodeInstructions } from '../src/handoff.js';
 import { opencodeDir } from '../src/opencode-session.js';
 import { findSessions, parseSession, pickSession, readSession } from '../src/session.js';
 import type { SessionRecord } from '../src/session.js';
-import { inlineParams } from '../src/sqlite-read.js';
-import { openCodeV1Sql, openCodeV1Story, openCodeV2Sql, openCodeV2Story, sqliteWriter, writeOpenCodeDb, writeOpenCodeStorage } from './opencode-fixtures.js';
+import { immutable, inlineParams, sqliteQuery, sqliteReader } from '../src/sqlite-read.js';
+import { besideFile, openCodeV1Sql, openCodeV1Story, openCodeV2Sql, openCodeV2Story, sqliteWriter, writeOpenCodeDb, writeOpenCodeStorage } from './opencode-fixtures.js';
 import { LEAKS, claudeSession, writeClaude } from './session-fixtures.js';
 
 /**
@@ -237,6 +239,124 @@ test('the sqlite3 command takes the parameters as quoted literals', () => {
   assert.equal(inlineParams('SELECT * FROM t WHERE id = ? AND n > ?', ["it's", 3]), "SELECT * FROM t WHERE id = 'it''s' AND n > 3");
   assert.throws(() => inlineParams('SELECT ?', []), /more \? than parameters/);
   assert.throws(() => inlineParams('SELECT 1', [1]), /more parameters than \?/);
+});
+
+// OpenCode keeps opencode.db in WAL mode. While it runs, `-wal` and `-shm` sit beside the file; once it
+// has closed the database they are gone. macOS's own `/usr/bin/sqlite3` then refuses a read-only open,
+// and the other readers (`node:sqlite`, other `sqlite3` builds) open it but leave a new `-wal` and a
+// 32 KB `-shm` beside the person's database. Each read here must find the session and leave the folder
+// as it was (same names, same sizes) and the database byte for byte the same. The same tests are in
+// Vibe Atlas (`backend/tests/opencode-recap.test.ts`).
+const hasNodeSqlite = (await sqliteReader({ BATON_SQLITE3: 'baton-no-such-sqlite3' }))?.kind === 'node';
+const hasSqlite3 = (await sqliteReader({ BATON_SQLITE: 'cli' }))?.kind === 'cli';
+// Only on macOS is /usr/bin/sqlite3 Apple's build, the one that refuses the plain read-only open.
+const hasMacSqlite3 = process.platform === 'darwin' && (await sqliteReader({ BATON_SQLITE: 'cli', BATON_SQLITE3: '/usr/bin/sqlite3' }))?.kind === 'cli';
+const noNodeSqlite = hasNodeSqlite ? false : 'no node:sqlite here (Node 22.13 or later has it)';
+const noSqlite3 = hasSqlite3 ? false : 'no sqlite3 command (3.33 or later) on the PATH';
+const noMacSqlite3 = hasMacSqlite3 ? false : 'not macOS: elsewhere /usr/bin/sqlite3, if any, is not Apple\'s build';
+const V2_ID = 'ses_5d2e1b3c5ffeHj4Kq7Rn2Pw8Ty';
+
+/** Reads the session from `file` with the reader `env` picks; the folder and the file must not change. */
+async function readUnchanged(file: string, repo: string, env: NodeJS.ProcessEnv, kind: 'node' | 'cli'): Promise<void> {
+  const before = besideFile(file);
+  const bytes = await readFile(file);
+  assert.equal((await sqliteReader(env))?.kind, kind);
+  const found = await findSessions(repo, env);
+  assert.equal(found.unreadable, undefined);
+  assert.deepEqual(found.map((s) => s.id), [V2_ID]);
+  assert.equal((await readSession(found[0]!, env)).commands.length, 6);
+  assert.deepEqual(besideFile(file), before, 'the folder beside the database changed');
+  assert.ok((await readFile(file)).equals(bytes), 'the database changed');
+}
+
+/** A home whose opencode.db is as OpenCode leaves it once closed: WAL mode, no `-wal` or `-shm` beside it. */
+async function closedDb(name: string): Promise<{ env: NodeJS.ProcessEnv; repo: string; file: string }> {
+  const { env, data, repo } = await home(name);
+  const file = await writeOpenCodeDb(data, openCodeV2Sql(openCodeV2Story(repo)));
+  assert.ok(file);
+  // SQLite deletes both when the last connection closes; macOS's own keeps them: a database last closed elsewhere has none.
+  for (const leftover of ['-wal', '-shm']) await rm(`${file}${leftover}`, { force: true });
+  assert.deepEqual(besideFile(file), [`opencode.db ${statSync(file).size}`]);
+  return { env, repo, file };
+}
+
+test('a closed database read by node:sqlite: found, nothing added beside it, the file unchanged', { skip: noNodeSqlite }, async () => {
+  const { env, repo, file } = await closedDb('closed-node');
+  await readUnchanged(file, repo, env, 'node');
+});
+
+test('a closed database read by the sqlite3 command on the PATH: found, nothing added beside it, the file unchanged', { skip: noSqlite3 }, async () => {
+  const { env, repo, file } = await closedDb('closed-cli');
+  await readUnchanged(file, repo, { ...env, BATON_SQLITE: 'cli' }, 'cli');
+});
+
+test('a closed database read by macOS\'s own /usr/bin/sqlite3, which refuses a plain read-only open: found, nothing added, unchanged', { skip: noMacSqlite3 }, async () => {
+  const { env, repo, file } = await closedDb('closed-mac-cli');
+  await readUnchanged(file, repo, { ...env, BATON_SQLITE: 'cli', BATON_SQLITE3: '/usr/bin/sqlite3' }, 'cli');
+});
+
+test('a query the database cannot answer fails with its own error, by every reader here, and adds nothing beside the file', { skip: noWriter }, async () => {
+  const { env, file } = await closedDb('closed-bad-query');
+  const before = besideFile(file);
+  const readers = [...(hasNodeSqlite ? [{}] : []), ...(hasSqlite3 ? [{ BATON_SQLITE: 'cli' }] : []), ...(hasMacSqlite3 ? [{ BATON_SQLITE: 'cli', BATON_SQLITE3: '/usr/bin/sqlite3' }] : [])];
+  for (const extra of readers) {
+    await assert.rejects(sqliteQuery(file, 'SELECT nope FROM session_v2', [], { ...env, ...extra }), /no such column/);
+    await assert.rejects(sqliteQuery(file, 'SELECT 1 FROM no_table', [], { ...env, ...extra }), /no such table/);
+    assert.deepEqual(besideFile(file), before, JSON.stringify(extra));
+  }
+});
+
+test('the immutable URI escapes what a URI would misread in a path (spaces, %, #, ?)', () => {
+  const file = path.join(dir, 'a dir', '50% #1?.db');
+  const uri = immutable(file);
+  assert.ok(uri.startsWith('file:'), uri);
+  assert.ok(uri.endsWith('?immutable=1'), uri);
+  const bare = uri.slice(0, -'?immutable=1'.length);
+  assert.doesNotMatch(bare, /[ #?]|%(?![0-9A-F]{2})/);
+  // The path comes back whole, resolved as the code resolves it (with its drive on Windows).
+  assert.equal(fileURLToPath(bare), path.resolve(file));
+});
+
+/** Holds `file` open as OpenCode does while it runs: WAL mode, no checkpoints, so the rows stay only in the `-wal`. */
+async function holdOpen(file: string, sql: string): Promise<() => Promise<void>> {
+  const setup = 'PRAGMA journal_mode = WAL;\nPRAGMA wal_autocheckpoint = 0;\n';
+  if (hasNodeSqlite) {
+    const { DatabaseSync } = (process as unknown as { getBuiltinModule(id: string): unknown }).getBuiltinModule('node:sqlite') as { DatabaseSync: new (file: string) => { exec(sql: string): void; close(): void } };
+    const db = new DatabaseSync(file);
+    db.exec(`${setup}${sql}`);
+    return async () => db.close();
+  }
+  // Node 20: a sqlite3 process that keeps its connection until its input ends.
+  const child = spawn('sqlite3', [file], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  await new Promise<void>((resolve, reject) => {
+    let out = '';
+    child.stdout.on('data', (chunk: Buffer) => {
+      out += chunk.toString();
+      if (out.includes('baton-ready')) resolve();
+    });
+    child.once('exit', (code) => reject(new Error(`sqlite3 exited (${code}) before the rows were written`)));
+    child.stdin.write(`${setup}${sql}\n.print baton-ready\n`);
+  });
+  return async () => {
+    child.stdin.end();
+    await exited;
+  };
+}
+
+test('an open database (OpenCode running, its rows still only in the -wal) is read through the -wal by every reader here', { skip: hasNodeSqlite || hasSqlite3 ? false : 'nothing here holds a database open' }, async () => {
+  const { env, data, repo } = await home('open');
+  await mkdir(data, { recursive: true });
+  const file = path.join(data, 'opencode.db');
+  const release = await holdOpen(file, openCodeV2Sql(openCodeV2Story(repo)));
+  try {
+    assert.ok(statSync(`${file}-wal`).size > 0);
+    if (hasNodeSqlite) await readUnchanged(file, repo, env, 'node');
+    if (hasSqlite3) await readUnchanged(file, repo, { ...env, BATON_SQLITE: 'cli' }, 'cli');
+    if (hasMacSqlite3) await readUnchanged(file, repo, { ...env, BATON_SQLITE: 'cli', BATON_SQLITE3: '/usr/bin/sqlite3' }, 'cli');
+  } finally {
+    await release();
+  }
 });
 
 test('receiving format for OpenCode: marked as Baton\'s, to-dos for todowrite; the agent label and OPENCODE=1 pick it', () => {

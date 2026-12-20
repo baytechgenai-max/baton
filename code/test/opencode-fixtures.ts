@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { readdirSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -264,6 +265,14 @@ export function sqliteWriter(): ((file: string, sql: string) => void) | undefine
     return undefined;
   }
   return (file, sql) => void execFileSync('sqlite3', [file], { input: `PRAGMA journal_mode = WAL;\n${sql}\n`, stdio: ['pipe', 'ignore', 'inherit'] });
+}
+
+/** What sits beside a file: every name in its folder, with each file's size, sorted (as Vibe Atlas's `besideFile`). */
+export function besideFile(file: string): string[] {
+  const dir = path.dirname(file);
+  return readdirSync(dir)
+    .sort()
+    .map((name) => `${name} ${statSync(path.join(dir, name)).size}`);
 }
 
 /** Write `sql` into `<dataDir>/<name>` (OpenCode's `opencode.db` by default); false when no SQLite writer is here. */

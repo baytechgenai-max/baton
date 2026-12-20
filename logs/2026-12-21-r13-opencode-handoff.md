@@ -122,7 +122,56 @@ under Node 20 (the try then writes the 1.x JSON layout). Before the `immutable` 
 - A brief written beside an earlier Baton AGENTS.md: if a CLAUDE.md appears after Baton wrote
   AGENTS.md, the old AGENTS.md (Baton's) stays until deleted.
 - With `node:sqlite`, a read-only open of a closed database leaves empty `-wal`/`-shm` files beside it
-  (SQLite's own behaviour); the database itself is never written.
+  (SQLite's own behaviour); the database itself is never written. (Fixed later the same day: see the last section.)
 - Pre-1.0 OpenCode (`project/<id>/storage/...`) is not read; a session that later switched folder
   (2.x `location-switched`) is found under the folder it started in.
 - A receiver older than this change finds no brief in an OpenCode handoff; the code state still resumes.
+
+## 2026-12-21 (later): nothing added beside a closed `opencode.db` (branch `r13/baton-sqlite`, from `main` ef638f2)
+
+Vibe Atlas improved the shared reader design (its `backend/src/sqlite-read.ts`); this ports it.
+
+**Before.** A read of a database OpenCode has closed (WAL mode, no `-wal` or `-shm` beside it) by
+`node:sqlite` (Node 22.13 and later) or by a non-Apple `sqlite3` (here 3.41 on the PATH) left a new
+`-wal` (0 bytes) and `-shm` (32 KB) beside the person's database. macOS's `/usr/bin/sqlite3` refused the
+plain read-only open and was retried as `immutable`, so it left nothing. A query the database could not
+answer, through `node:sqlite`, also left both files.
+
+**Change** (`code/src/sqlite-read.ts`, one `readFile` used by both readers): with no `-wal` beside the
+file there is nothing outside the main file, so it is read first as an `immutable` `file:` URI
+(read-only, no locks, no `-shm`, nothing created; spaces, `%`, `#` and `?` in the path escaped by
+`pathToFileURL`). If a `-wal` appears during that read (OpenCode opened the database meanwhile), or the
+URI read fails for any reason but the query's own (no such table or column, syntax error), it is read
+the usual way; the existing rule stays as the last fallback (a plain read-only open that fails with
+"unable to open database file" and no `-wal` is retried as `immutable`). With a `-wal` (OpenCode
+running) nothing changes: the read goes through the `-wal` and `-shm` OpenCode already has. Removing the
+files after a read was not chosen: the `-shm` is not empty, and OpenCode could start and adopt them in
+between. `node:sqlite` gets a `file:` URL object; a Node without URL support falls back to the usual
+read. `immutable`, `retryImmutable`, `queryError` and `readFile` are the same as Vibe Atlas's, and both
+files say so.
+
+**Tests** (`code/test/opencode-session.test.ts`, +6; `besideFile` in `opencode-fixtures.ts`). Each read
+compares the folder's names and sizes before and after, and the database byte for byte:
+- a closed database read by `node:sqlite` (skipped where there is none, so on Node 20);
+- by the `sqlite3` on the PATH (skipped where there is none);
+- by macOS's `/usr/bin/sqlite3` (skipped off macOS, where that path is not Apple's build);
+- a query the database cannot answer fails with its own error ("no such column", "no such table") by
+  every reader here, and adds nothing;
+- the `immutable` URI escapes spaces, `%`, `#`, `?`, and turns back into the same resolved path;
+- an open database (a writer holding it with `wal_autocheckpoint = 0`, every row still only in its
+  `-wal`; `node:sqlite` in the process, or a `sqlite3` process on Node 20) is read through the `-wal` by
+  every reader here.
+
+On the old code (with only `immutable` exported for the test to import): Node 20, 2 fail (the PATH
+`sqlite3` leaves `opencode.db-shm 32768` and `opencode.db-wal 0`; the bad-query test); Node 24, 3 fail
+(`node:sqlite` and the PATH `sqlite3` leave both files; the bad-query test). The bad-query test also
+fails with the query-error guard removed (the URI read's own error then falls through to the usual
+read, which leaves both files).
+
+**Gates** (`nice -n 19`, load 15-28): `npm run build` ok; `npm run typecheck` exit 0; `npm test -w code`
+**184 pass, 1 skip** on Node 20.19.4 (185 tests; baseline 179) and **185/185** on Node 24.22.0; the
+OpenCode file 16/16 on Node 22.16.0; `npm run try` exit 0; `npm run verify` exit 0, 25.6 s (code 184 + 1
+skip, backend, frontend, DOM, UI, MCP App, pack, typecheck, try all ok).
+
+**Not checked here:** Windows (CI runs these tests there: the URI is `pathToFileURL`'s, and the
+expected path in the URI test is `path.resolve`d, as the code resolves it).

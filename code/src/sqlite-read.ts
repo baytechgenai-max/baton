@@ -7,14 +7,25 @@ import { pathToFileURL } from 'node:url';
  * dependency: Node's own `node:sqlite` where it has one (22.13 and later, 23.4 and later), else the
  * `sqlite3` command (macOS ships it; most Linux systems have it). Baton supports Node 20, which has
  * no SQLite built in, so the command matters there. The database is opened read-only and never
- * written. OpenCode keeps it in WAL mode: while OpenCode runs, its `-wal` and `-shm` files sit
- * beside it and a read-only connection reads through them; once OpenCode has closed it they are
- * gone, and some SQLite builds (macOS's own `sqlite3`) then refuse a read-only open ("unable to open
- * database file"). With no `-wal` file there is nothing outside the main file, so the read is
- * retried as `immutable` (no locks, no `-shm` needed).
+ * written.
+ *
+ * OpenCode keeps it in WAL mode. While OpenCode runs, its `-wal` and `-shm` files sit beside it and
+ * a read-only connection reads through them (committed rows not yet copied into the main file
+ * included). Once OpenCode has closed it they are gone, and then:
+ * - some SQLite builds refuse a read-only open ("unable to open database file", SQLITE_CANTOPEN,
+ *   14): macOS's own, so `/usr/bin/sqlite3`;
+ * - the others open it but create an empty `-wal` and a 32 KB `-shm` beside the person's database,
+ *   and leave them there (`node:sqlite`, Linux and Homebrew `sqlite3`).
+ * With no `-wal` file there is nothing outside the main file, so it is read as an `immutable` URI
+ * first: read-only, no locks, no `-shm`, nothing created. Removing the files afterwards was not
+ * chosen: the `-shm` is not empty, and between the read and the removal OpenCode may start and adopt
+ * them. If a `-wal` appears during that read, OpenCode opened the database meanwhile, and it is read
+ * again the usual way; if the URI read fails other than by the query's own mistake, the usual way
+ * too. When the usual read-only open fails as above with no `-wal`, it is retried as `immutable`.
  *
  * Adapted from Vibe Atlas (`backend/src/sqlite-read.ts`, same authors, MIT), without its Bun branch.
- * Only the reader is chosen here: the queries and what they mean are the caller's.
+ * `immutable`, `retryImmutable`, `queryError` and `readFile` are the same in both and should change
+ * together. Only the reader is chosen here: the queries and what they mean are the caller's.
  */
 
 export type Row = Record<string, unknown>;
@@ -29,7 +40,7 @@ interface Reader {
 }
 
 type NodeSqlite = {
-  DatabaseSync: new (file: string, options: Record<string, unknown>) => { prepare(sql: string): { all(...params: Param[]): Row[] }; close(): void };
+  DatabaseSync: new (file: string | URL, options: Record<string, unknown>) => { prepare(sql: string): { all(...params: Param[]): Row[] }; close(): void };
 };
 
 /** Node's `node:sqlite`, loaded without its "experimental" warning on stderr (the CLI's output is the person's). */
@@ -72,37 +83,57 @@ export function inlineParams(sql: string, params: readonly Param[]): string {
   return out;
 }
 
-/** The database as an `immutable` URI, for a read when its WAL files are gone (see the top of this file). */
-const immutable = (file: string): string => `${pathToFileURL(file).href}?immutable=1`;
+/** The database as an `immutable` URI (see the top of this file); `?`, `#`, `%` and spaces in the path are escaped. */
+export const immutable = (file: string): string => `${pathToFileURL(file).href}?immutable=1`;
 
 /** Whether a failed read-only open should be retried as `immutable`: the file opens no other way, and no `-wal` holds anything beyond it. */
 const retryImmutable = (file: string, error: unknown): boolean => /unable to open database file|SQLITE_CANTOPEN|\(14\)/i.test(String((error as { message?: string })?.message ?? error)) && !existsSync(`${file}-wal`);
 
+/** A query's own mistake (a table or column this database lacks): the same whichever way the file is opened. */
+const queryError = (error: unknown): boolean => /no such (table|column|function)|syntax error|ambiguous column/i.test(String((error as { message?: string })?.message ?? error));
+
+/** One read of `file` by either reader, `read` taking a path or a `file:` URI (see the top of this file). */
+async function readFile(file: string, read: (target: string) => Row[] | Promise<Row[]>): Promise<Row[]> {
+  const wal = `${file}-wal`;
+  if (!existsSync(wal)) {
+    try {
+      const rows = await read(immutable(file));
+      if (!existsSync(wal)) return rows;
+    } catch (error) {
+      if (queryError(error)) throw error;
+      // A reader that takes no URI, or the file changed under the read: the usual way below.
+    }
+  }
+  try {
+    return await read(file);
+  } catch (error) {
+    if (!retryImmutable(file, error)) throw error;
+    return read(immutable(file));
+  }
+}
+
 function cliReader(binary: string): Reader {
-  const run = (target: string, text: string): Promise<Row[]> =>
-    new Promise((resolve, reject) => {
-      // -readonly: never written; -json: one array of row objects (sqlite3 3.33+); nothing for no rows.
-      execFile(binary, ['-readonly', '-json', '-cmd', '.timeout 3000', target, text], { maxBuffer: 512 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
-        if (error) return reject(new Error(`${stderr.trim() || error.message}`));
-        const out = stdout.trim();
-        if (out === '') return resolve([]);
-        try {
-          resolve(JSON.parse(out) as Row[]);
-        } catch (e) {
-          reject(e);
-        }
-      });
-    });
   return {
     kind: 'cli',
     async query(file, sql, params) {
       const text = inlineParams(sql, params);
-      try {
-        return await run(file, text);
-      } catch (error) {
-        if (!retryImmutable(file, error)) throw error;
-        return run(immutable(file), text);
-      }
+      return readFile(
+        file,
+        (target) =>
+          new Promise((resolve, reject) => {
+            // -readonly: never written; -json: one array of row objects (sqlite3 3.33+); nothing for no rows.
+            execFile(binary, ['-readonly', '-json', '-cmd', '.timeout 3000', target, text], { maxBuffer: 512 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+              if (error) return reject(new Error(`${stderr.trim() || error.message}`));
+              const out = stdout.trim();
+              if (out === '') return resolve([]);
+              try {
+                resolve(JSON.parse(out) as Row[]);
+              } catch (e) {
+                reject(e);
+              }
+            });
+          }),
+      );
     },
   };
 }
@@ -119,23 +150,18 @@ async function choose(forced: string | undefined, binary: string): Promise<Reade
   if (forced !== 'cli') {
     const sqlite = nodeSqlite();
     if (sqlite) {
-      const read = (target: string | URL, sql: string, params: readonly Param[]): Row[] => {
-        const db = new sqlite.DatabaseSync(target as string, { readOnly: true });
-        try {
-          return db.prepare(sql).all(...params);
-        } finally {
-          db.close();
-        }
-      };
       return {
         kind: 'node',
-        async query(file, sql, params) {
-          try {
-            return read(file, sql, params);
-          } catch (error) {
-            if (!retryImmutable(file, error)) throw error;
-            return read(new URL(immutable(file)), sql, params);
-          }
+        query(file, sql, params) {
+          return readFile(file, (target) => {
+            // A `file:` URL object, as Node documents it (and as Vibe Atlas passes it).
+            const db = new sqlite.DatabaseSync(target.startsWith('file:') ? new URL(target) : target, { readOnly: true });
+            try {
+              return db.prepare(sql).all(...params);
+            } finally {
+              db.close();
+            }
+          });
         },
       };
     }
