@@ -2,8 +2,10 @@
  * The static demo's data adapter: a recorded replay behind the `Source` port.
  *
  * `infra/export-demo.mjs` runs a real hub, plays a short story against it
- * (agents publish, hand off, a person picks up, a new version lands) and
- * saves what the web UI would have read after each step as `replay.json`.
+ * (a Claude Code session handed to Codex with the real CLI, then agents
+ * publish, hand off to a person, a new version lands) and saves what the web
+ * UI would have read after each step, plus each CLI step's command and
+ * output, as `replay.json`.
  * This adapter answers the gallery from that file, for the step on screen.
  *
  * Read-only by construction: there is no `ack` and no `share`, so the gallery
@@ -14,12 +16,27 @@ import type { ArtifactFull } from 'baton-protocol';
 import type { Artifact, Body, Snapshot, Source } from '../types';
 import type { GalleryRoute } from '../ui/route';
 
+/** A command run for the step and what it printed, word for word (recorded from the real CLI). */
+export interface ReplayTerminal {
+  /** The folder it ran in, by name only (e.g. "greeter"). */
+  cwd: string;
+  /** The command line, starting with `baton`. */
+  command: string;
+  output: string;
+  /** Exit status when it was not 0. */
+  exit?: number;
+  /** "stdout" when only standard output is shown (the brief on stderr is the same as the step before). */
+  stream?: 'stdout';
+}
+
 /** One recorded moment of the story, as the viewer saw it. */
 export interface ReplayStep {
   /** Short label for the step strip, e.g. "Handoff". */
   title: string;
   /** One sentence under the strip: what just happened. */
   caption: string;
+  /** The command behind this step and its output, when it was a terminal step. */
+  terminal?: ReplayTerminal;
   /** What the gallery opens for this step (selection, compare, tab). */
   route: GalleryRoute;
   /** The viewer's listing, inbox and space overview after the step. */
@@ -64,6 +81,10 @@ export function parseReplay(raw: unknown): Replay {
   for (const step of r.steps) {
     if (!step || !step.snapshot || !Array.isArray(step.snapshot.artifacts) || !step.history || !step.records) {
       throw new Error('This demo recording has a malformed step.');
+    }
+    const t = step.terminal;
+    if (t !== undefined && (!t || typeof t.command !== 'string' || typeof t.output !== 'string' || typeof t.cwd !== 'string')) {
+      throw new Error('This demo recording has a malformed terminal step.');
     }
   }
   return r as Replay;

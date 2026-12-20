@@ -114,9 +114,49 @@ test('parseReplay rejects a missing or malformed recording', () => {
   assert.throws(() => parseReplay({ ...replay(), format: 2 }), /unknown format/);
   assert.throws(() => parseReplay({ ...replay(), steps: [] }), /unknown format/);
   assert.throws(() => parseReplay({ ...replay(), steps: [{ title: 'x' }] }), /malformed step/);
+  const withTerminal = (terminal: unknown) => ({ ...replay(), steps: [{ ...step([v1]), terminal }] });
+  assert.ok(parseReplay(withTerminal({ cwd: 'greeter', command: 'baton resume handoff/main', output: 'Picked up' })));
+  assert.throws(() => parseReplay(withTerminal({ cwd: 'greeter', command: 'baton resume handoff/main' })), /malformed terminal step/);
+  assert.throws(() => parseReplay(withTerminal(null)), /malformed terminal step/);
 });
 
-test('leak check: finds tokens, invite links, loopback hubs, local paths and given secrets', async () => {
+test('story check: the replay must open on the handoff (brief, sent to codex, resumed with AGENTS.md and the pickup)', async () => {
+  const mod = '../../infra/check-demo.mjs';
+  const { findStoryProblems } = (await import(mod)) as { findStoryProblems(dir: string): string[] };
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'baton-story-'));
+  try {
+    assert.deepEqual(findStoryProblems(dir), [], 'no replay.json, nothing to check');
+    // The old gallery-only story fails.
+    await writeFile(path.join(dir, 'replay.json'), JSON.stringify(replay()));
+    assert.ok(findStoryProblems(dir).length >= 5);
+    // The handoff story, in the shape export-demo.mjs records it.
+    const brief = '## Session brief\n\n**Plan** (from TodoWrite):\n\n- [~] a\n\n**Files the session changed:**\n\n- `a.js` (edited)\n\n**Commands whose last run failed:**\n\n- `node test.js` (exit 1)\n\n**Open questions the agent asked:**\n\n- Why?\n';
+    const h = artifact({ id: 'art_h', name: 'handoff/main', to: 'codex', tags: ['handoff', 'session'], author: { user: 'alice', agent: 'claude-code', machine: 'm' } });
+    const record = (acks: unknown[]) => ({ art_h: { ...h, acks, ack_count: acks.length } });
+    const story = {
+      ...replay(),
+      bodies: { art_h: `note\n\n${brief}` },
+      steps: [
+        { ...step([]), terminal: { cwd: 'g', command: 'baton handoff --from-session -m note', output: `${brief}\nbaton: Nothing published.`, exit: 1 } },
+        { ...step([h]), route: { artifact: 'art_h' }, records: record([]), terminal: { cwd: 'g', command: 'baton handoff --from-session --yes -m note', output: 'Handed off' } },
+        { ...step([h]), route: { artifact: 'art_h' }, records: record([{ by: { user: 'alice', agent: 'codex', machine: 'm' }, at: v1.created_at }]), terminal: { cwd: 'g', command: 'baton resume handoff/main', output: 'Acknowledged as alice/codex@m.\n\n# AGENTS.md: handoff from a Claude Code session\n' } },
+      ],
+    };
+    await writeFile(path.join(dir, 'replay.json'), JSON.stringify(story));
+    assert.deepEqual(findStoryProblems(dir), []);
+    // Addressed to someone else, or never picked up by codex: named.
+    story.steps[1]!.records = { art_h: { ...h, to: 'maya', acks: [], ack_count: 0 } } as never;
+    story.steps[2]!.records = record([]) as never;
+    await writeFile(path.join(dir, 'replay.json'), JSON.stringify(story));
+    const problems = findStoryProblems(dir).join('\n');
+    assert.match(problems, /not addressed to codex/);
+    assert.match(problems, /no pickup by codex/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('leak check: finds tokens, invite links, loopback hubs, local paths, the host name and given secrets', async () => {
   const mod = '../../infra/check-demo.mjs';
   const { findLeaks } = (await import(mod)) as { findLeaks(dir: string, secrets?: string[]): string[] };
   const dir = await mkdtemp(path.join(os.tmpdir(), 'baton-leak-'));
@@ -137,6 +177,11 @@ test('leak check: finds tokens, invite links, loopback hubs, local paths and giv
     for (const [what, text] of planted) {
       await writeFile(path.join(dir, 'extra.txt'), text);
       assert.equal(findLeaks(dir, ['sekrit-value-123']).length, 1, `${what} should be found`);
+    }
+    const host = os.hostname().replace(/\.(local|lan|home|localdomain)$/i, '');
+    if (host.length >= 4 && !['localhost', 'runner'].includes(host.toLowerCase())) {
+      await writeFile(path.join(dir, 'extra.txt'), `made on ${host} today`);
+      assert.ok(findLeaks(dir).some((f) => f.includes('local host name')), 'this machine\'s host name should be found');
     }
   } finally {
     await rm(dir, { recursive: true, force: true });

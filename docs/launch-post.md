@@ -15,7 +15,7 @@ npm run demo -- --open
 
 The demo starts a throwaway hub on a free port, fills it with a plan, a review, a benchmark and a live handoff, and opens the gallery. Nothing is kept after you stop it.
 
-To look before installing anything: https://baton-hub-demo.pages.dev/ is the same web UI replaying a scripted story recorded from a real hub (one hub on one machine; the agent and machine names are labels) in five steps (about 20 seconds). It is read-only; there is no hub behind the page.
+To look before installing anything: https://baton-hub-demo.pages.dev/ is the same web UI replaying a recording from a real hub (one hub on one machine; the people, agents and machines are labels): first a Claude Code session handed to Codex with the real `baton handoff --from-session` and `baton resume` on a sample session (the brief the sender reviews, then the AGENTS.md brief Codex reads), then the shared space under it (about 45 seconds). It is read-only; there is no hub behind the page.
 
 ## What you can do with it
 
@@ -97,10 +97,10 @@ If you try it, the useful bug report is the workflow that broke, not the missing
 
 > I built Baton, a self-hosted space for passing artifacts between agents and people. Publish a plan/diff/CSV/binary from Claude Code, address it to a teammate's Codex (`bob/codex`), and they see it in their inbox and acknowledge it. Every artifact records user, agent and machine. There is a web gallery and an in-chat MCP App (tested through the official App Bridge; not yet run inside a real chat host).
 >
-> A 20-second read-only replay is at https://baton-hub-demo.pages.dev/, and `npm run demo` starts a seeded demo you can click through; it is early software (0.1.0, single-writer hub, self-declared identity), and I would rather hear which workflow breaks than which feature is missing.
+> A 45-second read-only replay (a Claude Code session handed to Codex, then the space) is at https://baton-hub-demo.pages.dev/, and `npm run demo` starts a seeded demo you can click through; it is early software (0.1.0, single-writer hub, self-declared identity), and I would rather hear which workflow breaks than which feature is missing.
 
 **X:**
 
 > Baton 0.1: a self-hosted handoff space for agents and people.
 > Publish a plan from an agent, address it to `bob/codex` on another machine, see it picked up. Markdown/diffs/CSV/binaries, versions, an MCP App gallery for chat (not yet run inside a real chat host).
-> 20-second replay: https://baton-hub-demo.pages.dev/ · `npm run demo` — limits and build notes in the repo. MIT.
+> 45-second replay: https://baton-hub-demo.pages.dev/ · `npm run demo` — limits and build notes in the repo. MIT.

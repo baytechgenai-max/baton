@@ -11,6 +11,8 @@ npm ci && npm run build
 npm run try
 ```
 
+Or watch it first, in your browser: [baton-hub-demo.pages.dev](https://baton-hub-demo.pages.dev/) replays this handoff (the brief the sender reviews, the handoff to Codex, the AGENTS.md brief Codex reads), recorded from these commands on a sample session; read-only.
+
 Then with your own project:
 
 ```bash
@@ -51,7 +53,7 @@ _A 13-second clip, recorded from the browser demo's replay; in a chat app the ga
 
 The 55-second recording ([mp4](docs/demo.mp4); recorded 2026-12-15 from a throwaway local hub; the people, agents and machines in it are labels) walks through a seeded space: an invite link opens the gallery, every artifact shows its user, agent and machine, a handoff is read and acknowledged, two versions are compared, and a task published from another machine arrives live. Regenerate it with `npm run demo:video` (needs Google Chrome and ffmpeg).
 
-**Try it in your browser:** [baton-hub-demo.pages.dev](https://baton-hub-demo.pages.dev/) is the real web UI replaying a scripted story recorded from a real hub (one hub on one machine; the agent and machine names are labels), in five steps (about 20 seconds): Claude Code publishes a plan, Codex on another machine hands a diff to a person, she picks it up, a second version of the plan lands, and she compares the two. It is read-only: there is no hub behind the page and nothing you click is sent anywhere. `npm run demo:static` builds the same page into `frontend/dist-demo/site/`.
+**Try it in your browser:** [baton-hub-demo.pages.dev](https://baton-hub-demo.pages.dev/) is the real web UI replaying a recording made with a real hub on one machine (the people, agents and machines are labels), in two parts (about 45 seconds). First the handoff from the top of this page, recorded from the real `baton handoff --from-session` and `baton resume` on a sample Claude Code session (no real agent ran), each step showing the command and what it printed: the brief alice reviews before anything is sent, the handoff landing in the space from `alice/claude-code` to codex, and Codex resuming it in the same folder with its AGENTS.md brief and the pickup. Then the space under it, in five steps: Claude Code publishes a plan, Codex on another machine hands a diff to a person, she picks it up, a second version of the plan lands, and she compares the two. It is read-only: there is no hub behind the page and nothing you click is sent anywhere. `npm run demo:static` builds the same page into `frontend/dist-demo/site/`.
 
 
 ## Quick start

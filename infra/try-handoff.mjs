@@ -15,10 +15,11 @@
 //
 //   npm run build && npm run try          (add -- --keep to keep the sandbox and print its path)
 import { execFile, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeClaudeSession, writeCodexRollout } from './synthetic-sessions.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cli = path.join(root, 'code', 'dist', 'cli.js');
@@ -89,95 +90,6 @@ async function baton(step, args, cwd, expect, { headOnly = 0 } = {}) {
   return r.stdout;
 }
 
-/** A short Claude Code transcript for `cwd`, in the shape Claude Code writes (see code/test/session-fixtures.ts). */
-async function writeSession(cwd) {
-  const id = '0b7a7e2c-5d1f-4c3e-9a64-2f1e8d9c0a11';
-  let t = Date.now() - 5 * 60_000;
-  const entry = (type, extra) => ({ type, sessionId: id, cwd, gitBranch: 'main', isSidechain: false, uuid: `u${t}`, timestamp: new Date((t += 7000)).toISOString(), ...extra });
-  const user = (content, extra = {}) => entry('user', { message: { role: 'user', content }, ...extra });
-  const assistant = (content) => entry('assistant', { message: { role: 'assistant', content } });
-  const use = (tid, name, input) => ({ type: 'tool_use', id: tid, name, input });
-  const result = (tid, isError, toolUseResult, text) => user([{ type: 'tool_result', tool_use_id: tid, content: text, is_error: isError }], { toolUseResult });
-  const lines = [
-    user([{ type: 'text', text: 'Make the greeting configurable with GREETING, and keep the tests green.' }]),
-    assistant([
-      { type: 'text', text: 'I will read the env var in greet.js first.' },
-      use('t1', 'TodoWrite', {
-        todos: [
-          { content: 'Read GREETING in greet.js', status: 'completed', activeForm: 'Reading GREETING' },
-          { content: 'Update test.js for the new default', status: 'in_progress', activeForm: 'Updating the test' },
-          { content: 'Mention GREETING in README.md', status: 'pending', activeForm: 'Documenting GREETING' },
-        ],
-      }),
-    ]),
-    result('t1', false, { oldTodos: [], newTodos: [] }, 'ok'),
-    assistant([use('t2', 'Edit', { file_path: path.join(cwd, 'greet.js'), old_string: "'hello'", new_string: "process.env.GREETING ?? 'hello'" })]),
-    result('t2', false, { filePath: path.join(cwd, 'greet.js') }, 'ok'),
-    assistant([use('t3', 'Write', { file_path: path.join(cwd, 'NOTES.md'), content: '...' })]),
-    result('t3', false, { type: 'create', filePath: path.join(cwd, 'NOTES.md') }, 'ok'),
-    assistant([use('t4', 'Bash', { command: 'node test.js', description: 'run the test' })]),
-    result('t4', true, 'Error: Exit code 1', 'Error: Exit code 1'),
-    assistant([{ type: 'text', text: 'The test still expects the old default. Should GREETING be empty-string aware?' }]),
-  ];
-  const dir = path.join(env.CLAUDE_CONFIG_DIR, 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
-  await mkdir(dir, { recursive: true });
-  const file = path.join(dir, `${id}.jsonl`);
-  await writeFile(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
-  const then = new Date(t);
-  await utimes(file, then, then);
-}
-
-/**
- * A short Codex rollout for `cwd`, in the shape current Codex releases write under
- * $CODEX_HOME/sessions/YYYY/MM/DD (see codexSession in code/test/session-fixtures.ts): session_meta,
- * turn_context, the prompt, `update_plan`, `exec_command` calls (one of them `apply_patch`), and the
- * `item_completed` events for the prompt, commands, file change and final answer.
- */
-async function writeCodexRollout(cwd) {
-  const id = '01a2b3c4-d5e6-7f80-9a1b-2c3d4e5f6a7b';
-  let t = Date.now() - 60_000;
-  const at = () => new Date((t += 4000)).toISOString();
-  const item = (payload) => ({ timestamp: at(), type: 'response_item', payload });
-  const done = (it) => ({ timestamp: at(), type: 'event_msg', payload: { type: 'item_completed', item: it } });
-  const call = (call_id, name, args) => item({ type: 'function_call', name, arguments: JSON.stringify(args), call_id });
-  const out = (call_id, code) => item({ type: 'function_call_output', call_id, output: `Chunk ID: ${call_id}\nWall time: 0.1 seconds\nProcess exited with code ${code}\nOutput:\n` });
-  const ran = (cmd, code) => done({ type: 'CommandExecution', id: `cmd-${t}`, command: ['/bin/zsh', '-lc', cmd], cwd, exit_code: code, status: code === 0 ? 'completed' : 'failed', aggregated_output: '', source: 'agent' });
-  const prompt = 'Finish what Claude Code started: test.js should pass with and without GREETING.';
-  const patch = "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: test.js\n@@\n-if (greeting() !== 'hello') process.exit(1);\n+if (greeting() !== (process.env.GREETING ?? 'hello')) process.exit(1);\n*** End Patch\nEOF";
-  const lines = [
-    { timestamp: at(), type: 'session_meta', payload: { id, timestamp: at(), cwd, originator: 'codex_cli_rs', cli_version: '0.177.0', source: 'cli', thread_source: 'user' } },
-    { timestamp: at(), type: 'turn_context', payload: { cwd, approval_policy: 'on-request', model: 'gpt' } },
-    item({ type: 'message', role: 'user', content: [{ type: 'input_text', text: `<environment_context>\n  <cwd>${cwd}</cwd>\n</environment_context>` }] }),
-    item({ type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] }),
-    done({ type: 'UserMessage', id: 'u1', content: [{ type: 'text', text: prompt, text_elements: [] }] }),
-    call('c1', 'update_plan', {
-      plan: [
-        { step: 'Update test.js for the new default', status: 'completed' },
-        { step: 'Decide what an empty GREETING means', status: 'in_progress' },
-        { step: 'Mention GREETING in README.md', status: 'pending' },
-      ],
-    }),
-    item({ type: 'function_call_output', call_id: 'c1', output: 'Plan updated' }),
-    call('c2', 'exec_command', { cmd: 'node test.js' }),
-    out('c2', 1),
-    ran('node test.js', 1),
-    call('c3', 'exec_command', { cmd: patch }),
-    out('c3', 0),
-    done({ type: 'FileChange', id: 'f1', status: 'completed', changes: { [path.join(cwd, 'test.js')]: { type: 'update', unified_diff: '@@', move_path: null } } }),
-    call('c4', 'exec_command', { cmd: 'node test.js' }),
-    out('c4', 0),
-    ran('node test.js', 0),
-    call('c5', 'exec_command', { cmd: 'GREETING= node test.js' }),
-    out('c5', 1),
-    ran('GREETING= node test.js', 1),
-    done({ type: 'AgentMessage', id: 'a1', phase: 'final_answer', content: [{ type: 'Text', text: 'test.js passes now. An empty GREETING prints an empty line. Should an empty GREETING fall back to hello?' }] }),
-  ];
-  const day = new Date();
-  const dir = path.join(env.CODEX_HOME, 'sessions', String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0'));
-  await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, `rollout-${day.toISOString().slice(0, 19).replace(/:/g, '-')}-${id}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
-}
-
 let ok = false;
 try {
   // The hub, for this machine only (what you would leave running in another terminal).
@@ -216,7 +128,7 @@ try {
   await git(project, 'push', '--quiet', 'origin', 'HEAD:main');
   await writeFile(path.join(project, 'greet.js'), "export const greeting = () => process.env.GREETING ?? 'hello';\n");
   await writeFile(path.join(project, 'NOTES.md'), 'GREETING overrides the default greeting.\n');
-  await writeSession(project);
+  await writeClaudeSession(env.CLAUDE_CONFIG_DIR, project);
   console.log(`\nA project Claude Code worked in, with uncommitted edits: ${path.basename(project)}/ (greet.js changed, NOTES.md new), and its session transcript.`);
 
   const handed = await baton(
@@ -234,7 +146,7 @@ try {
 
   // And back: Codex works on in the first folder, then hands its session to Claude Code.
   await writeFile(path.join(project, 'test.js'), "import { greeting } from './greet.js';\nif (greeting() !== (process.env.GREETING ?? 'hello')) process.exit(1);\n");
-  await writeCodexRollout(project);
+  await writeCodexRollout(env.CODEX_HOME, project);
   console.log(`\n   (Codex works on in ${path.basename(project)}/: it fixes test.js and leaves its own session record.)`);
   await baton('4. Codex stops. In the same folder, the newest session is now Codex\'s:', ['handoff', '--from-session', '--yes', '-m', 'Back to Claude Code: decide the empty GREETING case.'], project, /Handed off: handoff\/main v2 .* by \S+\/codex@/);
   await baton('5. Claude Code, in the same folder:', ['resume', name], project, /in place[\s\S]*as \S+\/claude-code@[\s\S]*# CLAUDE\.md: handoff from a Codex session[\s\S]*TodoWrite[\s\S]*\[ \] Decide what an empty GREETING means \(in progress\)[\s\S]*`test\.js` \(edited\)[\s\S]*`GREETING= node test\.js` \(exit 1\)[\s\S]*Should an empty GREETING fall back to hello\?/);

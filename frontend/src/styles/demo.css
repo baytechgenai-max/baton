@@ -34,11 +34,22 @@ body.demo #app {
   font-weight: 700;
 }
 
+.demo-intro-sep {
+  color: var(--baton-color-fg-muted);
+  font-weight: 400;
+}
+
 .demo-intro-what,
+.demo-intro-replay,
 .demo-intro-get {
   margin: 0 0 4px;
   color: var(--baton-color-fg-muted);
   font-size: 0.9375rem;
+}
+
+.demo-intro code {
+  font-family: var(--baton-font-mono);
+  font-size: 0.875em;
 }
 
 .demo-intro-get strong {
@@ -120,8 +131,76 @@ body.demo #app {
   color: var(--baton-color-fg);
 }
 
+/* The command a CLI step ran and its output, recorded word for word. */
+.replay-terminal {
+  margin: 0;
+  padding: 8px 16px 10px;
+  border-bottom: 1px solid var(--baton-color-border);
+  background: var(--baton-color-surface);
+}
+
+.replay-terminal-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  max-width: 72rem;
+  margin: 0 0 4px;
+  color: var(--baton-color-fg-muted);
+  font-size: 0.8125rem;
+}
+
+.replay-terminal-body {
+  max-width: 72rem;
+  max-height: 42vh;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--baton-color-border);
+  border-radius: 6px;
+  background: var(--baton-color-bg);
+  color: var(--baton-color-fg);
+  font-family: var(--baton-font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.replay-terminal-cmd {
+  color: var(--baton-color-accent);
+  font-weight: 600;
+}
+
 @media (max-width: 480px) {
   .demo-intro-title {
     font-size: 1rem;
+  }
+
+  .demo-intro-what,
+  .demo-intro-replay,
+  .demo-intro-get {
+    font-size: 0.875rem;
+  }
+
+  /* Phone: the steps in one row that scrolls sideways, so the terminal starts higher up. */
+  .replay-intro {
+    display: none;
+  }
+
+  .replay-steps {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .replay-step {
+    flex: none;
+    white-space: nowrap;
+  }
+
+  .replay-terminal-body {
+    max-height: 50vh;
+    font-size: 0.75rem;
   }
 }

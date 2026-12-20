@@ -41,13 +41,21 @@ export function replayBar(props: ReplayBarProps): ReplayBar {
   next.addEventListener('click', () => props.onStep(current + 1));
   play.addEventListener('click', () => (playing ? props.onPause() : props.onPlay()));
 
+  const list = el('ol', { class: 'replay-steps', 'data-role': 'replay-steps' }, ...stepButtons.map((b) => el('li', {}, b)));
   const element = el(
     'section',
     { class: 'replay', 'data-role': 'replay', 'aria-label': 'Demo replay' },
     el('div', { class: 'replay-top' }, el('p', { class: 'replay-intro' }, props.intro), el('div', { class: 'replay-controls' }, prev, play, next)),
-    el('ol', { class: 'replay-steps', 'data-role': 'replay-steps' }, ...stepButtons.map((b) => el('li', {}, b))),
+    list,
     caption,
   );
+  /** On a phone the steps are one row that scrolls sideways: keep the current one in view (the row only, never the page). */
+  const reveal = (button: HTMLElement): void => {
+    if (list.scrollWidth <= list.clientWidth) return;
+    const b = button.getBoundingClientRect();
+    const l = list.getBoundingClientRect();
+    if (b.left < l.left || b.right > l.right) list.scrollLeft += b.left - l.left - 16;
+  };
 
   return {
     element,
@@ -59,6 +67,8 @@ export function replayBar(props: ReplayBarProps): ReplayBar {
         else b.removeAttribute('aria-current');
         b.classList.toggle('done', i < index);
       });
+      const currentButton = stepButtons[index];
+      if (currentButton) reveal(currentButton);
       caption.textContent = text;
       prev.disabled = index <= 0;
       next.disabled = index >= stepButtons.length - 1;

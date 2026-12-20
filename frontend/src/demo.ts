@@ -7,18 +7,24 @@ import { errorText } from './render';
 import { applyTheme, readUiConfig } from './ui/config';
 import { PRESETS } from './ui/presets';
 import { replayBar } from './ui/replay-bar';
+import { replayTerminal } from './ui/replay-terminal';
 
 /**
  * The static, read-only demo: the real gallery reading a recorded replay
- * (`replay.json`, made by `infra/export-demo.mjs` from a real hub). There is
- * no hub behind this page and no token in it; nothing here writes anywhere.
+ * (`replay.json`, made by `infra/export-demo.mjs` from a real hub). Steps
+ * recorded from the CLI also show their command and output in a terminal
+ * panel above the gallery. There is no hub behind this page and no token in
+ * it; nothing here writes anywhere.
  *
  * Query: `?step=<1..n>` opens a step, `?play=0` starts paused, `?theme=dark`.
  */
 
 const root = document.getElementById('app') as HTMLElement;
 const barSlot = document.getElementById('replay') as HTMLElement;
+const terminalSlot = document.getElementById('terminal') as HTMLElement;
 const STEP_MS = 4000;
+/** A terminal step has more to read (a brief), so autoplay stays on it longer. */
+const TERMINAL_STEP_MS = 8000;
 
 function uiStorage(): Storage | undefined {
   try {
@@ -58,9 +64,15 @@ async function boot(): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const source = staticSource(replay, () => step);
 
+  // The CLI steps come first (the handoff); the rest is the shared space under it.
+  const cliSteps = replay.steps.findIndex((s) => !s.terminal);
+  const intro =
+    cliSteps > 0 && cliSteps < replay.steps.length
+      ? `Steps 1–${cliSteps}: a Claude Code session handed to Codex. Steps ${cliSteps + 1}–${replay.steps.length}: the shared space under it. Pick one, or use Back, Play and Next.`
+      : `The story in ${replay.steps.length} steps: pick one, or use Back, Play and Next.`;
   const bar = replayBar({
     titles: replay.steps.map((s) => s.title),
-    intro: `The story in ${replay.steps.length} steps: pick one, or use Back, Play and Next.`,
+    intro,
     onStep: (i) => {
       playing = false;
       go(i);
@@ -84,11 +96,13 @@ async function boot(): Promise<void> {
     const s = replay.steps[step]!;
     bar.show(step, s.caption, playing);
     document.body.setAttribute('data-step', String(step + 1));
+    document.body.toggleAttribute('data-terminal', Boolean(s.terminal));
+    terminalSlot.replaceChildren(...(s.terminal ? [replayTerminal(s.terminal)] : []));
     // A fresh gallery per step opens the step's route (selection, compare, tab)
     // exactly as a deep link would; the source answers for this step.
     const gallery = new Gallery(root, source, { env, ui, preset: PRESETS.web, route: s.route });
     void gallery.refresh();
-    if (playing) timer = setTimeout(() => go(step + 1), STEP_MS);
+    if (playing) timer = setTimeout(() => go(step + 1), s.terminal ? TERMINAL_STEP_MS : STEP_MS);
   }
 
   go(step);
