@@ -8,7 +8,8 @@ import { parseArgs } from 'node:util';
 import { HubClient, HubError, NO_TOKEN, hubFetch, isLoopbackUrl } from './client.js';
 import type { ArtifactEvent } from 'baton-protocol';
 import type { ArtifactMeta } from './client.js';
-import { configPath, loadConfig, parseInvite, writeConfigFile } from './config.js';
+import { configPath, hubConfigured, loadConfig, parseInvite, writeConfigFile } from './config.js';
+import { findLocal, listLocal, localLine, markPickedUp, saveLocal } from './local.js';
 import { createInterface } from 'node:readline/promises';
 import { buildBrief, formatBrief, formatFor, parseBrief, renderBriefSection } from './brief.js';
 import type { BriefFormat } from './brief.js';
@@ -40,16 +41,20 @@ const HELP = [
   '                         [--client claude-code|codex|cursor|vscode] [--agent NAME] [--remote https://host/mcp]',
   '',
   'Handoffs that carry code',
+  '  With no hub set up (or with --local), a handoff stays in the repository, in .git/baton/: never',
+  '  committed, seen from every worktree of it, no daemon. With a hub, it goes to the space.',
   '  handoff [note-file]    hand off with this checkout\'s code state: unpushed commits and uncommitted',
-  '                         changes as patches  [--to WHO] [-m NOTE] [--name N] [--repo DIR]',
+  '                         changes as patches  [--to WHO] [-m NOTE] [--name N] [--repo DIR] [--local]',
   '                         --from-session [latest|ID|claude-code|codex|FILE.jsonl]: add a brief from your',
   '                         Claude Code or Codex session (plan, files, failed commands, open questions);',
   '                         then --to names the receiving agent (codex|claude-code) [--to-user bob]',
   '                         [--prompts] also send your first and latest prompt (left out by default)',
   '                         [-y, --yes] publish without asking',
-  '  resume <name|id>       rebuild that code state here on a new branch and acknowledge the handoff',
+  '  resume [name|id]       rebuild that code state here on a new branch and acknowledge the handoff',
   '                         [--repo DIR] [--branch NAME] [--format codex|claude-code] for the brief;',
-  '                         in the very folder it came from: checks the files, rebuilds nothing',
+  '                         in the very folder it came from: checks the files, rebuilds nothing.',
+  '                         No name: the newest handoff waiting in this repository. [--local]',
+  '                         [--list] the handoffs kept in this repository, waiting and picked up',
   '',
   'Artifacts',
   '  push <file>            publish a file          [--name N] [--to WHO] [-m MSG] [-t TAG]...',
@@ -118,6 +123,7 @@ const { values, positionals } = parseArgs({
     // The old opt-out, kept so scripts that pass it still work: prompts are now left out by default.
     'no-prompt': { type: 'boolean' },
     yes: { type: 'boolean', short: 'y' },
+    list: { type: 'boolean' },
     format: { type: 'string' },
     json: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' },
@@ -254,6 +260,27 @@ async function client(extra: { hub?: string; token?: string } = {}): Promise<Hub
   // A person typing commands is not an agent; label them as the CLI unless told otherwise.
   if (cfg.agent === 'unknown') cfg.agent = 'cli';
   return new HubClient(cfg);
+}
+
+/**
+ * Handoffs stay in the repository (.git/baton) when asked with --local, or when no hub is set
+ * up at all: the same-machine case needs no daemon. --hub with --local is a contradiction.
+ */
+async function localMode(): Promise<boolean> {
+  if (values.local && values.hub) throw new Error('--local keeps the handoff in this repository; --hub sends it to a hub. Drop one.');
+  return values.local === true || !(await hubConfigured({ hub: values.hub, token: values.token }));
+}
+
+/** A path relative to the current folder when it is inside it (.git/baton/handoffs), else as is. */
+function shortPath(p: string): string {
+  const rel = path.relative(process.cwd(), p);
+  return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : p;
+}
+
+/** Who sends or picks up a local handoff: the same identity a hub would record. */
+async function localIdentity(): Promise<{ user: string; agent: string; machine: string }> {
+  const cfg = await loadConfig({ user: values.user, agent: values.agent, machine: values.machine });
+  return { user: cfg.user, agent: cfg.agent === 'unknown' ? 'cli' : cfg.agent, machine: cfg.machine };
 }
 
 async function main(): Promise<void> {
@@ -427,10 +454,13 @@ async function main(): Promise<void> {
       if (values.prompts && values['no-prompt']) throw new Error('--prompts and --no-prompt contradict each other: prompts are left out unless you pass --prompts.');
       if (!fromSession && !note.trim()) throw new Error('Write what the next agent should know: -m "..." or a note file (- reads stdin), or add --from-session.');
       const captured = await captureCodeState(repo);
-      // Reach the hub before reading the session and asking for a yes, so a hub that is not
-      // running (or not set up) is found before the sender reviews a brief that cannot be sent.
-      const c = await client();
-      await c.space();
+      // No hub set up (or --local): the handoff stays in this repository, no daemon needed.
+      const local = await localMode();
+      // Otherwise reach the hub before reading the session and asking for a yes, so a hub that is
+      // not running is found before the sender reviews a brief that cannot be sent.
+      const c = local ? undefined : await client();
+      await c?.space();
+      const ident = c ? c.cfg : await localIdentity();
       let brief;
       let to = values.to;
       if (fromSession) {
@@ -440,7 +470,7 @@ async function main(): Promise<void> {
         // The receiving agent: --to, or by default the other of the two.
         const target = values.to ?? (session.agent === 'claude-code' ? 'codex' : 'claude-code');
         // Published as the agent whose session this is (alice/claude-code), unless --agent or the config names one.
-        if (!values.agent && c.cfg.agent === 'cli') c.cfg.agent = session.agent;
+        if (!values.agent && ident.agent === 'cli') ident.agent = session.agent;
         brief = buildBrief(rec, { root, prompts: values.prompts === true, target });
         to = values['to-user'] ? `${values['to-user']}/${target}` : target;
         // The sender sees exactly what leaves this machine before it is published.
@@ -453,32 +483,55 @@ async function main(): Promise<void> {
         );
         if (!values.yes) {
           if (!process.stdin.isTTY || rest[0] === '-') {
-            throw new Error(`Nothing published. Check the brief above, then run again with --yes to publish it${brief.prompts_omitted ? ' (add --prompts to send your first and latest prompt too)' : ' (drop --prompts to leave your prompts out)'}.`);
+            throw new Error(`Nothing ${local ? 'handed off' : 'published'}. Check the brief above, then run again with --yes to ${local ? 'hand it off' : 'publish it'}${brief.prompts_omitted ? ' (add --prompts to send your first and latest prompt too)' : ' (drop --prompts to leave your prompts out)'}.`);
           }
           const rl = createInterface({ input: process.stdin, output: process.stderr });
-          const answer = (await rl.question(`Publish this brief${brief.prompts_omitted ? '' : ' (it includes your prompts)'} with the code? [y/N] `)).trim().toLowerCase();
+          const answer = (await rl.question(`${local ? 'Hand off' : 'Publish'} this brief${brief.prompts_omitted ? '' : ' (it includes your prompts)'} with the code? [y/N] `)).trim().toLowerCase();
           rl.close();
-          if (answer !== 'y' && answer !== 'yes') throw new Error('Nothing published.');
+          if (answer !== 'y' && answer !== 'yes') throw new Error(`Nothing ${local ? 'handed off' : 'published'}.`);
         }
       }
       const name = values.name ?? `handoff/${captured.state.branch === 'HEAD' ? path.basename(repo) : captured.state.branch}`;
+      const content = renderHandoff({ name, note, captured, brief });
+      const message = values.message ?? (note.trim().split('\n')[0].slice(0, 200) || (brief ? `${AGENT_LABEL[brief.agent]} session brief and code, for ${brief.target}` : undefined));
+      const s = captured.state;
+      const codeLine = `  code: ${s.branch} at ${s.head.slice(0, 12)}, starts from ${s.base.slice(0, 12)}${s.base_ref ? ` (${s.base_ref})` : c ? ' (not on a remote: the receiver needs this commit)' : ''}, ${s.commits} unpushed commit(s), ${s.files.length} uncommitted file(s)`;
+      const briefLine = brief
+        ? `  brief: ${brief.prompts_omitted ? 'prompts left out' : 'goal'}, ${brief.plan.length} plan step(s), ${brief.files.length} file(s), ${brief.failed.length} failing command(s), ${brief.questions.length} open question(s); ${brief.masked} secret(s) masked`
+        : '';
+      if (!c) {
+        const { handoff, dir } = await saveLocal(captured.root ?? repo, { name, content, from: { user: ident.user, agent: ident.agent, machine: ident.machine }, to, message, tree: s.tree, branch: s.branch });
+        show(
+          { handoff, dir, code_state: s, ...(brief ? { brief } : {}) },
+          [
+            `Handed off, in this repository (no hub): ${localLine(handoff)}`,
+            `  kept in ${shortPath(dir)}: inside .git, so never committed or pushed; every worktree of this repository sees it`,
+            codeLine,
+            s.skipped.length ? `  left out (names suggest secrets): ${s.skipped.join(', ')}` : '',
+            briefLine,
+            `  the next agent runs, in this folder or a worktree of this repository:  baton resume`,
+            `    (the newest waiting handoff; \`baton resume ${name}\` names this one, \`baton resume --list\` lists them)`,
+            `  for a teammate or another machine: set up a hub (\`baton up\`, or \`baton join <invite>\`) and hand off again`,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        );
+        return;
+      }
       const res = await c.publish({
         name,
-        content: renderHandoff({ name, note, captured, brief }),
+        content,
         to,
-        message: values.message ?? (note.trim().split('\n')[0].slice(0, 200) || (brief ? `${AGENT_LABEL[brief.agent]} session brief and code, for ${brief.target}` : undefined)),
+        message,
         tags: [...(values.tag ?? []), 'handoff', ...(brief ? ['session'] : [])],
       });
-      const s = captured.state;
       show(
         { artifact: res.artifact, code_state: s, ...(brief ? { brief } : {}) },
         [
           `${res.unchanged ? 'Unchanged (identical to the latest version)' : 'Handed off'}: ${artifactLine(res.artifact)}`,
-          `  code: ${s.branch} at ${s.head.slice(0, 12)}, starts from ${s.base.slice(0, 12)}${s.base_ref ? ` (${s.base_ref})` : ' (not on a remote: the receiver needs this commit)'}, ${s.commits} unpushed commit(s), ${s.files.length} uncommitted file(s)`,
+          codeLine,
           s.skipped.length ? `  left out (names suggest secrets): ${s.skipped.join(', ')}` : '',
-          brief
-            ? `  brief: ${brief.prompts_omitted ? 'prompts left out' : 'goal'}, ${brief.plan.length} plan step(s), ${brief.files.length} file(s), ${brief.failed.length} failing command(s), ${brief.questions.length} open question(s); ${brief.masked} secret(s) masked`
-            : '',
+          briefLine,
           `  the receiver runs: baton resume ${name}${brief ? `   (their agent can call baton_resume)` : ''}`,
           `  on this machine, in this same folder too: nothing is rebuilt, the receiving agent just gets the brief`,
         ]
@@ -489,8 +542,44 @@ async function main(): Promise<void> {
     }
 
     case 'resume': {
-      const ref = need(rest[0], 'handoff name or id');
       if (values.format !== undefined && values.format !== 'codex' && values.format !== 'claude-code') throw new Error('--format must be codex or claude-code.');
+      const repoDir = path.resolve(values.repo ?? '.');
+      if (values.list) {
+        const all = await listLocal(repoDir);
+        show({ handoffs: all }, all.length ? all.map(localLine).join('\n') : 'No handoff in this repository yet. In the folder the other agent worked in: baton handoff --from-session');
+        return;
+      }
+      // A hub needs a name; with none (or no hub set up, or --local) the handoff is this repository's.
+      if (!rest[0] && values.hub && !values.local) need(rest[0], 'handoff name or id');
+      if (!rest[0] || (await localMode())) {
+        const { handoff: h, content } = await findLocal(repoDir, rest[0], values.version === undefined ? undefined : Number(values.version));
+        const captured = parseHandoff(content);
+        if (!captured) throw new Error(`${h.name} v${h.version} in this repository carries no code state.`);
+        const brief = parseBrief(content);
+        const me = await localIdentity();
+        if (!values.agent && me.agent === 'cli') me.agent = receivingAgent({ user: me.user, to: h.to, target: brief?.target });
+        const branch = values.branch ?? `baton/${h.name.replace(/^handoff\//, '').replace(/[^\w./-]+/g, '-')}`;
+        const result = await resumeHandoff(repoDir, captured, branch, { fallbackCommitter: fallbackCommitter(me) });
+        const picked = await markPickedUp(repoDir, h.id, me, resumeAckNote(result));
+        const from = whoLabel(h.from);
+        const format: BriefFormat = (values.format as BriefFormat | undefined) ?? formatFor(/^(claude|codex)/i.test(me.agent) ? me.agent : brief?.target);
+        const [first, ...more] = resumeSummary(`${h.name} v${h.version}`, from, result, captured.state.tree);
+        show(
+          { handoff: picked, resume: result, ...(brief ? { brief } : {}) },
+          [
+            first!,
+            ...more.map((l) => `  ${l}`),
+            ...result.warnings.map((w) => `  warning: ${w}`),
+            `  Pickup recorded as ${whoLabel(me)} in this repository (no hub), so ${from} sees it in \`baton resume --list\`.`,
+            '',
+            ...(brief
+              ? [formatBrief(brief, format, { from, note: handoffNote(content), branch: result.branch, matches: result.matches, in_place: result.in_place }).trimEnd()]
+              : ['The note:', '', handoffNote(content)]),
+          ].join('\n'),
+        );
+        return;
+      }
+      const ref = rest[0]!;
       const c = await client();
       const a = await c.fetchRef(ref, values.version === undefined ? undefined : Number(values.version), { content: true, max_bytes: 16 * 1024 * 1024 });
       const captured = a.text && a.content ? parseHandoff(a.content) : null;

@@ -321,12 +321,13 @@ test('and back: a Codex session to Claude Code in the same folder, published as 
   assert.deepEqual(JSON.parse(pulled.stdout).acks[0].by, { user: 'erin', agent: 'claude-code', machine: 'e1' });
 });
 
-test('no hub running on this machine: handoff fails before the brief, and says how to start one', async () => {
+test('a hub named but no space for it: handoff fails before the brief, and says how to start one', async () => {
   const dan = path.join(dir, 'home-dan');
   await mkdir(dan, { recursive: true });
   const repo = await clone(dan, 'dan', 'app');
   await writeClaude(path.join(dan, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
-  const res = await baton(dan, 'dan', ['handoff', '--from-session', '--yes'], repo);
+  // With no hub at all the handoff stays in the repository (local-handoff.test.ts); naming one means the hub path.
+  const res = await baton(dan, 'dan', ['handoff', '--from-session', '--yes', '--hub', 'http://127.0.0.1:8787'], repo);
   assert.equal(res.code, 1);
   assert.match(res.stderr, /No space token configured\. On this machine only: start `baton up --local`/);
   assert.ok(!res.stderr.includes('Brief from your'), 'no brief shown for a handoff that cannot be sent');

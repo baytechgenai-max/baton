@@ -4,6 +4,15 @@
 
 **Hand a Claude Code session to Codex (or back), on your machine or a teammate's.** The next agent gets your code rebuilt and checked byte for byte against yours, and a short brief it reads first: the plan as it stood, the files changed, the commands that last failed, the questions nobody answered. Your prompts and the agent's reasoning stay on your machine.
 
+On one machine it is two commands, with no server and no daemon:
+
+```bash
+baton handoff --from-session     # where Claude Code stopped: shows the brief, keeps it on your yes
+baton resume                     # Codex, in the same folder or a worktree: the brief, as AGENTS.md
+```
+
+The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it.
+
 Try it first, with Node.js 20+ and git. It runs the real commands in a sandbox it removes afterwards (it reads none of your files or settings, uses your user and machine name only as labels, and listens on 127.0.0.1 only), in about 3 seconds after the build:
 
 <!-- quickstart -->
@@ -23,14 +32,13 @@ Then with your own project:
 
 ```bash
 npm link -w code                 # once, in the baton checkout: puts baton and baton-mcp on your PATH
-baton up --local                 # a second terminal: a hub for this machine only; leave it running
-baton handoff --from-session     # in the folder Claude Code worked in: shows the brief, sends it on your yes
-baton resume handoff/main        # Codex, in the same folder: it gets the brief (the name is what handoff printed)
+baton handoff --from-session     # in the folder Claude Code worked in: shows the brief, keeps it on your yes
+baton resume                     # Codex, in the same folder (or a worktree of it): it gets the brief
 ```
 
-Without touching your global npm, skip `npm link` and use the build in the checkout: run `alias baton="node '$PWD/code/dist/cli.js'"` in the baton checkout, once per terminal (on Windows, type `node <checkout>\code\dist\cli.js` where it says `baton`). `baton up --local` prints its next commands in whichever form you started it with.
+Without touching your global npm, skip `npm link` and use the build in the checkout: run `alias baton="node '$PWD/code/dist/cli.js'"` in the baton checkout, once per terminal (on Windows, type `node <checkout>\code\dist\cli.js` where it says `baton`).
 
-In the same folder nothing is rebuilt: Baton checks the files are the ones handed off and gives Codex the brief, as an AGENTS.md block (a CLAUDE.md block when the handoff goes the other way). And back: when Codex stops, the same two commands hand its session to Claude Code (`--from-session` takes the newest session in the folder, Claude Code's or Codex's, and addresses the other agent). The pickup is recorded as the agent that ran `baton resume` (Claude Code and Codex mark the commands they run), else the agent the handoff was for; `--agent` names it yourself. In another clone, or on a teammate's machine, `baton resume` rebuilds the code first. Codex can also do it itself: connect it once (`baton mcp-config --client codex`) and ask it to resume the handoff (`baton_resume`). Details: [what the brief carries](#hand-a-claude-code-session-to-codex), [a teammate's machine](#two-machines-in-one-command).
+In the same folder nothing is rebuilt: Baton checks the files are the ones handed off and gives Codex the brief, as an AGENTS.md block (a CLAUDE.md block when the handoff goes the other way). And back: when Codex stops, the same two commands hand its session to Claude Code (`--from-session` takes the newest session in the folder, Claude Code's or Codex's, and addresses the other agent). The pickup is recorded as the agent that ran `baton resume` (Claude Code and Codex mark the commands they run), else the agent the handoff was for; `--agent` names it yourself. In a worktree of the repository, `baton resume` rebuilds the code on a new branch first. With no hub set up (no `baton up`, `init` or `join`, no `BATON_HUB`), handoffs stay in the repository; with one set up they go to the space, and `--local` keeps a single handoff in the repository anyway. Once a hub is set up, Codex can also do it itself: connect it once (`baton mcp-config --client codex`) and ask it to resume the handoff (`baton_resume`); without one, it runs `baton resume` in its shell. Details: [what the brief carries](#hand-a-claude-code-session-to-codex), [a teammate's machine](#two-machines-in-one-command).
 
 ## A shared space for people and agents
 
@@ -147,9 +155,9 @@ baton handoff --from-session --to codex --to-user bob -m "CI is still red."
 baton resume handoff/main
 ```
 
-On one machine, the receiver can be the same folder: `baton resume` (and `baton_resume`) first hashes the working tree, and when it is exactly what was handed off it changes nothing, makes no branch, acknowledges the handoff and prints the brief ("picked up in place"). A folder that has changed since is refused with the way out (`git worktree add ../<repo>-resume`, then resume there). `baton up --local` is the hub for this case: loopback only, a space made and saved on first run, and the two commands to run next. Before it reads your session, `baton handoff` checks the hub is there, so a missing hub is reported (with that command) before you review a brief.
+On one machine, the receiver can be the same folder: `baton resume` (and `baton_resume`) first hashes the working tree, and when it is exactly what was handed off it changes nothing, makes no branch, acknowledges the handoff and prints the brief ("picked up in place"). A folder that has changed since is refused with the way out (`git worktree add ../<repo>-resume`, then resume there). This case needs no hub: with none set up, the handoff is kept in `.git/baton/handoffs/` (the handoff markdown with brief, patches and tree id, plus a small JSON record of sender, addressee and pickup), `baton resume` with no name takes the newest one nobody has picked up, and the newest 10 picked-up handoffs are kept as history. `baton up --local` is still there when you want the gallery and the inbox on one machine: loopback only, a space made and saved on first run. With a hub set up, `baton handoff` checks the hub is there before it reads your session, so a missing hub is reported before you review a brief.
 
-Measured on a clean copy (2026-12-20, [log](logs/2026-12-20-r6-first-handoff.md)): a fresh clone of this repository, Node 20, an empty npm cache, a laptop under heavy load (load average about 100). Three commands and 15.1 s to a first handoff and pickup: clone 1.2 s, install (`npm install`) and build 10.6 s, `npm run try` 3.3 s. With your own project and a Claude Code session in it, four more commands (`npm link -w code`, `baton up --local`, `baton handoff --from-session`, `baton resume`), each done in under a second. Before this, the README's path took nine commands to the same point (a hub, `init`, a second clone of the project to resume into) and stopped at "This checkout has uncommitted changes" for anyone resuming where Claude Code had worked. `npm link` needs write access to npm's global folder; without it, call `node <checkout>/code/dist/cli.js` wherever these examples say `baton`. `npm run try` runs in `npm run verify` and in CI, so the first try cannot quietly break.
+Measured on a clean copy (2026-12-20, [log](logs/2026-12-20-r6-first-handoff.md)): a fresh clone of this repository, Node 20, an empty npm cache, a laptop under heavy load (load average about 100). Three commands and 15.1 s to a first handoff and pickup: clone 1.2 s, install (`npm install`) and build 10.6 s, `npm run try` 3.3 s. With your own project and a Claude Code session in it, three more commands (`npm link -w code`, `baton handoff --from-session`, `baton resume`), each done in under a second; since 2026-12-20 (round 7) no `baton up --local` in a second terminal. Before this, the README's path took nine commands to the same point (a hub, `init`, a second clone of the project to resume into) and stopped at "This checkout has uncommitted changes" for anyone resuming where Claude Code had worked. `npm link` needs write access to npm's global folder; without it, call `node <checkout>/code/dist/cli.js` wherever these examples say `baton`. `npm run try` runs in `npm run verify` and in CI, so the first try cannot quietly break.
 
 `--from-session` reads your newest Claude Code or Codex session for this checkout (`latest`; or a session id or id prefix, `claude-code` or `codex` for that agent's newest, or a path to a `.jsonl` file). Claude Code keeps sessions in `~/.claude/projects/<folder>/`, Codex in `~/.codex/sessions/` (`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured); a session counts when it started in this checkout or a folder inside it. Baton builds a brief from it and shows you the brief before anything is published; nothing goes out until you answer yes (`--yes` in scripts; without a terminal and without `--yes` it publishes nothing). Your prompts stay on your machine unless you add `--prompts` (they are where a pasted password with no recognisable shape would be); without them, say what the goal is in `-m`. (`--no-prompt`, from before prompts were opt-in, is still accepted.) `--to` names the receiving agent (default: the other one of the two) and `--to-user` the person, so the handoff above lands in `bob/codex`'s inbox. The code travels as in [Hand off unfinished code](#hand-off-unfinished-code).
 
@@ -296,8 +304,10 @@ baton up [name]            hub + MCP endpoint on the LAN, printing links for ano
 baton handoff [note-file]  hand off with this checkout's code state  [--to WHO] [-m NOTE] [--name N]
                            --from-session [latest|ID]: add a brief from your Claude Code or Codex session
                            (--to codex|claude-code, --to-user bob, --prompts, --yes)
-baton resume <name|id>     rebuild that code state on a new branch, verify it, acknowledge  [--format codex|claude-code]
-                           (in the very folder it came from: verify only, nothing rebuilt)
+                           no hub set up, or --local: kept in the repository (.git/baton), no daemon
+baton resume [name|id]     rebuild that code state on a new branch, verify it, acknowledge  [--format codex|claude-code]
+                           (in the very folder it came from: verify only, nothing rebuilt; no name: the newest
+                           handoff waiting in this repository; --list: the repository's handoffs and pickups)
 baton init [name]          create a space
 baton join <invite-url>    join a space  [--pin sha256:… for a `baton up --tls` hub]
 baton push <file>          publish a file   [--name N] [--to WHO] [-m MSG] [-t TAG]

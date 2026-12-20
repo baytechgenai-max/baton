@@ -155,6 +155,17 @@ export function parseInvite(invite: string): { hub: string; token: string } | nu
 }
 
 /**
+ * Whether a hub is set up for this person: a hub or a space token given as a flag, in
+ * BATON_HUB / BATON_TOKEN, or saved in the config file (`baton up`, `init` and `join` save
+ * both). Without one, `baton handoff` and `baton resume` work in the repository itself.
+ */
+export async function hubConfigured(overrides: { hub?: string; token?: string } = {}): Promise<boolean> {
+  if (overrides.hub || overrides.token || process.env.BATON_HUB || process.env.BATON_TOKEN) return true;
+  const file = await readConfigFile();
+  return Boolean(file.hub || file.token);
+}
+
+/**
  * Resolve configuration. Precedence: explicit overrides, then environment
  * (BATON_HUB, BATON_TOKEN, BATON_USER, BATON_AGENT, BATON_MACHINE, BATON_PIN), then
  * ~/.baton/config.json, then defaults derived from the OS. The saved pin applies only

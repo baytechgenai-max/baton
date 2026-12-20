@@ -2,15 +2,18 @@
 // Try the main job before pointing it at your own work: hand a Claude Code session to Codex on this
 // machine and back again, with the real `baton` commands, in a sandbox that is removed afterwards.
 //
-// It starts `baton up --local` on a free port, makes a scratch git project with an origin, puts a
-// short Claude Code session transcript for it where Claude Code keeps them (in the sandbox, not in
-// your ~/.claude), and then runs what you would run:
-//   1. baton handoff --from-session --yes -m   in the project (the brief is printed before it is sent)
-//   2. baton resume handoff/main               Codex, in the same folder: picked up in place
-//   3. baton resume handoff/main               in a separate clone (another folder or machine): rebuilt
+// It makes a scratch git project with an origin, puts a short Claude Code session transcript for it
+// where Claude Code keeps them (in the sandbox, not in your ~/.claude), and then runs what you would
+// run. On one machine no hub and no daemon: the handoff stays in the project's .git/baton/.
+//   1. baton handoff --from-session --yes -m   in the project (the brief is printed before it is kept)
+//   2. baton resume                            Codex, in the same folder: picked up in place
+//   3. baton resume handoff/main               in a worktree of the project: rebuilt on a branch
 // and back: Codex works on (its rollout goes where Codex keeps them, in the sandbox's CODEX_HOME), then
-//   4. baton handoff --from-session --yes -m   the newest session is now Codex's: published as <you>/codex
-//   5. baton resume handoff/main               Claude Code, in the same folder: a CLAUDE.md brief for TodoWrite
+//   4. baton handoff --from-session --yes -m   the newest session is now Codex's: sent as <you>/codex
+//   5. baton resume                            Claude Code, in the same folder: a CLAUDE.md brief for TodoWrite
+// Then a teammate's machine, which needs a hub: `baton up --local` on a free port stands in for it,
+//   6. baton handoff --from-session --yes -m   now published to the hub's space
+//   7. baton resume handoff/main               in a separate clone (another machine): rebuilt
 // Nothing touches your ~/.baton, ~/.claude, ~/.codex or git config, and nothing listens beyond 127.0.0.1.
 //
 //   npm run build && npm run try          (add -- --keep to keep the sandbox and print its path)
@@ -80,11 +83,11 @@ async function git(cwd, ...args) {
 const indent = (text) => text.trimEnd().split('\n').map((l) => `    ${l}`).join('\n');
 
 /** Run `baton <args>` in `cwd`, print it the way a terminal would, and fail unless `expect` matches. */
-async function baton(step, args, cwd, expect, { headOnly = 0 } = {}) {
+async function baton(step, args, cwd, expect, { headOnly = 0, then = 'the same brief as in step 2', stdoutOnly = false } = {}) {
   console.log(`\n${step}\n  $ baton ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`);
   const r = await run(process.execPath, [cli, ...args], cwd);
-  const out = [r.stderr, r.stdout].filter((s) => s.trim()).join('\n');
-  const shown = headOnly ? out.split('\n').slice(0, headOnly).join('\n') + '\n(then the same brief as in step 2)' : out;
+  const out = stdoutOnly && r.code === 0 ? r.stdout : [r.stderr, r.stdout].filter((s) => s.trim()).join('\n');
+  const shown = headOnly ? out.split('\n').slice(0, headOnly).join('\n') + `\n(then ${then})` : out;
   console.log(indent(shown));
   if (r.code !== 0 || !expect.test(r.stdout)) throw new Error(`\`baton ${args.join(' ')}\` did not do what it should (exit ${r.code}).`);
   return r.stdout;
@@ -92,9 +95,47 @@ async function baton(step, args, cwd, expect, { headOnly = 0 } = {}) {
 
 let ok = false;
 try {
-  // The hub, for this machine only (what you would leave running in another terminal).
   console.log(`Sandbox: ${sandbox}${keep ? ' (kept)' : ' (removed at the end)'}`);
-  console.log('\nIn another terminal you would leave running:\n  $ baton up --local');
+
+  // A project Claude Code has been working in: pushed once, then edited and not committed.
+  const origin = path.join(sandbox, 'origin.git');
+  const project = path.join(sandbox, 'greeter');
+  await git(sandbox, 'init', '--quiet', '--bare', '-b', 'main', origin);
+  await git(sandbox, 'clone', '--quiet', origin, project);
+  await writeFile(path.join(project, 'greet.js'), "export const greeting = () => 'hello';\n");
+  await writeFile(path.join(project, 'test.js'), "import { greeting } from './greet.js';\nif (greeting() !== 'hello') process.exit(1);\n");
+  await git(project, 'add', '-A');
+  await git(project, 'commit', '--quiet', '-m', 'greeter');
+  await git(project, 'push', '--quiet', 'origin', 'HEAD:main');
+  await writeFile(path.join(project, 'greet.js'), "export const greeting = () => process.env.GREETING ?? 'hello';\n");
+  await writeFile(path.join(project, 'NOTES.md'), 'GREETING overrides the default greeting.\n');
+  await writeClaudeSession(env.CLAUDE_CONFIG_DIR, project);
+  console.log(`\nA project Claude Code worked in, with uncommitted edits: ${path.basename(project)}/ (greet.js changed, NOTES.md new), and its session transcript.`);
+  console.log('No hub, no daemon: on one machine the handoff stays in the project, in .git/baton/ (never committed).');
+
+  const handed = await baton(
+    '1. Claude Code stops (out of quota, or you want a second opinion). In its folder:',
+    ['handoff', '--from-session', '--yes', '-m', 'GREETING should override the default greeting; test.js is still red.'],
+    project,
+    /Handed off, in this repository \(no hub\): handoff\/main v1 .* by \S+\/claude-code@\S+ .*\| to: codex/,
+  );
+  const name = /: (handoff\/\S+) v1/.exec(handed)[1];
+  await baton('2. Codex, in the same folder:', ['resume'], project, /in place.*\n.*byte for byte[\s\S]*Pickup recorded as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from a Claude Code session/);
+  const worktree = path.join(sandbox, 'greeter-codex');
+  await git(project, 'worktree', 'add', '--quiet', '--detach', worktree, 'HEAD');
+  console.log(`\n   (A worktree of the project finds it too, with no hub: ${path.basename(worktree)}/ gets the code rebuilt on a branch.)`);
+  await baton('3. In that worktree:', ['resume', name], worktree, /matches the sender's byte for byte/, { headOnly: 4 });
+
+  // And back: Codex works on in the first folder, then hands its session to Claude Code.
+  await writeFile(path.join(project, 'test.js'), "import { greeting } from './greet.js';\nif (greeting() !== (process.env.GREETING ?? 'hello')) process.exit(1);\n");
+  await writeCodexRollout(env.CODEX_HOME, project);
+  console.log(`\n   (Codex works on in ${path.basename(project)}/: it fixes test.js and leaves its own session record.)`);
+  await baton('4. Codex stops. In the same folder, the newest session is now Codex\'s:', ['handoff', '--from-session', '--yes', '-m', 'Back to Claude Code: decide the empty GREETING case.'], project, /handoff\/main v2 .* by \S+\/codex@\S+ .*\| to: claude-code/);
+  await baton('5. Claude Code, in the same folder:', ['resume'], project, /in place[\s\S]*as \S+\/claude-code@[\s\S]*# CLAUDE\.md: handoff from a Codex session[\s\S]*TodoWrite[\s\S]*\[ \] Decide what an empty GREETING means \(in progress\)[\s\S]*`test\.js` \(edited\)[\s\S]*`GREETING= node test\.js` \(exit 1\)[\s\S]*Should an empty GREETING fall back to hello\?/);
+  await baton('   Both handoffs, as the project keeps them:', ['resume', '--list'], project, /handoff\/main v2 .*picked up by \S+\/claude-code@[\s\S]*handoff\/main v1 .*picked up by \S+\/codex@/);
+
+  // A teammate's machine needs a hub. `baton up --local` (this machine only) stands in for `baton up`.
+  console.log('\nFor a teammate or another machine you need a hub; you would leave this running in another terminal\n(`baton up` for the LAN; here `--local`, so nothing listens beyond 127.0.0.1):\n  $ baton up --local');
   hub = spawn(process.execPath, [cli, 'up', '--local', '--port', '0', '--mcp-port', '0', '--data', path.join(sandbox, 'hub'), '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   const info = await new Promise((resolve, reject) => {
     let buf = '';
@@ -114,55 +155,24 @@ try {
       reject(new Error(`baton up --local exited (${code}): ${err.trim()}`));
     });
   });
-  console.log(indent(`Baton is up on this machine only: space "${info.space.name}", hub ${info.localHub}.`));
-
-  // A project Claude Code has been working in: pushed once, then edited and not committed.
-  const origin = path.join(sandbox, 'origin.git');
-  const project = path.join(sandbox, 'greeter');
-  await git(sandbox, 'init', '--quiet', '--bare', '-b', 'main', origin);
-  await git(sandbox, 'clone', '--quiet', origin, project);
-  await writeFile(path.join(project, 'greet.js'), "export const greeting = () => 'hello';\n");
-  await writeFile(path.join(project, 'test.js'), "import { greeting } from './greet.js';\nif (greeting() !== 'hello') process.exit(1);\n");
-  await git(project, 'add', '-A');
-  await git(project, 'commit', '--quiet', '-m', 'greeter');
-  await git(project, 'push', '--quiet', 'origin', 'HEAD:main');
-  await writeFile(path.join(project, 'greet.js'), "export const greeting = () => process.env.GREETING ?? 'hello';\n");
-  await writeFile(path.join(project, 'NOTES.md'), 'GREETING overrides the default greeting.\n');
-  await writeClaudeSession(env.CLAUDE_CONFIG_DIR, project);
-  console.log(`\nA project Claude Code worked in, with uncommitted edits: ${path.basename(project)}/ (greet.js changed, NOTES.md new), and its session transcript.`);
-
-  const handed = await baton(
-    '1. Claude Code stops (out of quota, or you want a second opinion). In its folder:',
-    ['handoff', '--from-session', '--yes', '-m', 'GREETING should override the default greeting; test.js is still red.'],
-    project,
-    /Handed off: handoff\/main/,
-  );
-  const name = /Handed off: (\S+)/.exec(handed)[1];
-  await baton('2. Codex, in the same folder (or ask Codex to call baton_resume):', ['resume', name], project, /in place.*\n.*byte for byte[\s\S]*Acknowledged as \S+\/codex@/);
-  const clone = path.join(sandbox, 'greeter-codex');
+  console.log(indent(`Baton is up: space "${info.space.name}", hub ${info.localHub}, saved as the default, so handoffs now go there.`));
+  await baton('6. With a hub set up, the same command publishes to the space:', ['handoff', '--from-session', '--yes', '-m', 'For a teammate: the empty GREETING case is still open.'], project, /Handed off: handoff\/main v1 .* by \S+\/codex@/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4; the brief preview printed first is left out here' });
+  const clone = path.join(sandbox, 'greeter-teammate');
   await git(sandbox, 'clone', '--quiet', origin, clone);
-  console.log(`\n   (Another folder, or a teammate's machine, works too: a clean clone, ${path.basename(clone)}/, gets the code rebuilt.)`);
-  await baton('3. In that clone:', ['resume', name], clone, /matches the sender's byte for byte/, { headOnly: 4 });
-
-  // And back: Codex works on in the first folder, then hands its session to Claude Code.
-  await writeFile(path.join(project, 'test.js'), "import { greeting } from './greet.js';\nif (greeting() !== (process.env.GREETING ?? 'hello')) process.exit(1);\n");
-  await writeCodexRollout(env.CODEX_HOME, project);
-  console.log(`\n   (Codex works on in ${path.basename(project)}/: it fixes test.js and leaves its own session record.)`);
-  await baton('4. Codex stops. In the same folder, the newest session is now Codex\'s:', ['handoff', '--from-session', '--yes', '-m', 'Back to Claude Code: decide the empty GREETING case.'], project, /Handed off: handoff\/main v2 .* by \S+\/codex@/);
-  await baton('5. Claude Code, in the same folder:', ['resume', name], project, /in place[\s\S]*as \S+\/claude-code@[\s\S]*# CLAUDE\.md: handoff from a Codex session[\s\S]*TodoWrite[\s\S]*\[ \] Decide what an empty GREETING means \(in progress\)[\s\S]*`test\.js` \(edited\)[\s\S]*`GREETING= node test\.js` \(exit 1\)[\s\S]*Should an empty GREETING fall back to hello\?/);
+  await baton(`7. In a separate clone (as on a teammate's machine), ${path.basename(clone)}/:`, ['resume', name], clone, /Resumed [\s\S]*matches the sender's byte for byte[\s\S]*Acknowledged as/, { headOnly: 5, then: 'the CLAUDE.md brief, as in step 5' });
 
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
   console.log(
     [
       '',
-      `Done in ${seconds} s: Claude Code to Codex (picked up twice) and back to Claude Code, each pickup checked byte for byte.`,
+      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
       '',
       'Your turn, with your own project (after `npm link -w code` puts baton and baton-mcp on your PATH;',
       `without it, run alias baton="node '${cli}'" in each terminal, or type that path):`,
-      '  terminal 2:                                baton up --local',
       '  in the folder Claude Code worked in:       baton handoff --from-session',
-      `  Codex, in the same folder:                 baton resume ${name.startsWith('handoff/') ? 'handoff/<your branch>' : name}`,
+      '  Codex, in the same folder or a worktree:   baton resume',
       '  and back: the same two commands; the newest session (Claude Code or Codex) is the one handed off.',
+      '  For a teammate\'s machine: `baton up --for <name>` once, then the same two commands.',
     ].join('\n'),
   );
   ok = true;

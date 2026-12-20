@@ -32,7 +32,9 @@ baton up [name]          # hub + MCP gateway on the LAN, with links another mach
 baton handoff -m NOTE    # hand off with this checkout's code state (unpushed commits, uncommitted changes)
 baton handoff --from-session --to codex [--to-user bob] [--prompts] [--yes]
                          # ... plus a brief from your Claude Code or Codex session, shown to you first
-baton resume <name>      # rebuild that code state here on a new branch, check it matches, acknowledge
+                         # no hub set up (or --local): kept in the repository, .git/baton/, no daemon
+baton resume [name]      # rebuild that code state here on a new branch, check it matches, acknowledge
+                         # no name: the newest handoff waiting in this repository; --list: all of them
                          # [--format codex|claude-code]: how to write the session brief, if any
 baton init | join | whoami | mcp-config
 baton push <file> | pull <name|id> | ls [search] | history <name>
