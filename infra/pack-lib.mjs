@@ -3,7 +3,7 @@
 // this repository's node_modules, so an offline `npm install` of the result works without
 // the registry. Nothing here touches the network.
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { cpSync, readFileSync, rmSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { command, tar } from './commands.mjs';
@@ -56,9 +56,12 @@ export async function vendorThirdParty(root, dir) {
   const out = [];
   for (const name of [...seen].sort()) {
     const file = path.join(dir, `${name.replace('/', '__')}.tgz`);
-    // bsdtar (macOS, Windows' own tar.exe) renames with -s, GNU tar with --transform.
-    const rename = process.platform === 'linux' ? [`--transform=s,^${name.split('/').pop()},package,`] : ['-s', `,^${name.split('/').pop()},package,`];
-    execFileSync(tar, ['-czf', file, ...rename, '-C', path.join(root, 'node_modules', path.dirname(name)), name.split('/').pop()]);
+    // Copied to `<stage>/package` and tarred from there: renaming inside tar differs by tar
+    // (GNU --transform, bsdtar -s) and Windows' own bsdtar has neither.
+    const stage = path.join(dir, `.stage-${name.replace('/', '__')}`);
+    cpSync(path.join(root, 'node_modules', name), path.join(stage, 'package'), { recursive: true });
+    execFileSync(tar, ['-czf', file, '-C', stage, 'package']);
+    rmSync(stage, { recursive: true, force: true });
     out.push(file);
   }
   return out;
