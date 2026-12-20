@@ -1,0 +1,554 @@
+// `baton mcp-config --client <c> --write / --remove` (src/connect.ts and its wiring in cli.ts): the
+// edits to each client's own config file, always in a temporary HOME / APPDATA / XDG folder and a
+// temporary project, never against a real config. The `claude` CLI is a fake (an object in
+// process, or a script on a PATH that holds nothing else); the real one never runs.
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, test } from 'node:test';
+import {
+  CLIENTS,
+  blankJsonComments,
+  configFile,
+  entryFor,
+  planJson,
+  removeJson,
+  runConnect,
+  scanToml,
+  type ClaudeCli,
+  type Client,
+  type ConnectInput,
+} from '../src/connect.js';
+import { programArgs } from './entry.js';
+
+const roots: string[] = [];
+after(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+interface Sandbox {
+  root: string;
+  home: string;
+  project: string;
+  env: Record<string, string>;
+  input: ConnectInput;
+}
+
+function sandbox(client: Client = 'claude-code'): Sandbox {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'baton-connect-'));
+  roots.push(root);
+  const home = path.join(root, 'home');
+  const project = path.join(root, 'project');
+  mkdirSync(home);
+  mkdirSync(project);
+  // Built from scratch: no CLAUDE_CONFIG_DIR, CODEX_HOME or GEMINI_CLI_HOME from the real environment.
+  const env = { HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), XDG_CONFIG_HOME: path.join(home, '.config'), PATH: '' };
+  const input: ConnectInput = {
+    mcp: path.join(root, 'clone', 'code', 'dist', 'mcp.js'),
+    agent: client,
+    node: 'node',
+    nodeAbsolute: path.join(root, 'node', 'bin', 'node'),
+    project,
+    platform: process.platform,
+  };
+  return { root, home, project, env, input };
+}
+
+const noClaude: ClaudeCli = {
+  find: () => null,
+  run: () => {
+    throw new Error('the claude CLI must not run here');
+  },
+};
+
+interface RunOptions {
+  yes?: boolean;
+  confirm?: ((q: string) => Promise<boolean>) | null;
+  global?: boolean;
+  claude?: ClaudeCli;
+}
+
+async function run(s: Sandbox, client: Client, action: 'write' | 'remove', o: RunOptions = {}): Promise<{ code: number; out: string }> {
+  let out = '';
+  const code = await runConnect({
+    action,
+    client,
+    yes: o.yes ?? true,
+    global: o.global ?? false,
+    input: s.input,
+    home: s.home,
+    env: s.env,
+    confirm: o.confirm === undefined ? null : o.confirm,
+    out: (t) => {
+      out += t;
+    },
+    claude: o.claude ?? noClaude,
+    now: () => new Date(2026, 11, 21, 3, 4, 5),
+  });
+  return { code, out };
+}
+
+const fileOf = (s: Sandbox, client: Client, global = false) => configFile(client, s.input, { home: s.home, env: s.env, global });
+const backups = (file: string) => (existsSync(path.dirname(file)) ? readdirSync(path.dirname(file)).filter((f) => f.startsWith(`${path.basename(file)}.baton-`) && f.endsWith('.bak')) : []);
+const put = (file: string, text: string) => {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, text);
+};
+
+/** The servers in a client's file, parsed (TOML values raw). */
+function servers(client: Client, text: string): Record<string, unknown> {
+  if (client === 'codex') {
+    const out: Record<string, Record<string, string>> = {};
+    for (const st of scanToml(text)) if (st.kind === 'kv' && st.path[0] === 'mcp_servers') (out[st.path[1]!] ??= {})[st.path[2]!] = st.value!;
+    return out;
+  }
+  const parsed = JSON.parse(blankJsonComments(text)) as Record<string, Record<string, unknown>>;
+  return parsed[client === 'vscode' ? 'servers' : 'mcpServers'] ?? {};
+}
+
+/** A file with another server, comments where the client allows them, odd indentation, and optionally a stale baton entry. */
+function fixture(client: Client, stale: boolean): { text: string; keep: string[] } {
+  const old = '"/old/place/code/dist/mcp.js", "--agent", "old"';
+  switch (client) {
+    case 'codex':
+      return {
+        text: `model = "gpt-5"\n\n# my servers\n[mcp_servers.other]\ncommand = "other-server"\nargs = ["--flag"]\n${stale ? `\n[mcp_servers.baton]\ncommand = "node"\nargs = [${old}]\n` : ''}`,
+        keep: ['model = "gpt-5"', '# my servers', '[mcp_servers.other]\ncommand = "other-server"\nargs = ["--flag"]'],
+      };
+    case 'vscode':
+    case 'cursor':
+    case 'gemini': {
+      const key = client === 'vscode' ? 'servers' : 'mcpServers';
+      return {
+        text: `{\n    // kept: a comment at the top\n    "theme": "dark",\n    "${key}": {\n        "other": { "command": "other-server", "args": ["--flag"] } /* kept: inline */${stale ? `,\n        "baton": { "command": "node", "args": [${old}] }` : ''}\n    }\n}\n`,
+        // The comment after the other server stays (on its line: a comma may come before it).
+        keep: ['    // kept: a comment at the top', '    "theme": "dark",', '        "other": { "command": "other-server", "args": ["--flag"] }', ' /* kept: inline */'],
+      };
+    }
+    default:
+      return {
+        text: `{\n    "numStartups": 3,\n    "mcpServers": {\n        "other": {\n            "command": "other-server",\n            "args": ["--flag"]\n        }${stale ? `,\n        "baton": {\n            "command": "node",\n            "args": [${old}]\n        }` : ''}\n    }\n}\n`,
+        keep: ['    "numStartups": 3,', '        "other": {\n            "command": "other-server",\n            "args": ["--flag"]\n        }'],
+      };
+  }
+}
+
+function assertEntry(s: Sandbox, client: Client, text: string): void {
+  const entry = entryFor(client, s.input);
+  const got = servers(client, text).baton as Record<string, unknown> | undefined;
+  assert.ok(got, `${client}: the baton entry is there`);
+  if (client === 'codex') {
+    assert.equal(got.command, JSON.stringify(entry.command));
+    assert.equal(got.args, `[${entry.args.map((a) => JSON.stringify(a)).join(', ')}]`);
+  } else assert.deepEqual(got, entry);
+}
+
+// Claude Desktop does not run on every platform Node does.
+const here = CLIENTS.filter((c) => c !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform));
+
+for (const client of here) {
+  test(`${client}: a new file, then a re-run changes nothing, then --remove undoes it`, async () => {
+    const s = sandbox(client);
+    const file = fileOf(s, client);
+    const first = await run(s, client, 'write');
+    assert.equal(first.code, 0, first.out);
+    assert.match(first.out, /^\+.*baton/m, 'the diff is shown');
+    const written = readFileSync(file, 'utf8');
+    assertEntry(s, client, written);
+    assert.deepEqual(backups(file), [], 'nothing to back up for a new file');
+
+    const again = await run(s, client, 'write');
+    assert.equal(again.code, 0);
+    assert.match(again.out, /nothing to change/);
+    assert.equal(readFileSync(file, 'utf8'), written, 'a re-run leaves the file as it was');
+    assert.deepEqual(backups(file), [], 'and makes no backup');
+
+    const removed = await run(s, client, 'remove');
+    assert.equal(removed.code, 0, removed.out);
+    assert.equal(servers(client, readFileSync(file, 'utf8')).baton, undefined);
+    assert.equal(backups(file).length, 1, 'the remove backed up the file first');
+    assert.match((await run(s, client, 'remove')).out, /nothing to remove/);
+  });
+
+  test(`${client}: other servers, comments and indentation are kept; a backup is made; --remove gives the file back byte for byte`, async () => {
+    const s = sandbox(client);
+    const file = fileOf(s, client);
+    const { text, keep } = fixture(client, false);
+    put(file, text);
+    const { code, out } = await run(s, client, 'write');
+    assert.equal(code, 0, out);
+    const written = readFileSync(file, 'utf8');
+    assertEntry(s, client, written);
+    for (const k of keep) assert.ok(written.includes(k), `${client} keeps ${JSON.stringify(k)}`);
+    const [copy, ...more] = backups(file);
+    assert.equal(more.length, 0);
+    assert.match(copy!, /\.baton-20261221-030405\.bak$/);
+    assert.equal(readFileSync(path.join(path.dirname(file), copy!), 'utf8'), text, 'the backup is the original');
+    assert.match(out, /Backed up the original to /);
+
+    assert.match((await run(s, client, 'write')).out, /nothing to change/);
+    assert.equal(readFileSync(file, 'utf8'), written);
+
+    assert.equal((await run(s, client, 'remove')).code, 0);
+    assert.equal(readFileSync(file, 'utf8'), text, `${client}: --remove gives back the file byte for byte`);
+  });
+
+  test(`${client}: a stale baton entry is replaced, nothing else changes`, async () => {
+    const s = sandbox(client);
+    const file = fileOf(s, client);
+    const { text, keep } = fixture(client, true);
+    put(file, text);
+    const { code, out } = await run(s, client, 'write');
+    assert.equal(code, 0, out);
+    assert.match(out, /^Update the baton entry/m);
+    const written = readFileSync(file, 'utf8');
+    assertEntry(s, client, written);
+    assert.ok(!written.includes('/old/place/'), 'the old path is gone');
+    for (const k of keep) assert.ok(written.includes(k), `${client} keeps ${JSON.stringify(k)}`);
+    assert.deepEqual(Object.keys(servers(client, written)).sort(), ['baton', 'other']);
+  });
+
+  test(`${client}: a file that does not parse is refused and left alone`, async () => {
+    const s = sandbox(client);
+    const file = fileOf(s, client);
+    const broken = client === 'codex' ? '[mcp_servers.other\ncommand = "x"\n' : '{ "mcpServers": { "other": { "command": "x", } \n';
+    put(file, broken);
+    for (const action of ['write', 'remove'] as const) {
+      const { code, out } = await run(s, client, action);
+      assert.equal(code, 1, out);
+      assert.match(out, /not valid (JSON|TOML)/);
+      assert.match(out, /Nothing changed/);
+    }
+    assert.equal(readFileSync(file, 'utf8'), broken);
+    assert.deepEqual(backups(file), []);
+  });
+
+  test(`${client}: with no terminal and no --yes nothing is written; "no" changes nothing; "yes" writes`, async () => {
+    const s = sandbox(client);
+    const file = fileOf(s, client);
+    const none = await run(s, client, 'write', { yes: false, confirm: null });
+    assert.equal(none.code, 1);
+    assert.match(none.out, /Nothing written: this is not a terminal/);
+    assert.match(none.out, /^\+.*baton/m, 'the change is still shown');
+    assert.ok(!existsSync(file), 'no file was created');
+
+    const { text } = fixture(client, false);
+    put(file, text);
+    assert.equal((await run(s, client, 'write', { yes: false, confirm: null })).code, 1);
+    assert.equal(readFileSync(file, 'utf8'), text);
+    const questions: string[] = [];
+    const no = await run(s, client, 'write', { yes: false, confirm: async (q) => (questions.push(q), false) });
+    assert.equal(no.code, 0);
+    assert.match(no.out, /Nothing changed/);
+    assert.equal(readFileSync(file, 'utf8'), text);
+    assert.deepEqual(backups(file), []);
+    assert.match(questions[0]!, /Write this change to .*\? \[y\/N\]/);
+
+    assert.equal((await run(s, client, 'write', { yes: false, confirm: async () => true })).code, 0);
+    assertEntry(s, client, readFileSync(file, 'utf8'));
+    assert.equal(backups(file).length, 1);
+  });
+}
+
+test('the files are where each client reads them, inside the temporary HOME, APPDATA, XDG folder and project', () => {
+  const s = sandbox();
+  const opts = { home: '/h', env: { APPDATA: 'C:\\Users\\u\\AppData\\Roaming', XDG_CONFIG_HOME: '/h/.xdg' } };
+  const mac = { platform: 'darwin' as const, project: '/p' };
+  const win = { platform: 'win32' as const, project: 'C:\\p' };
+  const linux = { platform: 'linux' as const, project: '/p' };
+  assert.equal(configFile('claude-desktop', mac, opts), '/h/Library/Application Support/Claude/claude_desktop_config.json');
+  assert.equal(configFile('claude-desktop', win, opts), 'C:\\Users\\u\\AppData\\Roaming\\Claude\\claude_desktop_config.json');
+  assert.equal(configFile('claude-desktop', linux, opts), '/h/.xdg/Claude/claude_desktop_config.json');
+  assert.equal(configFile('claude-desktop', linux, { home: '/h', env: {} }), '/h/.config/Claude/claude_desktop_config.json');
+  assert.equal(configFile('claude-desktop', linux, { home: '/h', env: { XDG_CONFIG_HOME: 'relative' } }), '/h/.config/Claude/claude_desktop_config.json', 'a relative XDG_CONFIG_HOME is ignored');
+  assert.equal(configFile('claude-code', mac, opts), '/p/.mcp.json', 'the project file, as the printed snippet says');
+  assert.equal(configFile('claude-code', mac, { ...opts, global: true }), '/h/.claude.json');
+  assert.equal(configFile('claude-code', mac, { ...opts, global: true, env: { CLAUDE_CONFIG_DIR: '/c' } }), '/c/.claude.json');
+  assert.equal(configFile('codex', mac, opts), '/h/.codex/config.toml');
+  assert.equal(configFile('codex', mac, { ...opts, env: { CODEX_HOME: '/x' } }), '/x/config.toml');
+  assert.equal(configFile('cursor', mac, opts), '/p/.cursor/mcp.json');
+  assert.equal(configFile('cursor', mac, { ...opts, global: true }), '/h/.cursor/mcp.json');
+  assert.equal(configFile('vscode', mac, opts), '/p/.vscode/mcp.json');
+  assert.equal(configFile('gemini', mac, opts), '/h/.gemini/settings.json');
+  assert.equal(configFile('gemini', mac, { ...opts, env: { GEMINI_CLI_HOME: '/g' } }), '/g/.gemini/settings.json');
+  for (const client of CLIENTS) {
+    for (const global of [false, true]) {
+      const file = fileOf(s, client, global);
+      assert.ok(file.startsWith(s.root), `${client}: ${file} is in the sandbox`);
+    }
+  }
+});
+
+test('the entries: the printed server and agent; an absolute Node for the desktop apps; VS Code and Claude Code typed', () => {
+  const input: ConnectInput = { mcp: '/c/code/dist/mcp.js', agent: 'x', node: 'node', nodeAbsolute: '/n/bin/node', project: '/p', platform: 'darwin' };
+  const args = ['/c/code/dist/mcp.js', '--agent', 'x'];
+  assert.deepEqual(entryFor('claude-desktop', input), { command: '/n/bin/node', args });
+  assert.deepEqual(entryFor('vscode', input), { type: 'stdio', command: '/n/bin/node', args });
+  assert.deepEqual(entryFor('cursor', input), { command: '/n/bin/node', args });
+  assert.deepEqual(entryFor('claude-code', input), { type: 'stdio', command: 'node', args });
+  assert.deepEqual(entryFor('codex', input), { command: 'node', args });
+  assert.deepEqual(entryFor('gemini', input), { command: 'node', args });
+});
+
+test('--global: Cursor writes ~/.cursor/mcp.json and Claude Code its user scope, in the temporary HOME; elsewhere refused', async () => {
+  const s = sandbox('cursor');
+  assert.equal((await run(s, 'cursor', 'write', { global: true })).code, 0);
+  assertEntry(s, 'cursor', readFileSync(path.join(s.home, '.cursor', 'mcp.json'), 'utf8'));
+  assert.ok(!existsSync(path.join(s.project, '.cursor')));
+
+  const c = sandbox('claude-code');
+  const user = path.join(c.home, '.claude.json');
+  put(user, fixture('claude-code', false).text);
+  const done = await run(c, 'claude-code', 'write', { global: true });
+  assert.equal(done.code, 0, done.out);
+  assert.match(done.out, /The claude command was not found, so the file was edited directly/);
+  assertEntry(c, 'claude-code', readFileSync(user, 'utf8'));
+  assert.ok(!existsSync(path.join(c.project, '.mcp.json')));
+  assert.equal((await run(c, 'claude-code', 'remove', { global: true })).code, 0);
+  assert.equal(readFileSync(user, 'utf8'), fixture('claude-code', false).text);
+
+  const v = sandbox('vscode');
+  const refused = await run(v, 'vscode', 'write', { global: true });
+  assert.equal(refused.code, 1);
+  assert.match(refused.out, /--global is for claude-code/);
+  assert.deepEqual(readdirSync(v.project), []);
+});
+
+test("claude-code --global: with claude on PATH its own commands make the change (a fake here), the stale entry removed first; the project file never uses it", async () => {
+  const s = sandbox('claude-code');
+  const file = fileOf(s, 'claude-code', true);
+  const calls: string[][] = [];
+  const fake: ClaudeCli = {
+    find: () => '/fake/bin/claude',
+    run: (exe, args) => {
+      assert.equal(exe, '/fake/bin/claude');
+      calls.push(args);
+      const text = existsSync(file) ? readFileSync(file, 'utf8') : null;
+      if (args[1] === 'remove') writeFileSync(file, removeJson(text).text);
+      else writeFileSync(file, planJson(text, JSON.parse(args[5]!) as { command: string; args: string[] }).text);
+      return { status: 0, stdout: '', stderr: '' };
+    },
+  };
+  put(file, fixture('claude-code', true).text);
+  const { code, out } = await run(s, 'claude-code', 'write', { claude: fake, global: true });
+  assert.equal(code, 0, out);
+  assert.deepEqual(calls.map((c) => c.slice(0, 5).join(' ')), ['mcp remove --scope user baton', 'mcp add-json --scope user baton']);
+  assert.deepEqual(JSON.parse(calls[1]![5]!), entryFor('claude-code', s.input));
+  assert.match(out, /Claude Code's own command makes the change/);
+  assert.equal(backups(file).length, 1);
+  calls.length = 0;
+  assert.match((await run(s, 'claude-code', 'write', { claude: fake, global: true })).out, /nothing to change/);
+  assert.equal(calls.length, 0);
+  assert.equal((await run(s, 'claude-code', 'remove', { claude: fake, global: true })).code, 0);
+  assert.deepEqual(calls.map((c) => c.slice(0, 5).join(' ')), ['mcp remove --scope user baton']);
+
+  // A failing command: reported, the backup named, exit 1.
+  const failing: ClaudeCli = { find: () => '/fake/bin/claude', run: () => ({ status: 3, stdout: '', stderr: 'nope' }) };
+  const failed = await run(s, 'claude-code', 'write', { claude: failing, global: true });
+  assert.equal(failed.code, 1);
+  assert.match(failed.out, /claude mcp add-json --scope user baton failed \(exit 3\): nope/);
+
+  // The project's .mcp.json is spliced directly even with claude on PATH.
+  calls.length = 0;
+  assert.equal((await run(s, 'claude-code', 'write', { claude: fake })).code, 0);
+  assert.equal(calls.length, 0);
+  assertEntry(s, 'claude-code', readFileSync(path.join(s.project, '.mcp.json'), 'utf8'));
+});
+
+test('edits are one splice: add then remove gives every file back byte for byte, comments in place', () => {
+  const entry = { type: 'stdio' as const, command: '/n/bin/node', args: ['/c/code/dist/mcp.js', '--agent', 'vscode'] };
+  const jsonc = [
+    '{\n  "servers": {\n    // add servers here\n  }\n}\n',
+    '{\r\n  "servers": {\r\n    "a": { "command": "x" } // a\r\n  }\r\n}\r\n',
+    '\ufeff{\n\t"servers": {\n\t\t"a": {\n\t\t\t"command": "x"\n\t\t}\n\t}\n}\n',
+    '{"servers":{"a":{"command":"x"}}}',
+    '{ "servers": { /* none yet */ } }\n',
+    '{\n  // no servers yet\n  "inputs": []\n}\n',
+  ];
+  for (const text of jsonc) {
+    const added = planJson(text, entry, { comments: true, key: 'servers' });
+    assert.equal(added.status, 'add');
+    assert.deepEqual((JSON.parse(blankJsonComments(added.text.replace(/^\ufeff/, ''))) as { servers: Record<string, unknown> }).servers.baton, entry);
+    for (const comment of text.match(/\/\/[^\r\n]*|\/\*.*?\*\//g) ?? []) assert.ok(added.text.includes(comment), `${JSON.stringify(text)} keeps ${comment}`);
+    if (text.includes('\r\n')) assert.ok(!/[^\r]\n/.test(added.text), 'CRLF stays CRLF');
+    assert.equal(planJson(added.text, entry, { comments: true, key: 'servers' }).status, 'same');
+    const removed = removeJson(added.text, { comments: true, key: 'servers' });
+    if (text.includes('"servers"')) assert.equal(removed.text, text, `round trip of ${JSON.stringify(text)}`);
+    else assert.deepEqual(JSON.parse(blankJsonComments(removed.text)), { inputs: [], servers: {} });
+  }
+  assert.throws(() => planJson('{"servers": []}', entry, { key: 'servers' }), /"servers" is not an object/);
+  assert.throws(() => planJson('{"mcpServers": {"baton": {}, "baton": {}}}', entry), /names "baton" 2 times/);
+});
+
+// ---------------------------------------------------------------------------------------------
+// The real CLI, as a child process in a temporary HOME with a space saved in ~/.baton/config.json.
+
+const cli = programArgs('cli');
+const TOKEN = `bt_${'s3cr3t'.repeat(6)}`;
+
+interface Cli {
+  root: string;
+  home: string;
+  project: string;
+  bin: string;
+  env: Record<string, string>;
+}
+
+function cliSandbox(): Cli {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'baton-connect-cli-'));
+  roots.push(root);
+  const home = path.join(root, 'home');
+  const project = path.join(root, 'project');
+  // A PATH with nothing on it but what a test puts there: never the real claude.
+  const bin = path.join(root, 'bin');
+  for (const d of [home, project, bin]) mkdirSync(d);
+  put(path.join(home, '.baton', 'config.json'), JSON.stringify({ hub: 'http://127.0.0.1:9', token: TOKEN, user: 'alice', machine: 'a1' }));
+  const env: Record<string, string> = {
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: path.join(home, 'AppData', 'Roaming'),
+    XDG_CONFIG_HOME: path.join(home, '.config'),
+    PATH: bin,
+  };
+  // Windows needs these to start Node at all.
+  for (const k of ['SystemRoot', 'SYSTEMROOT', 'windir', 'TEMP', 'TMP']) if (process.env[k]) env[k] = process.env[k]!;
+  return { root, home, project, bin, env };
+}
+
+function baton(c: Cli, args: string[], extra: Record<string, string> = {}): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    // stdin is a pipe here, not a terminal: nothing is written without --yes.
+    const child = execFile(process.execPath, [...cli, ...args], { cwd: c.project, env: { ...c.env, ...extra }, timeout: 60_000 }, (err, stdout, stderr) => {
+      resolve({ code: err ? ((err as { code?: number }).code ?? 1) : 0, stdout, stderr });
+    });
+    child.stdin?.end();
+  });
+}
+
+/** Every file under `dir`, recursively. */
+function filesUnder(dir: string): string[] {
+  return (readdirSync(dir, { recursive: true }) as string[]).map((f) => path.join(dir, f)).filter((f) => statSync(f).isFile());
+}
+
+test('the CLI: --write for every client in a temporary HOME; no token in any file it writes; --remove takes each out', { timeout: 120_000 }, async () => {
+  const c = cliSandbox();
+  const targets: [Client, string[]][] = [
+    ['claude-code', []],
+    ['claude-code', ['--global']],
+    ['claude-desktop', []],
+    ['codex', []],
+    ['cursor', []],
+    ['cursor', ['--global']],
+    ['vscode', []],
+    ['gemini', []],
+  ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
+  // One at a time: two clients' files may not be written together, but each run is one Node start-up.
+  for (const [client, flags] of targets) {
+    const r = await baton(c, ['mcp-config', '--client', client, ...flags, '--write', '--yes']);
+    assert.equal(r.code, 0, `${client} ${flags.join(' ')}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /^Done: .* as agent "/m);
+    assert.match(r.stdout, /The entry holds no token/);
+  }
+  const written = filesUnder(c.root).filter((f) => !f.includes(`${path.sep}.baton${path.sep}`));
+  assert.ok(written.length >= targets.length, written.join('\n'));
+  for (const f of written) assert.ok(!readFileSync(f, 'utf8').includes(TOKEN) && !readFileSync(f, 'utf8').includes('bt_'), `${f} holds no token`);
+
+  const desktop = configFile('claude-desktop', { platform: process.platform, project: c.project }, { home: c.home, env: c.env });
+  if (targets.some(([client]) => client === 'claude-desktop')) {
+    const entry = (JSON.parse(readFileSync(desktop, 'utf8')) as { mcpServers: { baton: { command: string; args: string[] } } }).mcpServers.baton;
+    assert.equal(entry.command, process.execPath, 'Claude Desktop gets this Node by its absolute path');
+    assert.deepEqual(entry.args.slice(1), ['--agent', 'claude-desktop']);
+    assert.ok(path.isAbsolute(entry.args[0]!) && entry.args[0]!.endsWith('mcp.js'), entry.args[0]);
+  }
+  const vscode = (JSON.parse(readFileSync(path.join(c.project, '.vscode', 'mcp.json'), 'utf8')) as { servers: { baton: Record<string, unknown> } }).servers.baton;
+  assert.equal(vscode.type, 'stdio');
+  // --agent still names the label.
+  const labelled = await baton(c, ['mcp-config', '--client', 'gemini', '--agent', 'gemini-work', '--write', '--yes']);
+  assert.equal(labelled.code, 0, labelled.stdout);
+  assert.match(labelled.stdout, /^Update the baton entry/m);
+  assert.deepEqual((JSON.parse(readFileSync(path.join(c.home, '.gemini', 'settings.json'), 'utf8')) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args.slice(1), ['--agent', 'gemini-work']);
+
+  for (const [client, flags] of targets) {
+    const r = await baton(c, ['mcp-config', '--client', client, ...flags, '--remove', '--yes']);
+    assert.equal(r.code, 0, `${client} ${flags.join(' ')}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /^Removed Baton from /m);
+  }
+});
+
+test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --remove or --remote is refused', async () => {
+  const c = cliSandbox();
+  const [asked, both, remote, global] = await Promise.all([
+    baton(c, ['mcp-config', '--client', 'vscode', '--write']),
+    baton(c, ['mcp-config', '--client', 'vscode', '--write', '--remove']),
+    baton(c, ['mcp-config', '--remote', 'https://h/mcp', '--write', '--yes']),
+    baton(c, ['mcp-config', '--client', 'cursor', '--global']),
+  ]);
+  assert.equal(asked.code, 1, asked.stdout + asked.stderr);
+  assert.match(asked.stdout, /Nothing written: this is not a terminal/);
+  assert.match(asked.stdout, /^\+.*"baton"/m, 'the change is shown');
+  assert.equal(both.code, 1);
+  assert.match(both.stderr, /give one of them/);
+  assert.equal(remote.code, 1);
+  assert.match(remote.stderr, /--remote only prints a snippet/);
+  assert.equal(global.code, 1);
+  assert.match(global.stderr, /--global goes with --write or --remove/);
+  assert.deepEqual(readdirSync(c.project), [], 'nothing was written in the project');
+  assert.deepEqual(readdirSync(c.home), ['.baton'], 'nothing was written in HOME');
+});
+
+test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
+  const c = cliSandbox();
+  const [code, codex, cursor, vscode, desktop, gemini] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
+  const args = (agent: string) => [mcp, '--agent', agent];
+  // Byte for byte what mcp-config printed before --write existed.
+  assert.equal(code.stdout, `${JSON.stringify({ mcpServers: { baton: { command: 'node', args: args('claude-code') } } }, null, 2)}\n`);
+  assert.equal(code.stderr, `Save this as .mcp.json in your project, or run: claude mcp add baton -- node ${args('claude-code').join(' ')}\n`);
+  assert.equal(codex.stdout, `[mcp_servers.baton]\ncommand = "node"\nargs = ${JSON.stringify(args('codex'))}\n`);
+  assert.equal(codex.stderr, 'Add this to ~/.codex/config.toml\n');
+  assert.equal(cursor.stdout, `${JSON.stringify({ mcpServers: { baton: { command: 'node', args: args('cursor') } } }, null, 2)}\n`);
+  assert.equal(cursor.stderr, 'Save this as .cursor/mcp.json in your project, or ~/.cursor/mcp.json for all projects\n');
+  assert.equal(vscode.stdout, `${JSON.stringify({ servers: { baton: { type: 'stdio', command: 'node', args: args('vscode') } } }, null, 2)}\n`);
+  assert.equal(vscode.stderr, 'Save this as .vscode/mcp.json in your workspace (or merge it into the existing file)\n');
+  assert.equal(desktop.code, 0, desktop.stderr);
+  assert.deepEqual(JSON.parse(desktop.stdout), { mcpServers: { baton: { command: process.execPath, args: args('claude-desktop') } } });
+  assert.match(desktop.stderr, /claude_desktop_config\.json .*--write/);
+  assert.deepEqual(JSON.parse(gemini.stdout), { mcpServers: { baton: { command: 'node', args: args('gemini') } } });
+  assert.match(gemini.stderr, /settings\.json; or run this again with --write/);
+  for (const r of [code, codex, cursor, vscode, desktop, gemini]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  assert.deepEqual(readdirSync(c.project), []);
+});
+
+test('the CLI: claude-code --global runs the claude on PATH (a fake script here) and checks what it wrote', { skip: process.platform === 'win32' && 'a POSIX script stands in for claude' }, async () => {
+  const c = cliSandbox();
+  const log = path.join(c.root, 'claude-calls.log');
+  const fake = path.join(c.bin, 'claude');
+  // Does what `claude mcp add-json / remove --scope user` do to ~/.claude.json, and logs its arguments.
+  writeFileSync(
+    fake,
+    [
+      `#!${process.execPath}`,
+      "const fs = require('node:fs'); const path = require('node:path');",
+      `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');`,
+      "const file = path.join(process.env.HOME, '.claude.json');",
+      "const cfg = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};",
+      "const [, cmd, , , name, json] = process.argv.slice(2);",
+      'cfg.mcpServers = cfg.mcpServers || {};',
+      "if (cmd === 'remove') delete cfg.mcpServers[name]; else cfg.mcpServers[name] = JSON.parse(json);",
+      "fs.writeFileSync(file, JSON.stringify(cfg, null, 2));",
+    ].join('\n'),
+  );
+  chmodSync(fake, 0o755);
+  const wrote = await baton(c, ['mcp-config', '--client', 'claude-code', '--global', '--write', '--yes']);
+  assert.equal(wrote.code, 0, wrote.stdout + wrote.stderr);
+  assert.match(wrote.stdout, /Claude Code's own command makes the change \(claude mcp add-json --scope user baton\)/);
+  const calls = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
+  assert.deepEqual(calls.map((a) => a.slice(0, 4)), [['mcp', 'add-json', '--scope', 'user']]);
+  assert.deepEqual((JSON.parse(calls[0]![5]!) as { args: string[] }).args.slice(1), ['--agent', 'claude-code']);
+  assert.ok(!readFileSync(path.join(c.home, '.claude.json'), 'utf8').includes('bt_'));
+  const removed = await baton(c, ['mcp-config', '--client', 'claude-code', '--global', '--remove', '--yes']);
+  assert.equal(removed.code, 0, removed.stdout + removed.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(c.home, '.claude.json'), 'utf8')), { mcpServers: {} });
+});

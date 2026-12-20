@@ -58,6 +58,7 @@ test('init creates a space and saves a private config', async () => {
   invite = line.slice(line.indexOf('http')).trim();
   // The test hub is on loopback, so init warns that the link works on this machine only.
   assert.ok(res.stdout.includes('only works on this machine'), res.stdout);
+  assert.ok(res.stdout.includes('Connect your agent on this machine:  baton mcp-config --client claude-code --write'), res.stdout);
   const mode = (await stat(path.join(dir, 'alice.json'))).mode & 0o777;
   if (process.platform !== 'win32') assert.equal(mode, 0o600); // Windows has no POSIX modes (files read 0o666)
   const who = await baton('alice.json', ['whoami']);
@@ -129,7 +130,7 @@ test('join says what is already waiting and the command that picks each up', asy
   assert.match(joined.stdout, /handoff\/feat\/x v1 from alice\/cli@a1 to carol: "continue feat\/x"/);
   assert.match(joined.stdout, /run {2}baton resume handoff\/feat\/x/);
   assert.match(joined.stdout, /baton pull docs\/review\.md {4}then {2}baton ack art_/);
-  assert.match(joined.stdout, /Connect your agent to this space: {2}baton mcp-config --client claude-code/);
+  assert.match(joined.stdout, /Connect your agent to this space: {2}baton mcp-config --client claude-code --write {3}\(or claude-desktop, codex, cursor, vscode, gemini\)/);
   // The same, for scripts.
   const json = JSON.parse((await baton('carol2.json', ['join', invite, '--user', 'carol', '--json'])).stdout);
   assert.equal(json.inbox.total, 3);

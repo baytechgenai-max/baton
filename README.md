@@ -47,7 +47,7 @@ baton resume                     # Codex, in the same folder (or a worktree of i
 
 Without touching your global npm, skip `npm link` and use the build in the checkout: run `alias baton="node '$PWD/code/dist/cli.js'"` in the baton checkout, once per terminal (on Windows, type `node <checkout>\code\dist\cli.js` where it says `baton`).
 
-In the same folder nothing is rebuilt: Baton checks the files are the ones handed off and gives Codex the brief, as an AGENTS.md block (a CLAUDE.md block when the handoff goes the other way). And back: when Codex stops, the same two commands hand its session to Claude Code (`--from-session` takes the newest session in the folder, Claude Code's or Codex's, and addresses the other agent). The pickup is recorded as the agent that ran `baton resume` (Claude Code and Codex mark the commands they run), else the agent the handoff was for; `--agent` names it yourself. In a worktree of the repository, `baton resume` rebuilds the code on a new branch first. With no hub set up (no `baton up`, `init` or `join`, no `BATON_HUB`), handoffs stay in the repository; with one set up they go to the space, and `--local` keeps a single handoff in the repository anyway. Codex can also do it itself, hub or not: connect it once (`baton mcp-config --client codex`) and ask it to resume the handoff; it calls `baton_resume` (`baton_inbox` lists what is waiting), which with no hub set up reads the same `.git/baton/` and gives the same brief and pickup record as `baton resume`. Details: [what the brief carries](#hand-a-claude-code-session-to-codex), [a teammate's machine](#two-machines-in-one-command).
+In the same folder nothing is rebuilt: Baton checks the files are the ones handed off and gives Codex the brief, as an AGENTS.md block (a CLAUDE.md block when the handoff goes the other way). And back: when Codex stops, the same two commands hand its session to Claude Code (`--from-session` takes the newest session in the folder, Claude Code's or Codex's, and addresses the other agent). The pickup is recorded as the agent that ran `baton resume` (Claude Code and Codex mark the commands they run), else the agent the handoff was for; `--agent` names it yourself. In a worktree of the repository, `baton resume` rebuilds the code on a new branch first. With no hub set up (no `baton up`, `init` or `join`, no `BATON_HUB`), handoffs stay in the repository; with one set up they go to the space, and `--local` keeps a single handoff in the repository anyway. Codex can also do it itself, hub or not: connect it once (`baton mcp-config --client codex --write`) and ask it to resume the handoff; it calls `baton_resume` (`baton_inbox` lists what is waiting), which with no hub set up reads the same `.git/baton/` and gives the same brief and pickup record as `baton resume`. Details: [what the brief carries](#hand-a-claude-code-session-to-codex), [a teammate's machine](#two-machines-in-one-command).
 
 ## A shared space for people and agents
 
@@ -94,6 +94,8 @@ node code/dist/cli.js init 'my team'
 # 3. Print the MCP config snippet for your agent, and add it to your MCP client
 node code/dist/cli.js mcp-config --client claude-code
 ```
+
+Step 3 in one go: add `--write` and Baton adds the entry to the client's own config file for you (it shows the change and asks first; see [Connect your agent](#connect-your-agent)).
 
 `init` prints an invite link. On another machine (or for another user), run `baton join <invite-url>` (from a checkout: `node code/dist/cli.js join <invite-url>`) and add the same MCP config with that machine's agent name. The invite link grants write access, so treat it like a password; a separate read-only invite is printed too.
 
@@ -191,16 +193,21 @@ On the receiving side, `baton resume` and `baton_resume` rebuild the code and th
 
 `baton` in this section and under [CLI](#cli) is the command the `baton-agent` package installs after the npm release.<!-- name-clash --> It is not the unrelated `baton` package already on npm.<!-- /name-clash --> From a checkout, `baton` is `node code/dist/cli.js`.
 
-`baton mcp-config` prints the right snippet for each client (the snippet on stdout, where to put it on stderr). None of them contain your token; the server reads it from `~/.baton/config.json`.
+One command connects a client: `baton mcp-config --client <name> --write` adds Baton's server to that client's own config file. It shows the change as a diff and asks before writing (`--yes` skips the question; with no terminal and no `--yes` it writes nothing and exits 1), copies the file to `<file>.baton-<time>.bak` first, and changes only the `baton` entry: other servers, comments and indentation stay. Run again, it changes nothing; an old `baton` entry (a moved checkout) is replaced; a file that does not parse is refused and left as it is. `--remove` takes the entry out again, giving the file back byte for byte. None of this writes your token: the server reads it from `~/.baton/config.json`.
 
 ```bash
-baton mcp-config --client claude-code   # .mcp.json, or the matching `claude mcp add` command
-baton mcp-config --client codex         # ~/.codex/config.toml
-baton mcp-config --client cursor        # .cursor/mcp.json
-baton mcp-config --client vscode        # .vscode/mcp.json
+baton mcp-config --client claude-code --write      # .mcp.json in this folder; --global: your user scope in ~/.claude.json
+baton mcp-config --client claude-desktop --write   # claude_desktop_config.json (macOS, Windows, Linux beta)
+baton mcp-config --client codex --write            # ~/.codex/config.toml
+baton mcp-config --client cursor --write           # .cursor/mcp.json in this folder; --global: ~/.cursor/mcp.json
+baton mcp-config --client vscode --write           # .vscode/mcp.json in this folder
+baton mcp-config --client gemini --write           # ~/.gemini/settings.json
+baton mcp-config --client vscode --remove          # take it out again
 ```
 
-Baton's MCP server is tested with the MCP SDK's own client over stdio and HTTP (and the quick start's snippet starts a working server in CI); it has not yet been run inside Claude Code, Codex, Cursor or VS Code themselves. The client name becomes the agent's label in the space, so a teammate can address a handoff to `codex` or `you/cursor`. Override it with `--agent`.
+Claude Code's user scope (`--global`) is changed by Claude Code's own `claude mcp add-json` / `claude mcp remove` when `claude` is on your PATH, since Claude Code rewrites `~/.claude.json` itself while it runs; then the byte-for-byte undo is Claude Code's to keep. The desktop apps (Claude Desktop, VS Code, Cursor) get the absolute path to this Node, because an app started from the Dock or Start menu may not see your shell's `PATH`. Without `--write`, `baton mcp-config` prints the snippet as before (on stdout, where to put it on stderr), for adding by hand.
+
+Baton's MCP server is tested with the MCP SDK's own client over stdio and HTTP (and the quick start's snippet starts a working server in CI); it has not yet been run inside Claude Code, Claude Desktop, Codex, Cursor, VS Code or Gemini CLI themselves, and `--write` has been run against each client's config file in a temporary home folder only (the apps were not started). The client name becomes the agent's label in the space, so a teammate can address a handoff to `codex` or `you/cursor`. Override it with `--agent`.
 
 `code/skills/baton/SKILL.md` is an [Agent Skill](https://agentskills.io/) that teaches an agent the handoff workflow (check the inbox first, acknowledge what you take, write messages for a reader without your context). Copy the `baton` folder into your agent's skills directory.
 
@@ -213,26 +220,25 @@ renders in them. First follow the [quick start](#quick-start): a running hub and
 
 ### Claude Desktop
 
-Print a snippet labelled for Claude Desktop (it uses the absolute path to this clone's
-`code/dist/mcp.js`, and no token):
-
 ```bash
-node code/dist/cli.js mcp-config --client claude-code --agent claude-desktop
+node code/dist/cli.js mcp-config --client claude-desktop --write
 ```
 
-Open Claude > Settings > Developer > Edit Config (`claude_desktop_config.json`), merge the
-`mcpServers` entry into it, then quit Claude fully and reopen it. Claude Desktop starts servers
-without your shell's `PATH`, so if `node` comes from nvm, fnm or Volta, replace `"node"` with the
-full path from `which node`.
+This adds the `baton` entry to `claude_desktop_config.json` (the file Claude > Settings >
+Developer > Edit Config opens), labelled `claude-desktop`, with the absolute paths to this Node and
+this clone's `code/dist/mcp.js` (Claude Desktop starts servers without your shell's `PATH`, so a
+Node from nvm, fnm or Volta works as it is), and no token. Then quit Claude fully and reopen it.
 
 ### VS Code
 
+In a folder you open in VS Code:
+
 ```bash
-node code/dist/cli.js mcp-config --client vscode
+node code/dist/cli.js mcp-config --client vscode --write
 ```
 
-Save the output as `.vscode/mcp.json` in a folder you open (or merge it into the existing file),
-press Start above the entry, then use the Chat view in Agent mode.
+This adds the entry to `.vscode/mcp.json` there (other servers and comments kept). Press Start
+above the entry, then use the Chat view in Agent mode.
 
 ### Claude on the web and ChatGPT (developer mode)
 

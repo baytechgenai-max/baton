@@ -12,10 +12,11 @@ Requires Node.js 20 or later, and a running hub (`npx baton-hub` after the npm r
 # After the npm release (not runnable yet). From a checkout, replace `baton` with `node code/dist/cli.js`.
 npm install -g baton-agent
 baton init 'my team'                 # create a space on the hub at BATON_HUB (default http://127.0.0.1:8787)
-baton mcp-config --client claude-code   # print the MCP config snippet (also: codex, cursor, vscode)
+baton mcp-config --client claude-code   # print the MCP config snippet (also: claude-desktop, codex, cursor, vscode, gemini)
+baton mcp-config --client claude-desktop --write   # or add it to that client's own config file: shows the change, asks, keeps a backup
 ```
 
-`init` saves the space to `~/.baton/config.json` (mode 0600) and prints an invite link. On another machine, run `baton join <invite-url>`. The MCP config snippet contains no token: `baton-mcp` reads it from the config file.
+`init` saves the space to `~/.baton/config.json` (mode 0600) and prints an invite link. On another machine, run `baton join <invite-url>`. The MCP config snippet contains no token: `baton-mcp` reads it from the config file. `--write` changes only the `baton` entry in the client's file (other servers, comments and indentation stay); `--remove` takes it out again.
 
 ## MCP server
 

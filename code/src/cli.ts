@@ -20,6 +20,9 @@ import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
 import { artifactLine, humanSize, readUpload, whoLabel } from './server.js';
 import { SseParser } from './sse.js';
+import { CLIENT_NAMES, configFile, findOnPath, isClient, nodeCommand, runConnect } from './connect.js';
+import type { ClaudeCli } from './connect.js';
+import { spawnSync } from 'node:child_process';
 import { parsePin } from './tls.js';
 import { VERSION } from './version.js';
 
@@ -38,7 +41,12 @@ const HELP = [
   '  join <invite-url>      join a space someone invited you to [--pin sha256:...] for a `baton up --tls` hub',
   '  whoami                 show the space, your identity and its members',
   '  mcp-config             print the MCP client config snippet for this machine',
-  '                         [--client claude-code|codex|cursor|vscode] [--agent NAME] [--remote https://host/mcp]',
+  '                         [--client claude-code|claude-desktop|codex|cursor|vscode|gemini] [--agent NAME]',
+  '                         [--remote https://host/mcp]',
+  '                         --write: add it to that client\'s own config file (shows the change and asks;',
+  '                         [-y, --yes] without asking; a backup is kept; only the baton entry changes);',
+  '                         --remove: take it out again. [--global] claude-code\'s user scope (~/.claude.json),',
+  '                         cursor\'s ~/.cursor/mcp.json',
   '',
   'Handoffs that carry code',
   '  With no hub set up (or with --local), a handoff stays in the repository, in .git/baton/: never',
@@ -121,6 +129,25 @@ async function geminiContext(repoDir: string, text: string): Promise<{ file?: st
 const writeFor = (format: BriefFormat | undefined, repoDir: string, text: string): Promise<{ file?: string; line: string }> | undefined =>
   format === 'cursor' ? cursorRule(repoDir, text) : format === 'gemini' ? geminiContext(repoDir, text) : undefined;
 
+/** The `claude` CLI, for `mcp-config --client claude-code --global --write` (connect.ts). */
+const realClaude: ClaudeCli = {
+  find: (env, platform) => findOnPath('claude', env, platform),
+  run: (exe, args, env) => {
+    const r = spawnSync(exe, args, { env: env as NodeJS.ProcessEnv, encoding: 'utf8', timeout: 60_000 });
+    return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? (r.error ? r.error.message : '') };
+  },
+};
+
+/** One yes/no question in the terminal. */
+async function askYesNo(question: string): Promise<boolean> {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return /^y(es)?$/i.test((await rl.question(question)).trim());
+  } finally {
+    rl.close();
+  }
+}
+
 /** `--from-session` may be given without a value (it means `latest`). */
 function withSessionDefault(argv: string[]): string[] {
   const out: string[] = [];
@@ -152,6 +179,9 @@ const { values, positionals } = parseArgs({
     revoke: { type: 'boolean' },
     remote: { type: 'string' },
     client: { type: 'string' },
+    write: { type: 'boolean' },
+    remove: { type: 'boolean' },
+    global: { type: 'boolean' },
     force: { type: 'boolean', short: 'f' },
     for: { type: 'string' },
     port: { type: 'string' },
@@ -274,7 +304,7 @@ export function joinNextSteps(waiting: { artifacts: ArtifactMeta[]; total: numbe
   } else if (waiting) {
     out.push('Nothing is waiting for you yet. `baton inbox --wait 30` waits for the next handoff; `baton watch` follows the space.');
   }
-  out.push('Connect your agent to this space:  baton mcp-config --client claude-code   (or codex, cursor, vscode)');
+  out.push('Connect your agent to this space:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini)');
   return out;
 }
 
@@ -394,7 +424,7 @@ async function main(): Promise<void> {
             'Hand a Claude Code session to Codex (or back), on this machine:',
             `  1. in the folder Claude Code worked in:   ${self} handoff --from-session`,
             `  2. Codex, in that same folder:            ${self} resume <the name step 1 prints>`,
-            `     (or connect Codex once, \`${self} mcp-config --client codex\`, and ask it to resume the handoff: it calls baton_resume)`,
+            `     (or connect Codex once, \`${self} mcp-config --client codex --write\`, and ask it to resume the handoff: it calls baton_resume)`,
             '',
             `Gallery in your browser: ${state.invite}`,
             '',
@@ -425,7 +455,7 @@ async function main(): Promise<void> {
                 ? [`  ${p}:`, `    ${joins[p]!.cli}`]
                 : [`  ${p}, Claude Code with nothing to install:`, `    ${joins[p]!.claudeCode}`, `  ${p}, Baton CLI:`, `    ${joins[p]!.cli}`],
             ),
-            t ? '  then each agent: baton mcp-config --client claude-code   (or codex, cursor, vscode)' : '  Codex and other clients: baton mcp-config after `baton join`, or `baton up --for NAME` for one person\'s full snippets.',
+            t ? '  then each agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini)' : '  Codex and other clients: baton mcp-config --client codex --write (or claude-desktop, cursor, vscode, gemini) after `baton join`, or `baton up --for NAME` for one person\'s full snippets.',
             '',
             `Browser${t ? ' (it warns that it does not know the certificate: continue only if the SHA-256 fingerprint it shows is the one above)' : ', nothing to install'}:`,
             `    ${state.invite}`,
@@ -452,7 +482,7 @@ async function main(): Promise<void> {
             '',
             `Give this line to ${who} (it grants write access; their baton accepts only this hub's certificate):`,
             `    ${join.cli}`,
-            `  then their agent: baton mcp-config --client claude-code   (or codex, cursor, vscode)`,
+            `  then their agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini)`,
             '',
             'Browser (it warns that it does not know the certificate: continue only if the SHA-256 fingerprint it shows is the one above):',
             `    ${state.invite}`,
@@ -691,6 +721,7 @@ async function main(): Promise<void> {
           `  ${made.read_invite_url}`,
           '',
           'On another machine: baton join <invite-url>',
+          'Connect your agent on this machine:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini)',
           ...(isLoopbackUrl(made.invite_url)
             ? ['', 'Note: this link names a loopback address, so it only works on this machine. To invite another machine, run `baton up` (hub on the LAN) or set BATON_PUBLIC_URL on the hub.']
             : []),
@@ -755,11 +786,43 @@ async function main(): Promise<void> {
     case 'mcp-config': {
       const entry = fileURLToPath(new URL('./mcp.js', import.meta.url));
       const target = values.client ?? 'claude-code';
-      if (!['claude-code', 'codex', 'cursor', 'vscode'].includes(target)) {
-        throw new Error(`Unknown --client "${target}". Use claude-code, codex, cursor or vscode.`);
+      if (!isClient(target)) {
+        throw new Error(`Unknown --client "${target}". Use claude-code, claude-desktop, codex, cursor, vscode or gemini.`);
       }
       // The agent label defaults to the client, so handoffs can be addressed to it by name.
       const agent = values.agent ?? target;
+      if (values.write || values.remove) {
+        if (values.write && values.remove) throw new Error('--write adds the baton entry and --remove takes it out: give one of them.');
+        if (values.remote) throw new Error('--write and --remove set up the local server (stdio); --remote only prints a snippet for a remote gateway. Drop one.');
+        // The server a client starts reads the default config file (it gets no BATON_CONFIG).
+        const defaultConfig = path.join(os.homedir(), '.baton', 'config.json');
+        process.exitCode = await runConnect({
+          action: values.write ? 'write' : 'remove',
+          client: target,
+          yes: values.yes === true,
+          global: values.global === true,
+          input: {
+            mcp: entry,
+            agent,
+            node: nodeCommand(process.execPath, process.env, process.platform),
+            nodeAbsolute: process.execPath,
+            project: process.cwd(),
+            platform: process.platform,
+          },
+          home: os.homedir(),
+          env: process.env,
+          confirm: process.stdin.isTTY && process.stdout.isTTY ? askYesNo : null,
+          out: (text) => process.stdout.write(text),
+          claude: realClaude,
+          self: selfCommand(),
+          configFile: defaultConfig,
+        });
+        if (path.resolve(configPath()) !== path.resolve(defaultConfig) && values.write && process.exitCode === 0) {
+          console.error(`Note: BATON_CONFIG is set here (${configPath()}), but ${CLIENT_NAMES[target]} starts the server without it, so the server reads ${defaultConfig} unless you add BATON_CONFIG to the entry's env.`);
+        }
+        return;
+      }
+      if (values.global) throw new Error('--global goes with --write or --remove.');
       if (values.remote) {
         const cfg = await loadConfig({ user: values.user, machine: values.machine });
         // The token is referenced as an environment variable, never written into the snippet.
@@ -781,6 +844,14 @@ async function main(): Promise<void> {
       } else if (target === 'vscode') {
         console.log(JSON.stringify({ servers: { baton: { type: 'stdio', command: 'node', args } } }, null, 2));
         console.error('Save this as .vscode/mcp.json in your workspace (or merge it into the existing file)');
+      } else if (target === 'claude-desktop') {
+        // Claude Desktop starts servers without the shell's PATH: this Node by its absolute path.
+        console.log(JSON.stringify({ mcpServers: { baton: { command: process.execPath, args } } }, null, 2));
+        const file = configFile('claude-desktop', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env });
+        console.error(`Merge this into ${file} (Claude > Settings > Developer > Edit Config), then quit Claude Desktop fully and reopen it; or run this again with --write`);
+      } else if (target === 'gemini') {
+        console.log(JSON.stringify({ mcpServers: { baton: { command: 'node', args } } }, null, 2));
+        console.error(`Merge this into ${configFile('gemini', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env })}; or run this again with --write`);
       } else {
         console.log(JSON.stringify({ mcpServers: { baton: { command: 'node', args } } }, null, 2));
         console.error(
