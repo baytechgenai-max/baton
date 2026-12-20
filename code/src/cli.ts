@@ -41,13 +41,15 @@ const HELP = [
   '  join <invite-url>      join a space someone invited you to [--pin sha256:...] for a `baton up --tls` hub',
   '  whoami                 show the space, your identity and its members',
   '  mcp-config             print the MCP client config snippet for this machine',
-  '                         [--client claude-code|claude-desktop|codex|cursor|vscode|gemini|opencode] [--agent NAME]',
+  '                         [--client claude-code|claude-desktop|codex|cursor|vscode|gemini|opencode|copilot] [--agent NAME]',
   '                         [--remote https://host/mcp]',
   '                         --write: add it to that client\'s own config file (shows the change and asks;',
   '                         [-y, --yes] without asking; a backup is kept; only the baton entry changes);',
   '                         --remove: take it out again. [--global] claude-code\'s user scope (~/.claude.json),',
   '                         cursor\'s ~/.cursor/mcp.json, opencode\'s ~/.config/opencode/opencode.json (like',
   '                         cursor, opencode writes the project\'s opencode.json without --global)',
+  '                         [--vscode-file root] vscode: the project\'s .mcp.json instead of .vscode/mcp.json',
+  '                         (VS Code\'s docs deprecate that one, removal February 2027); off by default',
   '',
   'Handoffs that carry code',
   '  With no hub set up (or with --local), a handoff stays in the repository, in .git/baton/: never',
@@ -224,6 +226,7 @@ const { values, positionals } = parseArgs({
     write: { type: 'boolean' },
     remove: { type: 'boolean' },
     global: { type: 'boolean' },
+    'vscode-file': { type: 'string' },
     force: { type: 'boolean', short: 'f' },
     for: { type: 'string' },
     port: { type: 'string' },
@@ -346,7 +349,7 @@ export function joinNextSteps(waiting: { artifacts: ArtifactMeta[]; total: numbe
   } else if (waiting) {
     out.push('Nothing is waiting for you yet. `baton inbox --wait 30` waits for the next handoff; `baton watch` follows the space.');
   }
-  out.push('Connect your agent to this space:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini)');
+  out.push('Connect your agent to this space:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot)');
   return out;
 }
 
@@ -497,7 +500,7 @@ async function main(): Promise<void> {
                 ? [`  ${p}:`, `    ${joins[p]!.cli}`]
                 : [`  ${p}, Claude Code with nothing to install:`, `    ${joins[p]!.claudeCode}`, `  ${p}, Baton CLI:`, `    ${joins[p]!.cli}`],
             ),
-            t ? '  then each agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini)' : '  Codex and other clients: baton mcp-config --client codex --write (or claude-desktop, cursor, vscode, gemini) after `baton join`, or `baton up --for NAME` for one person\'s full snippets.',
+            t ? '  then each agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot)' : '  Codex and other clients: baton mcp-config --client codex --write (or claude-desktop, cursor, vscode, gemini, opencode, copilot) after `baton join`, or `baton up --for NAME` for one person\'s full snippets.',
             '',
             `Browser${t ? ' (it warns that it does not know the certificate: continue only if the SHA-256 fingerprint it shows is the one above)' : ', nothing to install'}:`,
             `    ${state.invite}`,
@@ -524,7 +527,7 @@ async function main(): Promise<void> {
             '',
             `Give this line to ${who} (it grants write access; their baton accepts only this hub's certificate):`,
             `    ${join.cli}`,
-            `  then their agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini)`,
+            `  then their agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot)`,
             '',
             'Browser (it warns that it does not know the certificate: continue only if the SHA-256 fingerprint it shows is the one above):',
             `    ${state.invite}`,
@@ -766,7 +769,7 @@ async function main(): Promise<void> {
           `  ${made.read_invite_url}`,
           '',
           'On another machine: baton join <invite-url>',
-          'Connect your agent on this machine:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini)',
+          'Connect your agent on this machine:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot)',
           ...(isLoopbackUrl(made.invite_url)
             ? ['', 'Note: this link names a loopback address, so it only works on this machine. To invite another machine, run `baton up` (hub on the LAN) or set BATON_PUBLIC_URL on the hub.']
             : []),
@@ -832,10 +835,15 @@ async function main(): Promise<void> {
       const entry = fileURLToPath(new URL('./mcp.js', import.meta.url));
       const target = values.client ?? 'claude-code';
       if (!isClient(target)) {
-        throw new Error(`Unknown --client "${target}". Use claude-code, claude-desktop, codex, cursor, vscode, gemini or opencode.`);
+        throw new Error(`Unknown --client "${target}". Use claude-code, claude-desktop, codex, cursor, vscode, gemini, opencode or copilot.`);
       }
       // The agent label defaults to the client, so handoffs can be addressed to it by name.
       const agent = values.agent ?? target;
+      if (values['vscode-file'] !== undefined) {
+        if (values['vscode-file'] !== 'root' && values['vscode-file'] !== 'vscode') throw new Error("--vscode-file needs root (the project's .mcp.json) or vscode (.vscode/mcp.json, the default).");
+        if (target !== 'vscode') throw new Error('--vscode-file is for --client vscode only.');
+        if (!values.write && !values.remove) throw new Error('--vscode-file goes with --write or --remove.');
+      }
       if (values.write || values.remove) {
         if (values.write && values.remove) throw new Error('--write adds the baton entry and --remove takes it out: give one of them.');
         if (values.remote) throw new Error('--write and --remove set up the local server (stdio); --remote only prints a snippet for a remote gateway. Drop one.');
@@ -846,6 +854,7 @@ async function main(): Promise<void> {
           client: target,
           yes: values.yes === true,
           global: values.global === true,
+          ...(values['vscode-file'] ? { vscodeFile: values['vscode-file'] as 'root' | 'vscode' } : {}),
           input: {
             mcp: entry,
             agent,
@@ -899,6 +908,9 @@ async function main(): Promise<void> {
         console.log(JSON.stringify({ mcp: { baton: entryFor('opencode', { mcp: entry, agent, node: 'node', nodeAbsolute: process.execPath, project: process.cwd(), platform: process.platform }) } }, null, 2));
         const file = configFile('opencode', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env });
         console.error(`Merge this into ${file} (or opencode.jsonc), or ~/.config/opencode/opencode.json for all projects; or run this again with --write [--global]. OpenCode's terminal does not draw Baton's gallery: the tools answer in text.`);
+      } else if (target === 'copilot') {
+        console.log(JSON.stringify({ mcpServers: { baton: entryFor('copilot', { mcp: entry, agent, node: 'node', nodeAbsolute: process.execPath, project: process.cwd(), platform: process.platform }) } }, null, 2));
+        console.error(`Merge this into "mcpServers" in ${configFile('copilot', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env })} ($COPILOT_HOME/mcp-config.json when set); or run this again with --write. Copilot CLI is a terminal: it does not draw Baton's gallery, the tools answer in text.`);
       } else if (target === 'gemini') {
         console.log(JSON.stringify({ mcpServers: { baton: { command: 'node', args } } }, null, 2));
         console.error(`Merge this into ${configFile('gemini', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env })}; or run this again with --write`);

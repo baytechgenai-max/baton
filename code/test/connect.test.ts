@@ -17,6 +17,7 @@ import {
   openCodeServersEntry,
   planJson,
   removeJson,
+  sameEntry,
   runConnect,
   scanToml,
   type ClaudeCli,
@@ -69,6 +70,7 @@ interface RunOptions {
   yes?: boolean;
   confirm?: ((q: string) => Promise<boolean>) | null;
   global?: boolean;
+  vscodeFile?: 'root' | 'vscode';
   claude?: ClaudeCli;
 }
 
@@ -79,6 +81,7 @@ async function run(s: Sandbox, client: Client, action: 'write' | 'remove', o: Ru
     client,
     yes: o.yes ?? true,
     global: o.global ?? false,
+    ...(o.vscodeFile ? { vscodeFile: o.vscodeFile } : {}),
     input: s.input,
     home: s.home,
     env: s.env,
@@ -127,6 +130,7 @@ function fixture(client: Client, stale: boolean): { text: string; keep: string[]
       };
     case 'vscode':
     case 'cursor':
+    case 'copilot':
     case 'gemini': {
       const key = client === 'vscode' ? 'servers' : 'mcpServers';
       return {
@@ -280,6 +284,13 @@ test('the files are where each client reads them, inside the temporary HOME, APP
   assert.equal(configFile('cursor', mac, opts), '/p/.cursor/mcp.json');
   assert.equal(configFile('cursor', mac, { ...opts, global: true }), '/h/.cursor/mcp.json');
   assert.equal(configFile('vscode', mac, opts), '/p/.vscode/mcp.json');
+  assert.equal(configFile('vscode', mac, { ...opts, vscodeFile: 'root' }), '/p/.mcp.json');
+  assert.equal(configFile('vscode', mac, { ...opts, vscodeFile: 'vscode' }), '/p/.vscode/mcp.json');
+  assert.equal(configFile('vscode', win, { ...opts, vscodeFile: 'root' }), 'C:\\p\\.mcp.json');
+  assert.equal(configFile('copilot', mac, opts), '/h/.copilot/mcp-config.json');
+  assert.equal(configFile('copilot', mac, { ...opts, env: { COPILOT_HOME: '/cp' } }), '/cp/mcp-config.json');
+  assert.equal(configFile('copilot', win, { home: 'C:\\Users\\u', env: {} }), 'C:\\Users\\u\\.copilot\\mcp-config.json');
+  assert.equal(configFile('copilot', win, { home: 'C:\\Users\\u', env: { COPILOT_HOME: 'D:\\cp' } }), 'D:\\cp\\mcp-config.json');
   assert.equal(configFile('gemini', mac, opts), '/h/.gemini/settings.json');
   assert.equal(configFile('gemini', mac, { ...opts, env: { GEMINI_CLI_HOME: '/g' } }), '/g/.gemini/settings.json');
   // OpenCode: like Cursor, the project's file, or with --global the XDG config folder (on every platform).
@@ -314,6 +325,25 @@ test('the entries: the printed server and agent; an absolute Node for the deskto
   assert.deepEqual(entryFor('codex', input), { command: 'node', args });
   assert.deepEqual(entryFor('gemini', input), { command: 'node', args });
   assert.deepEqual(entryFor('opencode', input), { type: 'local', command: ['/n/bin/node', ...args], enabled: true });
+  // Copilot CLI: its own type word, all tools, a terminal agent so `node` (its token is never in it).
+  assert.deepEqual(entryFor('copilot', input), { type: 'local', command: 'node', args, tools: ['*'] });
+});
+
+test('Copilot CLI entries: type stdio or local and a missing or full tools list are the same server; anything else is not', () => {
+  const wanted = entryFor('copilot', { mcp: '/c/code/dist/mcp.js', agent: 'copilot', node: 'node', nodeAbsolute: '/n/bin/node', project: '/p', platform: 'linux' });
+  const base = { command: wanted.command, args: wanted.args };
+  assert.ok(sameEntry({ ...base, type: 'local', tools: ['*'] }, wanted));
+  assert.ok(sameEntry({ ...base, type: 'stdio', tools: ['*'] }, wanted));
+  assert.ok(sameEntry({ ...base }, wanted), 'a missing type and tools are the defaults');
+  assert.ok(sameEntry({ ...base, type: 'local', tools: ['*'], env: {} }, wanted));
+  assert.ok(!sameEntry({ ...base, type: 'local', tools: ['read'] }, wanted), 'a narrower tools list is the person\'s choice, so it is replaced');
+  assert.ok(!sameEntry({ ...base, type: 'local', tools: ['*'], cwd: '/x' }, wanted));
+  assert.ok(!sameEntry({ ...base, type: 'http', tools: ['*'] }, wanted));
+  assert.ok(!sameEntry({ ...base, args: ['/old.js'], type: 'local', tools: ['*'] }, wanted));
+  // `type: local` and `tools` mean nothing to VS Code's or Claude Code's entry.
+  const vscode = entryFor('vscode', { mcp: '/c/code/dist/mcp.js', agent: 'vscode', node: 'node', nodeAbsolute: '/n/bin/node', project: '/p', platform: 'linux' });
+  assert.ok(!sameEntry({ command: vscode.command, args: vscode.args, type: 'local' }, vscode));
+  assert.ok(!sameEntry({ command: vscode.command, args: vscode.args, tools: ['*'] }, vscode));
 });
 
 test("OpenCode's JSONC: trailing commas and comments kept, a stale or switched-off entry replaced, 2.x's own mcp.servers left alone", () => {
@@ -467,6 +497,115 @@ test('edits are one splice: add then remove gives every file back byte for byte,
   assert.throws(() => planJson('{"mcpServers": {"baton": {}, "baton": {}}}', entry), /names "baton" 2 times/);
 });
 
+test('copilot: the file is $COPILOT_HOME/mcp-config.json, a new one is private (0600), an existing one keeps its mode, and the entry is the label copilot with no token', async () => {
+  const s = sandbox('copilot');
+  const home = path.join(s.root, 'cp-home');
+  s.env = { ...s.env, COPILOT_HOME: home };
+  const file = path.join(home, 'mcp-config.json');
+  const done = await run(s, 'copilot', 'write');
+  assert.equal(done.code, 0, done.out);
+  // The sandbox's own helper does not know COPILOT_HOME: the file is where the env says.
+  assert.equal(configFile('copilot', s.input, { home: s.home, env: s.env }), file);
+  assert.ok(!existsSync(path.join(s.home, '.copilot')), 'nothing in the default folder');
+  const entry = (JSON.parse(readFileSync(file, 'utf8')) as { mcpServers: { baton: { type: string; command: string; args: string[]; tools: string[] } } }).mcpServers.baton;
+  assert.equal(entry.type, 'local');
+  assert.deepEqual(entry.tools, ['*']);
+  assert.deepEqual(entry.args, [s.input.mcp, '--agent', 'copilot']);
+  assert.ok(!/bt_|token/i.test(readFileSync(file, 'utf8')), 'no token in the file');
+  assert.match(done.out, /Start copilot/);
+  assert.match(done.out, /the tools still answer in text/);
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(file).mode & 0o777, 0o600, 'a file made here is private, as Copilot makes it');
+    chmodSync(file, 0o640);
+    assert.equal((await run(s, 'copilot', 'remove')).code, 0);
+    assert.equal(statSync(file).mode & 0o777, 0o640, 'an existing file keeps its mode');
+  }
+  // Without COPILOT_HOME it is ~/.copilot, in the temporary HOME.
+  const d = sandbox('copilot');
+  assert.equal((await run(d, 'copilot', 'write')).code, 0);
+  assert.ok(existsSync(path.join(d.home, '.copilot', 'mcp-config.json')));
+});
+
+test('copilot: an entry with type stdio and no tools (the same server) is left alone; a narrowed tools list is replaced', async () => {
+  const s = sandbox('copilot');
+  const file = fileOf(s, 'copilot');
+  const e = entryFor('copilot', s.input);
+  const text = `{\n  // mine\n  "mcpServers": { "baton": { "type": "stdio", "command": ${JSON.stringify(e.command)}, "args": ${JSON.stringify(e.args)} } }\n}\n`;
+  put(file, text);
+  const same = await run(s, 'copilot', 'write');
+  assert.match(same.out, /nothing to change/);
+  assert.equal(readFileSync(file, 'utf8'), text);
+  put(file, text.replace('"args"', '"tools": ["read"], "args"'));
+  const changed = await run(s, 'copilot', 'write');
+  assert.match(changed.out, /^Update the baton entry/m);
+  assert.deepEqual((servers('copilot', readFileSync(file, 'utf8')).baton as { tools: string[] }).tools, ['*']);
+});
+
+test('copilot and --vscode-file root refuse a path with a $ in it (the host would read it as a variable); other clients do not', async () => {
+  const s = sandbox('copilot');
+  s.input = { ...s.input, mcp: path.join(s.root, 'clone$HOME', 'code', 'dist', 'mcp.js') };
+  const file = fileOf(s, 'copilot');
+  const refused = await run(s, 'copilot', 'write');
+  assert.equal(refused.code, 1);
+  assert.match(refused.out, /reads \$ in a server's command and arguments as an environment variable/);
+  assert.match(refused.out, /Nothing changed/);
+  assert.ok(!existsSync(file), 'nothing was written');
+  const root = await run(s, 'vscode', 'write', { vscodeFile: 'root' });
+  assert.equal(root.code, 1);
+  assert.match(root.out, /The project's \.mcp\.json reads \$/);
+  assert.ok(!existsSync(path.join(s.project, '.mcp.json')));
+  // VS Code's own file and the others expand nothing there: written as before.
+  assert.equal((await run(s, 'vscode', 'write')).code, 0);
+  assert.equal((await run(s, 'cursor', 'write')).code, 0);
+  // Taking it out is never refused.
+  assert.match((await run(s, 'copilot', 'remove')).out, /nothing to remove/);
+});
+
+test('--vscode-file root: the project .mcp.json under mcpServers with VS Code\'s entry; the default is unchanged; comments refused; Claude Code\'s entry in that file is replaced, others kept; --remove is byte for byte', async () => {
+  const s = sandbox('vscode');
+  // Default: .vscode/mcp.json under servers, and no .mcp.json.
+  assert.equal((await run(s, 'vscode', 'write')).code, 0);
+  const own = path.join(s.project, '.vscode', 'mcp.json');
+  assert.deepEqual(JSON.parse(readFileSync(own, 'utf8')), { servers: { baton: entryFor('vscode', s.input) } });
+  assert.ok(!existsSync(path.join(s.project, '.mcp.json')));
+  assert.equal((await run(s, 'vscode', 'write', { vscodeFile: 'vscode' })).out.includes('nothing to change'), true, 'vscode is the default spelled out');
+
+  const r = sandbox('vscode');
+  const file = path.join(r.project, '.mcp.json');
+  const first = await run(r, 'vscode', 'write', { vscodeFile: 'root' });
+  assert.equal(first.code, 0, first.out);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { mcpServers: { baton: { type: 'stdio', command: r.input.nodeAbsolute, args: [r.input.mcp, '--agent', 'vscode'] } } });
+  assert.ok(!existsSync(path.join(r.project, '.vscode')), 'VS Code\'s own file is not made');
+  assert.match(first.out, /workspace-root \.mcp\.json/);
+  assert.match((await run(r, 'vscode', 'write', { vscodeFile: 'root' })).out, /nothing to change/);
+  assert.equal((await run(r, 'vscode', 'remove', { vscodeFile: 'root' })).code, 0);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).mcpServers.baton, undefined);
+
+  // Claude Code reads plain JSON: a comment is refused, not carried into its file.
+  const c = sandbox('vscode');
+  const commented = '{\n  // mine\n  "mcpServers": {}\n}\n';
+  put(path.join(c.project, '.mcp.json'), commented);
+  for (const action of ['write', 'remove'] as const) {
+    const refused = await run(c, 'vscode', action, { vscodeFile: 'root' });
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, /Nothing changed/);
+  }
+  assert.equal(readFileSync(path.join(c.project, '.mcp.json'), 'utf8'), commented);
+
+  // The same file `--client claude-code` writes: its baton entry is replaced, another server stays, remove restores the bytes.
+  const k = sandbox('claude-code');
+  const text = '{\n    "mcpServers": {\n        "other": { "command": "other-server", "args": ["--flag"] }\n    }\n}\n';
+  put(path.join(k.project, '.mcp.json'), text);
+  assert.equal((await run(k, 'claude-code', 'write')).code, 0);
+  const swapped = await run(k, 'vscode', 'write', { vscodeFile: 'root' });
+  assert.match(swapped.out, /^Update the baton entry/m);
+  const after = JSON.parse(readFileSync(path.join(k.project, '.mcp.json'), 'utf8')) as { mcpServers: Record<string, unknown> };
+  assert.deepEqual(Object.keys(after.mcpServers).sort(), ['baton', 'other']);
+  assert.deepEqual(after.mcpServers.baton, { type: 'stdio', command: k.input.nodeAbsolute, args: [k.input.mcp, '--agent', k.input.agent] });
+  assert.equal((await run(k, 'vscode', 'remove', { vscodeFile: 'root' })).code, 0);
+  assert.equal(readFileSync(path.join(k.project, '.mcp.json'), 'utf8'), text);
+});
+
 // ---------------------------------------------------------------------------------------------
 // The real CLI, as a child process in a temporary HOME with a space saved in ~/.baton/config.json.
 
@@ -530,6 +669,7 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['gemini', []],
     ['opencode', []],
     ['opencode', ['--global']],
+    ['copilot', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // One at a time: two clients' files may not be written together, but each run is one Node start-up.
   for (const [client, flags] of targets) {
@@ -558,6 +698,10 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     assert.equal(oc.command[0], process.execPath, 'OpenCode gets this Node by its absolute path');
     assert.deepEqual(oc.command.slice(2), ['--agent', 'opencode']);
   }
+  const copilot = (JSON.parse(readFileSync(path.join(c.home, '.copilot', 'mcp-config.json'), 'utf8')) as { mcpServers: { baton: { type: string; command: string; args: string[]; tools: string[] } } }).mcpServers.baton;
+  assert.equal(copilot.type, 'local');
+  assert.deepEqual(copilot.tools, ['*']);
+  assert.deepEqual(copilot.args.slice(1), ['--agent', 'copilot'], 'the label matches the handoff label <user>/copilot');
   // --agent still names the label.
   const labelled = await baton(c, ['mcp-config', '--client', 'gemini', '--agent', 'gemini-work', '--write', '--yes']);
   assert.equal(labelled.code, 0, labelled.stdout);
@@ -594,7 +738,7 @@ test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --
 
 test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
   const c = cliSandbox();
-  const [code, codex, cursor, vscode, desktop, gemini, opencode] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot'].map((client) => baton(c, ['mcp-config', '--client', client])));
   const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
   const args = (agent: string) => [mcp, '--agent', agent];
   // Byte for byte what mcp-config printed before --write existed.
@@ -613,8 +757,39 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.match(gemini.stderr, /settings\.json; or run this again with --write/);
   assert.deepEqual(JSON.parse(opencode.stdout), { mcp: { baton: { type: 'local', command: [process.execPath, ...args('opencode')], enabled: true } } });
   assert.match(opencode.stderr, /opencode\.json .*--write \[--global\]\. OpenCode's terminal does not draw Baton's gallery: the tools answer in text\./);
-  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  assert.deepEqual(JSON.parse(copilot.stdout), { mcpServers: { baton: { type: 'local', command: 'node', args: args('copilot'), tools: ['*'] } } });
+  assert.match(copilot.stderr, /mcp-config\.json .*--write\. Copilot CLI is a terminal/);
+  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.deepEqual(readdirSync(c.project), []);
+});
+
+test('the CLI: --vscode-file root writes the project .mcp.json for vscode (no token), and is refused for other clients, other values and a plain print', async () => {
+  const c = cliSandbox();
+  const [other, bad, print] = await Promise.all([
+    baton(c, ['mcp-config', '--client', 'cursor', '--vscode-file', 'root', '--write', '--yes']),
+    baton(c, ['mcp-config', '--client', 'vscode', '--vscode-file', 'both', '--write', '--yes']),
+    baton(c, ['mcp-config', '--client', 'vscode', '--vscode-file', 'root']),
+  ]);
+  assert.equal(other.code, 1);
+  assert.match(other.stderr, /--vscode-file is for --client vscode only/);
+  assert.equal(bad.code, 1);
+  assert.match(bad.stderr, /--vscode-file needs root .* or vscode/);
+  assert.equal(print.code, 1);
+  assert.match(print.stderr, /--vscode-file goes with --write or --remove/);
+  assert.deepEqual(readdirSync(c.project), [], 'nothing was written');
+
+  const w = await baton(c, ['mcp-config', '--client', 'vscode', '--vscode-file', 'root', '--write', '--yes']);
+  assert.equal(w.code, 0, w.stdout + w.stderr);
+  const text = readFileSync(path.join(c.project, '.mcp.json'), 'utf8');
+  assert.ok(!text.includes(TOKEN) && !text.includes('bt_'));
+  const baton1 = (JSON.parse(text) as { mcpServers: { baton: { type: string; command: string; args: string[] } } }).mcpServers.baton;
+  assert.equal(baton1.type, 'stdio');
+  assert.equal(baton1.command, process.execPath);
+  assert.deepEqual(baton1.args.slice(1), ['--agent', 'vscode']);
+  assert.deepEqual(readdirSync(c.project), ['.mcp.json']);
+  const r = await baton(c, ['mcp-config', '--client', 'vscode', '--vscode-file', 'root', '--remove', '--yes']);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^Removed Baton from /m);
 });
 
 test('the CLI: claude-code --global runs the claude on PATH (a fake script here) and checks what it wrote', { skip: process.platform === 'win32' && 'a POSIX script stands in for claude' }, async () => {
