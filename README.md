@@ -11,7 +11,7 @@ baton handoff --from-session     # where Claude Code stopped: shows the brief, k
 baton resume                     # Codex, in the same folder or a worktree: the brief, as AGENTS.md
 ```
 
-The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it.
+The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub.
 
 Try it first, with Node.js 20+ and git. It runs the real commands in a sandbox it removes afterwards (it reads none of your files or settings, uses your user and machine name only as labels, and listens on 127.0.0.1 only), in about 3 seconds after the build:
 
@@ -155,7 +155,7 @@ baton handoff --from-session --to codex --to-user bob -m "CI is still red."
 baton resume handoff/main
 ```
 
-On one machine, the receiver can be the same folder: `baton resume` (and `baton_resume`) first hashes the working tree, and when it is exactly what was handed off it changes nothing, makes no branch, acknowledges the handoff and prints the brief ("picked up in place"). A folder that has changed since is refused with the way out (`git worktree add ../<repo>-resume`, then resume there). This case needs no hub: with none set up, the handoff is kept in `.git/baton/handoffs/` (the handoff markdown with brief, patches and tree id, plus a small JSON record of sender, addressee and pickup), `baton resume` with no name (or `baton_resume` with `repo` and no `ref`) takes the newest one nobody has picked up, and the newest 10 picked-up handoffs are kept as history. `baton up --local` is still there when you want the gallery and the inbox on one machine: loopback only, a space made and saved on first run. With a hub set up, `baton handoff` checks the hub is there before it reads your session, so a missing hub is reported before you review a brief.
+On one machine, the receiver can be the same folder: `baton resume` (and `baton_resume`) first hashes the working tree, and when it is exactly what was handed off it changes nothing, makes no branch, acknowledges the handoff and prints the brief ("picked up in place"). A folder that has changed since is refused with the way out (`git worktree add ../<repo>-resume`, then resume there). This case needs no hub: with none set up, the handoff is kept in `.git/baton/handoffs/` (the handoff markdown with brief, patches and tree id, plus a small JSON record of sender, addressee and pickup), `baton resume` with no name (or `baton_resume` with `repo` and no `ref`) takes the newest one nobody has picked up, and the newest 10 picked-up handoffs are kept as history. `baton ls` and `baton pull` (and `baton_list` and `baton_fetch`, with `repo`) read these handoffs too, in the same shape as from a hub (a pickup reads as an acknowledgement; reading is not picking up). When a teammate joins later, `baton send` (no name: the newest waiting one; `--to bob/codex` to readdress it) publishes it to the hub as it is: the same bytes (note, brief, patches), the original sender as author, the same addressee, tagged `from-repo`; the repository records where it went and stops offering it to `baton resume`. `baton up --local` is still there when you want the gallery and the inbox on one machine: loopback only, a space made and saved on first run. With a hub set up, `baton handoff` checks the hub is there before it reads your session, so a missing hub is reported before you review a brief.
 
 Measured on a clean copy (2026-12-20, [log](logs/2026-12-20-r6-first-handoff.md)): a fresh clone of this repository, Node 20, an empty npm cache, a laptop under heavy load (load average about 100). Three commands and 15.1 s to a first handoff and pickup: clone 1.2 s, install (`npm install`) and build 10.6 s, `npm run try` 3.3 s. With your own project and a Claude Code session in it, three more commands (`npm link -w code`, `baton handoff --from-session`, `baton resume`), each done in under a second; since 2026-12-20 (round 7) no `baton up --local` in a second terminal. Before this, the README's path took nine commands to the same point (a hub, `init`, a second clone of the project to resume into) and stopped at "This checkout has uncommitted changes" for anyone resuming where Claude Code had worked. `npm link` needs write access to npm's global folder; without it, call `node <checkout>/code/dist/cli.js` wherever these examples say `baton`. `npm run try` runs in `npm run verify` and in CI, so the first try cannot quietly break.
 
@@ -259,8 +259,8 @@ The hub's own web UI is the same gallery, opened by an invite link: browse and s
 | Tool | What it does |
 | --- | --- |
 | `baton_publish` | Publish inline content or a local file. Same name again = new version. `to` hands it off. |
-| `baton_fetch` | Fetch by name or id; text inline, or `save_to` a local file (binary too). |
-| `baton_list` | Search and filter artifacts, newest first. |
+| `baton_fetch` | Fetch by name or id; text inline, or `save_to` a local file (binary too). With no hub set up: a handoff kept in the repository (`repo`), same shape. |
+| `baton_list` | Search and filter artifacts, newest first. With no hub set up: the handoffs kept in the repository (`repo`), same filters and shape. |
 | `baton_inbox` | Open handoffs addressed to you; `wait_seconds` blocks until one addressed to you arrives. With no hub set up: the handoffs waiting in the repository (`repo`, default the server's folder). |
 | `baton_ack` | Mark a handoff as picked up, with an optional note. |
 | `baton_resume` | Rebuild a handoff's code state in your local clone on a new branch, check it matches the sender's, and acknowledge it (local servers only). With no hub set up, or no `ref`, it takes the handoff kept in the repository (`.git/baton/`), as `baton resume` does. A session brief comes back as an AGENTS.md or CLAUDE.md block (`format`). |
@@ -309,11 +309,13 @@ baton handoff [note-file]  hand off with this checkout's code state  [--to WHO] 
 baton resume [name|id]     rebuild that code state on a new branch, verify it, acknowledge  [--format codex|claude-code]
                            (in the very folder it came from: verify only, nothing rebuilt; no name: the newest
                            handoff waiting in this repository; --list: the repository's handoffs and pickups)
+baton send [name|id]       move a handoff kept in the repository to the hub once one is set up: same sender,
+                           addressee (or --to WHO) and brief; recorded in the repository as sent
 baton init [name]          create a space
 baton join <invite-url>    join a space  [--pin sha256:… for a `baton up --tls` hub]
 baton push <file>          publish a file   [--name N] [--to WHO] [-m MSG] [-t TAG]
 baton pull <name|id>       print or save    [-o FILE] [--version N]
-baton ls [search]          list artifacts
+baton ls [search]          list artifacts (no hub set up: the repository's handoffs, as `pull` reads them)
 baton inbox [--wait 30]    open handoffs for you
 baton ack <id> [note]      acknowledge a handoff
 baton share <id>           public read-only link [--revoke]

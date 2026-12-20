@@ -254,7 +254,8 @@ test('share, history and rm', async () => {
 test('helpful errors and config snippet', async () => {
   // Nine independent runs that write nothing: start them together (each is a Node start-up).
   const [noToken, unknown, badInvite, help, snippet, codex, vscode, badClient, remote] = await Promise.all([
-    baton('empty.json', ['ls']),
+    // A command that needs a space (with no hub, `ls` and `pull` read the repository's handoffs: local-send.test.ts).
+    baton('empty.json', ['whoami']),
     baton('alice.json', ['frobnicate']),
     baton('empty.json', ['join', 'not-a-link']),
     baton('empty.json', ['--help']),

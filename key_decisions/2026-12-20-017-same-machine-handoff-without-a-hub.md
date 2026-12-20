@@ -22,13 +22,13 @@ An independent audit (2026-12-20) scored Baton's product-market fit 3 and real p
 ## Consequences
 
 - Easier: two commands, zero daemons, zero setup on one machine; the README and `npm run try` lead with that, and `npm run try` still covers the hub path (a teammate's clone) after it.
-- Harder: a local handoff is invisible to the gallery and the inbox; to send one to a teammate, set up a hub and hand off again. `baton_resume` (MCP) read the hub only at first; since round 7d, with no hub set up (the same rule, checked when `baton-mcp` starts) or no `ref`, it resumes the handoff kept in its `repo` through the same code as `baton resume`, and `baton_inbox` lists the waiting ones.
+- Harder: a local handoff is invisible to the gallery and the hub's inbox; to send one to a teammate, set up a hub and `baton send` it (round 8b). `baton_resume` (MCP) read the hub only at first; since round 7d, with no hub set up (the same rule, checked when `baton-mcp` starts) or no `ref`, it resumes the handoff kept in its `repo` through the same code as `baton resume`, and `baton_inbox` lists the waiting ones. Since round 8b, `baton_list` / `baton_fetch` (and `baton ls` / `baton pull`) read them too, in the hub's artifact shape, so an agent's prompts do not depend on whether a hub is set up.
 - Risk: a handoff in `.git/baton` holds the same patches and brief a hub would hold, on the same disk as the repository; it is removed with the repository, never pushed. Secret-looking files are left out exactly as before.
 
 ## Open questions
 
 - Should `baton_resume` read local handoffs too? Answered in round 7d: yes (`code/test/local-mcp.test.ts`, `logs/2026-12-20-r7d-mcp-local-resume.md`).
-- Should `baton handoff --local` later be promotable to a hub (`baton push` of a local handoff)?
+- Should `baton handoff --local` later be promotable to a hub (`baton push` of a local handoff)? Answered in round 8b: yes, as `baton send [name|id]`, not `baton push --to-hub`. `push` already publishes a file and takes a path, so one verb would take either a file or a handoff name (and `handoff/main` can be both); `send` pairs with `handoff` and `resume`, and with no name takes the newest waiting handoff as `resume` does. It needs a hub set up (the same offline rule) and publishes the stored markdown unchanged (same sha256) as the original sender, to the same addressee unless `--to` readdresses it, tagged `from-repo`; the repository records hub, artifact id and version under `sent`, and the handoff is no longer waiting there (`baton resume` with no name skips it; by name it still works). Sending twice is refused.
 
 ## Links
 

@@ -9,7 +9,7 @@ import { HubClient, HubError, NO_TOKEN, hubFetch, isLoopbackUrl } from './client
 import type { ArtifactEvent } from 'baton-protocol';
 import type { ArtifactMeta } from './client.js';
 import { configPath, hubConfigured, loadConfig, parseInvite, writeConfigFile } from './config.js';
-import { listLocal, localDir, localLine, resumeLocal, saveLocal } from './local.js';
+import { fetchLocal, findLocal, listLocal, listLocalArtifacts, localDir, localLine, markSent, resumeLocal, saveLocal } from './local.js';
 import { createInterface } from 'node:readline/promises';
 import { buildBrief, formatBrief, formatFor, parseBrief, renderBriefSection, sessionSpan } from './brief.js';
 import type { BriefFormat } from './brief.js';
@@ -55,8 +55,11 @@ const HELP = [
   '                         in the very folder it came from: checks the files, rebuilds nothing.',
   '                         No name: the newest handoff waiting in this repository. [--local]',
   '                         [--list] the handoffs kept in this repository, waiting and picked up',
+  '  send [name|id]         send a handoff kept in this repository to the hub, once one is set up (a teammate',
+  '                         joined): same sender, addressee and brief; recorded here as sent. No name: the',
+  '                         newest waiting one. [--to WHO] to address someone else [--repo DIR] [--version N]',
   '',
-  'Artifacts',
+  'Artifacts (with no hub set up, ls and pull read the handoffs kept in this repository) [--repo DIR]',
   '  push <file>            publish a file          [--name N] [--to WHO] [-m MSG] [-t TAG]...',
   '  pull <name|id>         print an artifact, or save it with -o FILE [--version N] [-f]',
   '  ls [search]            list artifacts          [--prefix P] [-t TAG] [--to WHO] [--all-versions]',
@@ -269,6 +272,17 @@ async function client(extra: { hub?: string; token?: string } = {}): Promise<Hub
 async function localMode(): Promise<boolean> {
   if (values.local && values.hub) throw new Error('--local keeps the handoff in this repository; --hub sends it to a hub. Drop one.');
   return values.local === true || !(await hubConfigured({ hub: values.hub, token: values.token }));
+}
+
+/** The repository whose handoffs a no-hub `ls` / `pull` reads; outside a git checkout, says how to reach a hub instead. */
+async function localRepo(): Promise<string> {
+  const repo = path.resolve(values.repo ?? '.');
+  try {
+    await localDir(repo);
+  } catch (err) {
+    throw new Error(`No hub set up, and ${err instanceof Error ? err.message : String(err)} With no hub, \`baton ${positionals[0]}\` reads the handoffs kept in a repository (--repo DIR). For a shared space: \`baton join <invite-url>\`, or \`baton up\`.`);
+  }
+  return repo;
 }
 
 /** A path relative to the current folder when it is inside it (.git/baton/handoffs), else as is. */
@@ -752,6 +766,19 @@ async function main(): Promise<void> {
       const ref = need(rest[0], 'artifact name or id');
       const version = values.version === undefined ? undefined : Number(values.version);
       if (version !== undefined && !Number.isInteger(version)) throw new Error('--version must be an integer.');
+      if (await localMode()) {
+        const a = await fetchLocal(await localRepo(), ref, version);
+        if (values.out) {
+          const dest = path.resolve(values.out);
+          if (existsSync(dest) && !values.force) throw new Error(`${dest} already exists. Pass -f to replace it.`);
+          await mkdir(path.dirname(dest), { recursive: true });
+          await writeFile(dest, a.content ?? '');
+          delete a.content;
+          show({ artifact: a, saved_to: dest }, `Saved ${a.name} v${a.version} (${humanSize(a.size)}) to ${dest}`);
+        } else if (values.json) console.log(JSON.stringify(a, null, 2));
+        else process.stdout.write(a.content ?? '');
+        return;
+      }
       const c = await client();
       if (values.out) {
         const meta = await c.fetchRef(ref, version);
@@ -770,15 +797,42 @@ async function main(): Promise<void> {
     }
 
     case 'ls': {
-      const res = await (await client()).list({
-        q: rest.join(' ') || undefined,
-        prefix: values.prefix,
-        tag: values.tag?.[0],
-        to: values.to,
-        all_versions: values['all-versions'],
-        limit: 100,
-      });
+      const query = { q: rest.join(' ') || undefined, prefix: values.prefix, tag: values.tag?.[0], to: values.to, all_versions: values['all-versions'], limit: 100 };
+      if (await localMode()) {
+        const res = await listLocalArtifacts(await localRepo(), query);
+        show(res, lines(res.artifacts, 'No handoff in this repository matches (no hub set up). Hand one off with `baton handoff`; for a shared space, `baton join <invite-url>` or `baton up`.'));
+        return;
+      }
+      const res = await (await client()).list(query);
       show(res, lines(res.artifacts, 'No artifacts match.'));
+      return;
+    }
+
+    case 'send': {
+      // A handoff kept in this repository goes to the hub as it is: the sender's identity, the
+      // addressee (unless --to changes it), the same markdown with the brief and code state.
+      if (values.local) throw new Error('--local keeps a handoff in this repository; `baton send` sends one to the hub. Drop --local.');
+      if (!(await hubConfigured({ hub: values.hub, token: values.token }))) {
+        throw new Error('No hub set up to send to. Start one (`baton up`) or join one (`baton join <invite-url>`), then run `baton send` again.');
+      }
+      const repoDir = path.resolve(values.repo ?? '.');
+      const version = values.version === undefined ? undefined : Number(values.version);
+      const { handoff: h, content } = await findLocal(repoDir, rest[0], version);
+      if (h.sent) throw new Error(`${h.name} v${h.version} was already sent to ${h.sent.hub} as ${h.sent.name} v${h.sent.version} (${h.sent.id}) at ${h.sent.at}.`);
+      const me = await client();
+      const c = new HubClient({ ...me.cfg, user: h.from.user, agent: h.from.agent, machine: h.from.machine });
+      const to = values.to ?? h.to;
+      const res = await c.publish({ name: h.name, content, to, message: h.message, tags: [...new Set([...(values.tag ?? []), 'handoff', ...(parseBrief(content) ? ['session'] : []), 'from-repo'])] });
+      const a = res.artifact;
+      const updated = await markSent(repoDir, h.id, { hub: c.cfg.hub, id: a.id, name: a.name, version: a.version, at: new Date().toISOString(), by: me.identity });
+      show(
+        { artifact: a, unchanged: res.unchanged, handoff: updated },
+        [
+          `Sent to ${c.cfg.hub}: ${artifactLine(a)}`,
+          `  from this repository: ${localLine(updated)}`,
+          `  the receiver runs, in their clone of this repository:  baton resume ${a.name}${to ? `   (or their ${to.split(',')[0]!.replace(/^[^/]*\//, '')} calls baton_resume)` : ''}`,
+        ].join('\n'),
+      );
       return;
     }
 

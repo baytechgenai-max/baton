@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { formatBrief, formatFor, parseBrief } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
+import type { ArtifactDetail, ArtifactMeta, ArtifactSummary, ListQuery } from './client.js';
 import { replaceFile } from './config.js';
 import { fallbackCommitter, handoffNote, parseHandoff, receivingAgent, resumeAckNote, resumeHandoff } from './handoff.js';
 import type { CapturedState, ResumeResult } from './handoff.js';
@@ -41,6 +42,8 @@ export interface LocalHandoff {
   tree: string;
   branch: string;
   picked_up?: { by: LocalWho; at: string; note: string };
+  /** Sent to a hub with `baton send`: where, as which artifact, when and by whom. No longer waiting here. */
+  sent?: { hub: string; id: string; name: string; version: number; at: string; by: LocalWho };
 }
 
 /** Picked-up handoffs kept as history; older picked-up ones are removed. Open ones always stay. */
@@ -137,11 +140,11 @@ export async function findLocal(repoDir: string, ref?: string, version?: number)
   const all = await listLocal(repoDir);
   let hit: LocalHandoff | undefined;
   if (!ref) {
-    hit = all.find((h) => !h.picked_up);
+    hit = all.find(waiting);
     if (!hit) {
       throw new Error(
         all.length
-          ? `No handoff is waiting in this repository: the newest, ${all[0]!.name} v${all[0]!.version}, was picked up by ${label(all[0]!.picked_up!.by)}. \`baton resume --list\` lists them; \`baton resume <name>\` takes one again.`
+          ? `No handoff is waiting in this repository: the newest, ${all[0]!.name} v${all[0]!.version}, was ${all[0]!.sent ? `sent to ${all[0]!.sent.hub}` : `picked up by ${label(all[0]!.picked_up!.by)}`}. \`baton resume --list\` lists them; \`baton resume <name>\` takes one again.`
           : 'No handoff in this repository yet. In the folder the other agent worked in: baton handoff --from-session',
       );
     }
@@ -181,13 +184,31 @@ export async function prune(repoDir: string, keep: number = KEEP): Promise<numbe
   return old.length;
 }
 
+/** Record that a handoff was sent to a hub (`baton send`): it stops waiting here. */
+export async function markSent(repoDir: string, id: string, sent: NonNullable<LocalHandoff['sent']>): Promise<LocalHandoff> {
+  const file = path.join(await localDir(repoDir), `${id}.json`);
+  const h = JSON.parse(await readFile(file, 'utf8')) as LocalHandoff;
+  h.sent = sent;
+  await writeAtomic(file, JSON.stringify(h, null, 2) + '\n');
+  return h;
+}
+
 function label(w: LocalWho): string {
   return `${w.user}/${w.agent}@${w.machine}`;
 }
 
+/** Waiting: nobody has picked it up here, and it was not sent on to a hub. */
+export function waiting(h: LocalHandoff): boolean {
+  return !h.picked_up && !h.sent;
+}
+
 /** One line per local handoff, for `baton resume --list`. */
 export function localLine(h: LocalHandoff): string {
-  const state = h.picked_up ? `picked up by ${label(h.picked_up.by)} at ${h.picked_up.at}` : 'waiting';
+  const parts = [
+    ...(h.picked_up ? [`picked up by ${label(h.picked_up.by)} at ${h.picked_up.at}`] : []),
+    ...(h.sent ? [`sent to ${h.sent.hub} as ${h.sent.name} v${h.sent.version} (${h.sent.id}) at ${h.sent.at}`] : []),
+  ];
+  const state = parts.length ? parts.join('; ') : 'waiting';
   return `${h.name} v${h.version} id=${h.id} by ${label(h.from)} at ${h.created_at}${h.to ? ` | to: ${h.to}` : ''} | ${state}`;
 }
 
@@ -235,4 +256,108 @@ export async function resumeLocal(
     ? formatBrief(brief, format, { from, note, branch: result.branch, matches: result.matches, in_place: result.in_place }).trimEnd()
     : ['The note:', '', note].join('\n');
   return { handoff, content, captured, result, brief, me, from, format, text };
+}
+
+/** The space id local handoffs report, in the hub's artifact shape. */
+export const LOCAL_SPACE = 'local';
+
+/** Tags a hub gives the same handoff (`baton handoff` publishes with `handoff`, and `session` when it has a brief). */
+function localTags(content: string): string[] {
+  return ['handoff', ...(parseBrief(content) ? ['session'] : [])];
+}
+
+/**
+ * A local handoff in the hub's artifact shape (what `baton_fetch` returns), so an agent reads it
+ * the same way with or without a hub: a pickup is an acknowledgement, `seq` counts handoffs in
+ * this repository from the oldest. Kind and MIME type are what a hub gives a handoff's name.
+ */
+export function localArtifact(h: LocalHandoff, content: string, seq: number): ArtifactMeta & { acks: NonNullable<ArtifactMeta['acks']> } {
+  const data = Buffer.from(content, 'utf8');
+  const acks = h.picked_up ? [{ by: h.picked_up.by, note: h.picked_up.note, at: h.picked_up.at }] : [];
+  return {
+    id: h.id,
+    space: LOCAL_SPACE,
+    seq,
+    name: h.name,
+    version: h.version,
+    kind: 'text',
+    mime: 'text/plain',
+    text: true,
+    size: data.length,
+    sha256: createHash('sha256').update(data).digest('hex'),
+    tags: localTags(content),
+    ...(h.message ? { message: h.message } : {}),
+    ...(h.to ? { to: h.to } : {}),
+    author: h.from,
+    created_at: h.created_at,
+    acks,
+    ack_count: acks.length,
+    preview: data.subarray(0, 1200).toString('utf8').slice(0, 400),
+  };
+}
+
+/** Every local handoff as an artifact, newest first, with its content (seq 1 is the oldest). */
+async function localArtifacts(repoDir: string): Promise<{ a: ReturnType<typeof localArtifact>; content: string }[]> {
+  const all = await listLocal(repoDir);
+  const dir = await localDir(repoDir);
+  const out = [];
+  for (const [i, h] of all.entries()) {
+    const content = await readFile(path.join(dir, `${h.id}.md`), 'utf8').catch(() => undefined);
+    if (content !== undefined) out.push({ a: localArtifact(h, content, all.length - i), content });
+  }
+  return out;
+}
+
+function summary(a: ArtifactMeta): ArtifactSummary {
+  const { acks: _acks, preview: _preview, ...rest } = a;
+  return rest;
+}
+
+/**
+ * `baton_list` / `baton ls` with no hub: the handoffs kept in this repository, filtered as a hub
+ * filters (search words, prefix, tag, author, addressee, kind; the latest version of each name
+ * unless all_versions), newest first, in the hub's listing shape.
+ */
+export async function listLocalArtifacts(repoDir: string, f: ListQuery = {}): Promise<{ artifacts: ArtifactSummary[]; seq: number }> {
+  const all = await localArtifacts(repoDir);
+  const terms = (f.q ?? '').toLowerCase().split(' ').filter(Boolean);
+  const lower = (s: string | undefined): string | undefined => s?.toLowerCase();
+  const author = lower(f.author);
+  const to = lower(f.to);
+  const tag = lower(f.tag);
+  const latest = new Map<string, number>();
+  for (const { a } of all) latest.set(a.name, Math.max(latest.get(a.name) ?? 0, a.version));
+  const out = all
+    .map(({ a }) => a)
+    .filter((a) => {
+      if (!f.all_versions && latest.get(a.name) !== a.version) return false;
+      if (f.name && a.name !== f.name) return false;
+      if (f.prefix && !a.name.startsWith(f.prefix)) return false;
+      if (f.kind && a.kind !== f.kind) return false;
+      if (tag && !a.tags.includes(tag)) return false;
+      if (author && ![a.author.user, a.author.agent, a.author.machine].some((x) => x.toLowerCase() === author)) return false;
+      if (to && !(a.to ?? '').split(',').map((t) => t.trim().toLowerCase()).includes(to)) return false;
+      if (terms.length) {
+        const hay = [a.name, a.message ?? '', a.tags.join(' '), a.preview ?? '', a.author.user, a.author.agent, a.author.machine].join(' ').toLowerCase();
+        if (!terms.every((t) => hay.includes(t))) return false;
+      }
+      return true;
+    });
+  const limit = Math.min(500, Math.max(1, Math.floor(f.limit ?? 50)));
+  return { artifacts: out.slice(0, limit).map(summary), seq: all.length };
+}
+
+/**
+ * `baton_fetch` / `baton pull` with no hub: one handoff kept in this repository, by id, by name
+ * (newest version; `name@N` or `version` for another), in the hub's detail shape, its content cut
+ * at `max_bytes` on a character boundary as a hub cuts it.
+ */
+export async function fetchLocal(repoDir: string, ref: string, version?: number, maxBytes?: number): Promise<ArtifactDetail> {
+  const { handoff } = await findLocal(repoDir, ref, version);
+  const hit = (await localArtifacts(repoDir)).find(({ a }) => a.id === handoff.id);
+  if (!hit) throw new Error(`No handoff "${ref}" in this repository.`);
+  const buf = Buffer.from(hit.content, 'utf8');
+  let end = Math.min(maxBytes ?? buf.length, buf.length);
+  while (end > 0 && end < buf.length && (buf[end]! & 0xc0) === 0x80) end--;
+  return { ...hit.a, content: buf.subarray(0, end).toString('utf8'), truncated: end < buf.length };
 }
