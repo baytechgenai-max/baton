@@ -129,9 +129,25 @@ async function writeSaved(file: string, saved: Saved): Promise<void> {
   await chmod(file, 0o600).catch(() => {});
 }
 
+/**
+ * The hub package. Installed from npm it is the `baton-hub` dependency; installed straight
+ * from the repository (`npx -y github:<org>/baton#main`, see infra/git-install-prepare.mjs)
+ * there is one package, the repository's root, which ships the hub's build beside this one.
+ */
+async function loadHub(): Promise<typeof import('baton-hub')> {
+  try {
+    return await import('baton-hub');
+  } catch (err) {
+    const missing = (err as { code?: string }).code === 'ERR_MODULE_NOT_FOUND' && /'baton-hub'/.test(String((err as Error).message));
+    const beside = new URL('../../backend/dist/index.js', import.meta.url);
+    if (!missing || !existsSync(beside)) throw err;
+    return (await import(beside.href)) as typeof import('baton-hub');
+  }
+}
+
 export async function up(opts: UpOptions): Promise<UpState> {
   // Loaded here, so the MCP server and the other CLI commands never pay for the hub.
-  const { startHub } = await import('baton-hub');
+  const { startHub } = await loadHub();
   const host = opts.host ?? '0.0.0.0';
   const wildcard = host === '0.0.0.0' || host === '::';
   const addresses = lanAddresses(opts.interfaces);

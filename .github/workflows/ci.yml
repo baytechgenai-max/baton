@@ -90,6 +90,29 @@ jobs:
           node-version: 20
       - run: node infra/quickstart-check.mjs
 
+  git-install:
+    # The README's no-clone way in: `npx -y github:baytechgenai-max/baton#main handoff --from-session`
+    # and `... resume`, and `npx -y -p ... baton-mcp`, installed from this commit as a git+file URL
+    # (npm clones it, the root `prepare` builds, only the builds are installed) from an empty npm
+    # cache, then a no-hub handoff and resume and the whole `npm run try` with the installed CLI.
+    # npm 10 on Node 20, npm 11 on Node 24. No `npm ci` here: the install is the thing tested.
+    name: git install (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: 20 }
+          - { os: ubuntu-latest, node: 24 }
+          - { os: macos-latest, node: 24 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node infra/git-install-check.mjs
+
   # macOS and Windows, since the repo went public (2026-12-20; Actions are free for public repos).
   os:
     name: test (${{ matrix.os }})

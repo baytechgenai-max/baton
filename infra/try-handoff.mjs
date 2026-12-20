@@ -17,6 +17,8 @@
 // Nothing touches your ~/.baton, ~/.claude, ~/.codex or git config, and nothing listens beyond 127.0.0.1.
 //
 //   npm run build && npm run try          (add -- --keep to keep the sandbox and print its path)
+//   node infra/try-handoff.mjs --cli <cli.js>   the same with another build of `baton`, such as the one
+//                                         an npx install from git put in npm's cache (infra/git-install-check.mjs)
 import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -25,7 +27,8 @@ import { fileURLToPath } from 'node:url';
 import { writeClaudeSession, writeCodexRollout } from './synthetic-sessions.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const cli = path.join(root, 'code', 'dist', 'cli.js');
+const cliAt = process.argv.indexOf('--cli');
+const cli = cliAt > 0 ? path.resolve(process.argv[cliAt + 1]) : path.join(root, 'code', 'dist', 'cli.js');
 const keep = process.argv.includes('--keep');
 const started = performance.now();
 
@@ -168,7 +171,8 @@ try {
       `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
       '',
       'Your turn, with your own project (after `npm link -w code` puts baton and baton-mcp on your PATH;',
-      `without it, run alias baton="node '${cli}'" in each terminal, or type that path):`,
+      `without it, run alias baton="node '${cli}'" in each terminal, or type that path;`,
+      "with no checkout at all: alias baton='npx -y github:baytechgenai-max/baton#main'):",
       '  in the folder Claude Code worked in:       baton handoff --from-session',
       '  Codex, in the same folder or a worktree:   baton resume',
       '  and back: the same two commands; the newest session (Claude Code or Codex) is the one handed off.',

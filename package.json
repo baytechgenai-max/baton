@@ -5,6 +5,17 @@
   "description": "Pass artifacts between users, agents and machines over MCP.",
   "license": "MIT",
   "type": "module",
+  "bin": {
+    "baton": "code/dist/cli.js",
+    "baton-mcp": "code/dist/mcp.js"
+  },
+  "files": [
+    "code/dist/**/*.js",
+    "code/dist/ui",
+    "code/skills",
+    "backend/dist/**/*.js",
+    "backend/dist/ui"
+  ],
   "workspaces": [
     "protocol",
     "backend",
@@ -28,7 +39,16 @@
     "demo": "node infra/demo.mjs",
     "try": "node infra/try-handoff.mjs",
     "demo:video": "node frontend/e2e/record-demo.mjs",
-    "demo:static": "npm run build:demo -w frontend && node infra/export-demo.mjs"
+    "demo:static": "npm run build:demo -w frontend && node infra/export-demo.mjs",
+    "prepare": "node infra/git-install-prepare.mjs",
+    "check:git-install": "node infra/git-install-check.mjs"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "hono": "^4.13.23",
+    "zod": "^4.2.0"
   },
   "devDependencies": {
     "@types/node": "^20.17.0",

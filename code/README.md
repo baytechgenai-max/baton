@@ -4,7 +4,7 @@ The agent side of Baton: the `baton-mcp` MCP server, the `baton` CLI, and a smal
 
 ## Install and connect
 
-> **Not on npm yet.** `baton-agent`, `baton-hub` and `baton-protocol` are not published, so `npm install -g baton-agent` and `npx baton-hub` only work after the npm release. Until then, from a checkout of the repository (`npm install && npm run build`): `baton` is `node code/dist/cli.js`, `baton-mcp` is `node code/dist/mcp.js`, and the hub is `node backend/dist/cli.js`.<!-- name-clash --> The packages named `baton`, `baton-mcp`, `baton-cli`, `baton-ai` and `batonhq` on npm are other projects, not this one.<!-- /name-clash -->
+> **Not on npm yet.** `baton-agent`, `baton-hub` and `baton-protocol` are not published, so `npm install -g baton-agent` and `npx baton-hub` only work after the npm release. Until then, from a checkout of the repository (`npm install && npm run build`): `baton` is `node code/dist/cli.js`, `baton-mcp` is `node code/dist/mcp.js`, and the hub is `node backend/dist/cli.js`. With no checkout, npx installs and builds them from the repository: `npx -y github:baytechgenai-max/baton#main <command>` is `baton`, and `npx -y -p github:baytechgenai-max/baton#main baton-mcp` is `baton-mcp` (about 15 s the first time, then about 2 s).<!-- name-clash --> The packages named `baton`, `baton-mcp`, `baton-cli`, `baton-ai` and `batonhq` on npm are other projects, not this one.<!-- /name-clash -->
 
 Requires Node.js 20 or later, and a running hub (`npx baton-hub` after the npm release).
 

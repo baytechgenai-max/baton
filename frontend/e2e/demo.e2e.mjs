@@ -57,7 +57,7 @@ if (!base) {
 }
 const origin = new URL(base).origin;
 
-// The README's first screen: the bold opening line and the sentences after it, up to "Try it first".
+// The README's first screen: the bold opening line and the sentences after it on that line.
 const readme = await readFile(path.join(here, '..', '..', 'README.md'), 'utf8');
 const lead = /^\*\*(.+?)\*\* (.+)$/m.exec(readme);
 if (!lead) throw new Error('README.md has no bold opening line to compare the demo intro with');
