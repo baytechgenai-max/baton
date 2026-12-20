@@ -1,5 +1,5 @@
 <title>Baton 0.1</title>
-<!-- OWNER, before publishing this page: make the repository public and fill in its URL; decide the npm name (key_decisions/2026-12-15-010-npm-name-clash.md); re-check the test counts and CI run id against the commit you link. Facts as of 2026-12-15. -->
+<!-- OWNER, before publishing this page: the repository is public (https://github.com/baytechgenai-max/baton) and nothing is on npm; the name is still open (decision O4, docs/naming-2026-12-20.md); re-check the test counts and CI run id against the commit you link. Facts as of 2026-12-20 (commit e6e1490, CI run 50581191012). -->
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -432,10 +432,11 @@
           A plan written by Claude Code on one laptop, a diff written by Codex on another, a benchmark from CI.
           Baton is the tray between them: one self-hosted hub, one MCP server, one CLI, and the same gallery
           inside the chat. Every artifact says who made it, with which agent, on which machine, and every
-          handoff records whether it was picked up.
+          handoff records whether it was picked up. A Claude Code session can be handed to Codex, or back, with a
+          short brief and the code, rebuilt and checked byte for byte on the other side.
         </p>
         <div class="hero-meta">
-          <span class="tag">10 MCP tools</span>
+          <span class="tag">11 MCP tools</span>
           <span class="tag">markdown · diffs · CSV · binaries</span>
           <span class="tag">no database</span>
         </div>
@@ -612,14 +613,17 @@
       <div class="prose">
         <h2>Tested until it broke, then fixed.</h2>
         <p>
-          The suite has 215 automated tests (hub 109, gallery 70, MCP server and CLI 36; CI run
-          49370976125, Node 20 and 22): the hub API, limits, inbox semantics, long polling, event
-          streams, compaction, concurrency, fuzzing, and the MCP server and CLI end to end over stdio and
-          HTTP with real processes. Browser suites (7 gallery DOM tests plus two end-to-end runs) drive the
-          web UI and mount the in-chat MCP App in a sandboxed iframe through the official App Bridge; no
-          real chat host yet. A soak run (last run 2026-12-13) mixes publishers, live streams and three hub restarts, then checks
-          integrity; in CI, <code>docker compose up</code> plus a smoke test runs a full handoff between
-          two remote agents.
+          The suite has 276 automated tests (hub 110, gallery 72, MCP server and CLI 94; CI run
+          50581191012, 2026-12-20): the hub API, limits, inbox semantics, long polling, event
+          streams, compaction, concurrency, fuzzing, the session handoff and resume, and the MCP server and
+          CLI end to end over stdio and HTTP with real processes. CI runs them and <code>npm run try</code> on
+          Linux (Node 20 and 22), macOS and Windows; one hub test is skipped on Windows. Browser suites
+          (7 gallery DOM tests plus two end-to-end runs, in CI on Linux) drive the web UI and mount the in-chat
+          MCP App in a sandboxed iframe through the official App Bridge; a robot has also run it in MCP Inspector
+          and Open WebUI, but not yet inside Claude, ChatGPT or VS Code. A soak run (last run 2026-12-13) mixes
+          publishers, live streams and three hub restarts, then checks integrity; in CI, <code>docker compose up</code>
+          plus a smoke test runs a full handoff between two remote agents, and a two-machine test runs a hub, Alice
+          and Bob in separate Docker containers.
         </p>
         <p>
           A separate review pass (an agent that had not written the code) still found four real bugs the tests had missed: a handoff that
@@ -649,7 +653,7 @@
         </div>
         <div class="limit">
           <h3>0.1.0, from a checkout</h3>
-          <p>Not on npm. The MCP App is tested through the App Bridge in Chrome, not yet inside every chat host. Windows is untested. All tests run on one machine; use across two real machines not tried yet.</p>
+          <p>Not on npm. The MCP App is tested through the App Bridge in Chrome and in MCP Inspector and Open WebUI, not yet inside Claude, ChatGPT or VS Code. CI covers Linux, macOS and Windows, but only on one computer at a time: the two-machine test uses containers, and use across two physical machines has not been tried yet.</p>
         </div>
         <div class="limit">
           <h3>Not a sync tool</h3>
@@ -668,13 +672,16 @@
         <div class="prose">
           <h2>Thirty seconds to a handoff.</h2>
           <p>
-            The demo starts a throwaway hub on a free port, fills it with a plan, a review, a benchmark and
-            a live handoff, and opens the gallery. Nothing is kept when you stop it.
+            <code>npm run try</code> runs the real <code>baton handoff</code> and <code>baton resume</code> on a sample
+            Claude Code session, to Codex and back, in a sandbox it removes afterwards: it reads none of your files or
+            settings, uses your user and machine name only as labels, and listens on 127.0.0.1 only. The demo starts a
+            throwaway hub on a free port, fills it with a plan, a review, a benchmark and a live handoff, and opens the
+            gallery. Nothing is kept when you stop it.
           </p>
           <p>
             To look first, <a href="https://baton-hub-demo.pages.dev/">the read-only replay</a> is the same web UI
-            playing back a scripted story recorded from a real hub (the agent and machine names are labels),
-            in five steps, about twenty seconds.
+            playing back a recording from a real hub (the agent and machine names are labels): a Claude Code session
+            handed to Codex, then the space under it, about 45 seconds.
           </p>
           <p>
             For a shared deployment, the repository has recipes for a VPS with Docker Compose and Caddy,
@@ -689,8 +696,9 @@
               <button class="copy" id="copy" type="button">Copy</button>
             </div>
             <div class="term-body">
-<pre><span class="dim">$</span> git clone &lt;repository-url&gt; baton
-<span class="dim">$</span> cd baton &amp;&amp; npm install &amp;&amp; npm run build
+<pre><span class="dim">$</span> git clone https://github.com/baytechgenai-max/baton.git
+<span class="dim">$</span> cd baton &amp;&amp; npm ci &amp;&amp; npm run build
+<span class="prompt">$</span> npm run try
 <span class="prompt">$</span> npm run demo -- --open
 
 <span class="dim"># or point an agent at your own hub</span>
