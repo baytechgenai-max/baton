@@ -43,6 +43,29 @@ jobs:
       # The gallery DOM suite, the web UI e2e and the MCP App e2e, as in `npm run verify`.
       - run: npm run test:browser
 
+  # mcp-app-check, the MCP App checker (run from TripCanvas, pinned to a full commit SHA): the
+  # tools and the gallery view against the MCP Apps spec and host rules, the view loaded in the
+  # official AppBridge in headless Chrome; warnings fail too. The server is Baton's stdio MCP
+  # server on a throwaway hub with the sample space (infra/app-check-server.mjs), so the gallery
+  # has artifacts and an open handoff to draw; arguments per UI tool in infra/app-check.calls.json
+  # (held to the server by code/test/app-check.test.ts). Locally: `npm run build && npm run check:app`.
+  app-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - uses: baytechgenai-max/tripcanvas/tools/mcp-app-check@c6b0c2d104db202d0e951c0efd87ca4b0646766d
+        with:
+          command: node infra/app-check-server.mjs
+          calls: infra/app-check.calls.json
+          strict: 'true'
+
   docker:
     # Build the image, then the README's "Self-hosting with Docker" path: `docker compose up` and
     # `infra/smoke.mjs` (a full handoff between two remote agents through the MCP gateway).

@@ -1,5 +1,7 @@
 # Baton — product status
 
+**2026-12-21, round 13, branch `r13/dogfood`: checked with mcp-app-check in CI.** `npm run check:app` and the CI job `app-check` run the portfolio's MCP App checker (`--render --strict`) on Baton's stdio server connected to a throwaway hub with the sample space (`infra/app-check-server.mjs`): 24 pass, 0 warn, 0 fail (before, with no hub set up: 13 pass, 1 warn, the gallery's intended "no space token" error). Nothing to fix; `logs/2026-12-21-r13-app-check.md`.
+
 The single top-level status file, updated in place. Last updated: 2026-12-21 (round 13: `baton mcp-config --client <c> --write` connects a client in one command; round 12: Gemini CLI sessions in a handoff, both ways). History lives in `logs/` (the former `PROGRESS.md` is archived at `logs/2026-12-05-progress-archive.md`).
 
 ## Snapshot

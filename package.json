@@ -41,7 +41,8 @@
     "demo:video": "node frontend/e2e/record-demo.mjs",
     "demo:static": "npm run build:demo -w frontend && node infra/export-demo.mjs",
     "prepare": "node infra/git-install-prepare.mjs",
-    "check:git-install": "node infra/git-install-check.mjs"
+    "check:git-install": "node infra/git-install-check.mjs",
+    "check:app": "npm exec --yes --package=github:baytechgenai-max/tripcanvas#c6b0c2d -- mcp-app-check --render --strict --calls infra/app-check.calls.json -- node infra/app-check-server.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
