@@ -87,3 +87,22 @@ jobs:
         with:
           node-version: 20
       - run: node infra/quickstart-check.mjs
+
+  # macOS and Windows, since the repo went public (2026-12-20; Actions are free for public repos).
+  os:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm test
