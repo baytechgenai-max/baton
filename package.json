@@ -26,6 +26,7 @@
     "typecheck": "npm run typecheck --workspaces --if-present && node infra/check-scripts.mjs",
     "hub": "node backend/dist/cli.js --data ./data/hub",
     "demo": "node infra/demo.mjs",
+    "try": "node infra/try-handoff.mjs",
     "demo:video": "node frontend/e2e/record-demo.mjs",
     "demo:static": "npm run build:demo -w frontend && node infra/export-demo.mjs"
   },

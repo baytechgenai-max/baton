@@ -276,6 +276,11 @@ export interface ResumeResult {
   matches: boolean;
   tree: string;
   warnings: string[];
+  /**
+   * The checkout already held the sender's working tree (the same folder on one machine, or a copy
+   * already up to date): nothing was rebuilt, no branch was made, `branch` is the current one.
+   */
+  in_place?: boolean;
 }
 
 export interface ResumeOptions {
@@ -298,12 +303,36 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
   return { name: `${label} via Baton`, email: `${local || 'baton'}@baton.invalid` };
 }
 
+/** The note a resume acknowledges the handoff with, so the sender sees how it went. */
+export function resumeAckNote(result: ResumeResult): string {
+  if (result.in_place) return `picked up in place on ${result.branch}: the checkout already had the sender's files (working tree matches the sender)`;
+  return `resumed on branch ${result.branch}: ${result.commits} commit(s), ${result.files} file(s); ${result.matches ? 'working tree matches the sender' : 'working tree differs from the sender'}`;
+}
+
+/** What happened, for a person or an agent: a headline, then one line per fact. */
+export function resumeSummary(what: string, from: string, result: ResumeResult, senderTree: string): string[] {
+  if (result.in_place) {
+    return [
+      `Picked up ${what} from ${from} in place, on ${result.branch}.`,
+      `This checkout already has the sender's files, byte for byte (tree ${result.tree.slice(0, 12)}); nothing was rebuilt.`,
+    ];
+  }
+  return [
+    `Resumed ${what} from ${from} on branch ${result.branch}.`,
+    `${result.commits} commit(s) applied, ${result.files} uncommitted file(s) restored.`,
+    result.matches
+      ? `The working tree matches the sender's byte for byte (tree ${result.tree.slice(0, 12)}).`
+      : `The working tree does NOT match the sender's (tree ${result.tree.slice(0, 12)} vs ${senderTree.slice(0, 12)}); check before building on it.`,
+  ];
+}
+
 /** How to give this machine a git identity (printed when a resume is refused for want of one). */
 export const SET_GIT_IDENTITY = 'git config --global user.name "Your Name" && git config --global user.email "you@example.com"';
 
 /**
- * Rebuild the sender's working tree in `repoDir` on a new branch. Refuses to touch a
- * checkout with uncommitted changes, and never fetches from anywhere but `origin`.
+ * Rebuild the sender's working tree in `repoDir` on a new branch. A checkout whose files are
+ * already the sender's (the same folder, on one machine) is picked up in place, untouched.
+ * Otherwise refuses a checkout with uncommitted changes, and never fetches from anywhere but `origin`.
  */
 export async function resumeHandoff(repoDir: string, captured: CapturedState, branch: string, opts: ResumeOptions = {}): Promise<ResumeResult> {
   const { state, commitsPatch, workPatch } = captured;
@@ -314,8 +343,20 @@ export async function resumeHandoff(repoDir: string, captured: CapturedState, br
   if (state.remote && here && !sameRemote(state.remote, here)) {
     warnings.push(`This checkout's origin (${here}) is not the sender's (${state.remote}).`);
   }
+  // One machine, one folder: Claude Code worked here and Codex picks up here. The files are
+  // already the sender's (the secret-looking ones it left out are left out of the comparison
+  // too), so there is nothing to rebuild: say so instead of refusing the uncommitted changes.
+  const current = await snapshot(repo, state.skipped, false);
+  if (current.tree === state.tree) {
+    const onBranch = (await maybe(repo, ['rev-parse', '--abbrev-ref', 'HEAD'])) || 'HEAD';
+    return { branch: onBranch, commits: 0, files: 0, matches: true, tree: current.tree, warnings, in_place: true };
+  }
   if ((await git(repo, ['status', '--porcelain'])).stdout.trim()) {
-    throw new Error('This checkout has uncommitted changes. Commit or stash them, or resume in a fresh clone.');
+    throw new Error(
+      `This checkout has uncommitted changes that are not the handoff's (its files hash to ${current.tree.slice(0, 12)}, the sender's to ${state.tree.slice(0, 12)}). ` +
+        'Commit or stash them, or resume in a separate folder of the same repository: ' +
+        `git worktree add ../${path.basename(repo)}-resume && cd ../${path.basename(repo)}-resume, then run resume there.`,
+    );
   }
   if (await maybe(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])) {
     throw new Error(`Branch ${branch} already exists. Pass --branch <new-name>.`);

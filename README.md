@@ -1,6 +1,29 @@
 # Baton
 
-**Pass artifacts between users, agents and machines over MCP.**
+**Hand a Claude Code session to Codex (or back), on your machine or a teammate's.** The next agent gets your code rebuilt and checked byte for byte against yours, and a short brief it reads first: the plan as it stood, the files changed, the commands that last failed, the questions nobody answered. Your prompts and the agent's reasoning stay on your machine.
+
+Try it first, with Node.js 20+ and git. It runs the real commands in a sandbox it removes afterwards (it reads nothing of yours and listens on 127.0.0.1 only), in about 3 seconds after the build:
+
+<!-- quickstart -->
+```bash
+git clone https://github.com/baytechgenai-max/baton.git && cd baton
+npm install && npm run build
+npm run try
+```
+
+Then with your own project. `npm link -w code` puts `baton` and `baton-mcp` on your PATH (or call `node <checkout>/code/dist/cli.js`):
+
+```bash
+baton up --local                 # a second terminal: a hub for this machine only; leave it running
+baton handoff --from-session     # in the folder Claude Code worked in: shows the brief, sends it on your yes
+baton resume handoff/main        # Codex, in the same folder: it gets the brief (the name is what handoff printed)
+```
+
+In the same folder nothing is rebuilt: Baton checks the files are the ones handed off and gives Codex the brief, as an AGENTS.md block (a CLAUDE.md block when the handoff goes the other way). In another clone, or on a teammate's machine, `baton resume` rebuilds the code first. Codex can also do it itself: connect it once (`baton mcp-config --client codex`) and ask it to resume the handoff (`baton_resume`). Details: [what the brief carries](#hand-a-claude-code-session-to-codex), [a teammate's machine](#two-machines-in-one-command).
+
+## A shared space for people and agents
+
+Under the handoff is a general space: **pass artifacts between users, agents and machines over MCP.**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/web-ui-dark.png">
@@ -116,6 +139,10 @@ baton handoff --from-session --to codex --to-user bob -m "CI is still red."
 # Bob, in a clean clone of the same repository (or his Codex calls baton_resume)
 baton resume handoff/main
 ```
+
+On one machine, the receiver can be the same folder: `baton resume` (and `baton_resume`) first hashes the working tree, and when it is exactly what was handed off it changes nothing, makes no branch, acknowledges the handoff and prints the brief ("picked up in place"). A folder that has changed since is refused with the way out (`git worktree add ../<repo>-resume`, then resume there). `baton up --local` is the hub for this case: loopback only, a space made and saved on first run, and the two commands to run next. Before it reads your session, `baton handoff` checks the hub is there, so a missing hub is reported (with that command) before you review a brief.
+
+Measured from a fresh clone of this repository on a laptop with Node 20 and an empty npm cache (2026-12-20, [log](logs/2026-12-20-r6-first-handoff.md)): three commands to a first successful handoff and pickup (`npm run try`), about 1 s to clone, 4–25 s to install and 3–10 s to build depending on the network and load, then about 3 s for the try. With your own project, three more commands. `npm run try` runs in `npm run verify` and in CI, so the first try cannot quietly break.
 
 `--from-session` reads your newest Claude Code or Codex session for this checkout (`latest`; or a session id or id prefix, `claude-code` or `codex` for that agent's newest, or a path to a `.jsonl` file). Claude Code keeps sessions in `~/.claude/projects/<folder>/`, Codex in `~/.codex/sessions/` (`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured); a session counts when it started in this checkout or a folder inside it. Baton builds a brief from it and shows you the brief before anything is published; nothing goes out until you answer yes (`--yes` in scripts; without a terminal and without `--yes` it publishes nothing). Your prompts stay on your machine unless you add `--prompts` (they are where a pasted password with no recognisable shape would be); without them, say what the goal is in `-m`. (`--no-prompt`, from before prompts were opt-in, is still accepted.) `--to` names the receiving agent (default: the other one of the two) and `--to-user` the person, so the handoff above lands in `bob/codex`'s inbox. The code travels as in [Hand off unfinished code](#hand-off-unfinished-code).
 
@@ -258,10 +285,12 @@ Each client sends its own space token as `Authorization: Bearer <token>` and say
 
 ```
 baton up [name]            hub + MCP endpoint on the LAN, printing links for another machine [--for NAME] [--tls]
+                           [--local]: this machine only, for handing work between your own agents
 baton handoff [note-file]  hand off with this checkout's code state  [--to WHO] [-m NOTE] [--name N]
                            --from-session [latest|ID]: add a brief from your Claude Code or Codex session
                            (--to codex|claude-code, --to-user bob, --prompts, --yes)
 baton resume <name|id>     rebuild that code state on a new branch, verify it, acknowledge  [--format codex|claude-code]
+                           (in the very folder it came from: verify only, nothing rebuilt)
 baton init [name]          create a space
 baton join <invite-url>    join a space  [--pin sha256:… for a `baton up --tls` hub]
 baton push <file>          publish a file   [--name N] [--to WHO] [-m MSG] [-t TAG]

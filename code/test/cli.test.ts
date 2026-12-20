@@ -190,6 +190,44 @@ test('baton up --for alice,bob prints one line per person, each naming that pers
   }
 });
 
+test('baton up --local: this machine only, a saved space, and the two commands that hand a session over', { timeout: 120_000 }, async () => {
+  const conflict = await baton('local-conflict.json', ['up', '--local', '--host', '0.0.0.0']);
+  assert.equal(conflict.code, 1);
+  assert.match(conflict.stderr, /--local keeps the hub on this machine/);
+
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith('BATON_')) env[k] = v;
+  env.BATON_CONFIG = path.join(dir, 'local-owner.json');
+  const child = spawn(process.execPath, [...cli, 'up', '--local', '--port', '0', '--mcp-port', '0', '--data', path.join(dir, 'local-hub')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    let out = '';
+    let err = '';
+    child.stderr?.on('data', (d) => (err += d));
+    const printed = await new Promise<string>((resolve, reject) => {
+      child.stdout!.on('data', (d) => {
+        out += d;
+        if (out.includes('Leave this running')) resolve(out);
+      });
+      child.once('exit', (c) => reject(new Error(`baton up --local exited with ${c}: ${err}`)));
+    });
+    assert.match(printed, /Baton is up on this machine only: space "my space" \(\w+\), created now, hub http:\/\/127\.0\.0\.1:\d+\./);
+    assert.match(printed, /nothing listens beyond 127\.0\.0\.1/);
+    // Steps that paste as printed: from a checkout, `node <absolute path to cli.js>`.
+    const self = /1\. in the folder Claude Code worked in:\s+(.+) handoff --from-session/.exec(printed)?.[1];
+    assert.ok(self && (self === 'baton' || /^node \S*cli\.(js|ts)$/.test(self)), printed);
+    assert.match(printed, /2\. Codex, in that same folder:\s+.+ resume <the name step 1 prints>/);
+    assert.ok(!/claude mcp add --transport http|baton join/.test(printed), 'no links for other machines');
+    // The space is saved as this machine's default: the next command just works.
+    const who = await baton('local-owner.json', ['whoami']);
+    assert.equal(who.code, 0, who.stderr);
+    assert.match(who.stdout, /Space "my space" .* access: write/);
+  } finally {
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    child.kill('SIGINT');
+    await exited;
+  }
+});
+
 test('share, history and rm', async () => {
   const src = path.join(dir, 'notes.md');
   await writeFile(src, '# Notes\n\nshipped\n');

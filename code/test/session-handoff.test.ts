@@ -230,3 +230,67 @@ test('--from-session without a session for this checkout says where it looked', 
   assert.equal(bad.code, 1);
   assert.match(bad.stderr, /--to-user, --prompts and --no-prompt go with --from-session/);
 });
+
+test('one machine, one folder: Codex picks up in the folder Claude Code worked in, by CLI and by baton_resume', async () => {
+  const sent = await baton(alice, 'alice', ['handoff', '--from-session', '--yes', '--name', 'handoff/same-folder', '-m', 'Over to Codex here.'], aliceRepo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stdout, /on this machine, in this same folder too: nothing is rebuilt/);
+  const before = git(alice, 'alice', aliceRepo, 'status', '--porcelain');
+
+  // Alice's Codex, same home and same folder.
+  const resumed = await baton(alice, 'alice', ['resume', 'handoff/same-folder', '--agent', 'codex'], aliceRepo);
+  assert.equal(resumed.code, 0, resumed.stderr);
+  assert.match(resumed.stdout, /Picked up handoff\/same-folder v1 from alice\/claude-code@a1 in place, on main\./);
+  assert.match(resumed.stdout, /already has the sender's files, byte for byte .*nothing was rebuilt/);
+  assert.match(resumed.stdout, /Same folder as the previous agent, on branch `main`: its files are already here/);
+  assert.match(resumed.stdout, /# AGENTS\.md: handoff from a Claude Code session/);
+  assert.equal(git(alice, 'alice', aliceRepo, 'status', '--porcelain'), before, 'the folder is untouched');
+  assert.equal(git(alice, 'alice', aliceRepo, 'branch', '--list', 'baton/*'), '', 'no branch made');
+  const history = await baton(alice, 'alice', ['history', 'handoff/same-folder', '--json']);
+  assert.equal(JSON.parse(history.stdout).versions[0].ack_count, 1);
+
+  // The same through the MCP tool Codex calls.
+  const env = homeEnv(alice, 'alice');
+  Object.assign(env, { BATON_AGENT: 'codex' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: mcp, env, stderr: 'ignore' });
+  const agent = new Client({ name: 'codex', version: '0.0.0' });
+  await agent.connect(transport);
+  clients.push(agent);
+  const res: any = await agent.callTool({ name: 'baton_resume', arguments: { ref: 'handoff/same-folder', repo: aliceRepo } });
+  const text = (res.content as any[]).map((c) => c.text ?? '').join('\n');
+  assert.ok(!res.isError, text);
+  assert.equal(res.structuredContent.resume.in_place, true);
+  assert.match(text, /in place, on main\./);
+  assert.match(text, /Load it with `update_plan`/);
+  assert.equal(git(alice, 'alice', aliceRepo, 'status', '--porcelain'), before);
+});
+
+test('a session handoff from a CLI with no agent configured is published as the session\'s agent', async () => {
+  const carol = path.join(dir, 'home-carol');
+  await mkdir(carol, { recursive: true });
+  const { token } = JSON.parse(await readFile(path.join(alice, '.baton', 'config.json'), 'utf8')) as { token: string };
+  const joined = await baton(carol, 'carol', ['join', `${hub.url}/#t=${token}`, '--user', 'carol', '--machine', 'c1']);
+  assert.equal(joined.code, 0, joined.stderr);
+  const repo = await clone(carol, 'carol', 'app');
+  await writeFile(path.join(repo, 'carol.txt'), 'work\n');
+  const file = await writeClaude(path.join(carol, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  assert.ok(file);
+  const sent = await baton(carol, 'carol', ['handoff', '--from-session', '--yes', '--name', 'handoff/carol', '--json'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  const author = JSON.parse(sent.stdout).artifact.author;
+  assert.deepEqual([author.user, author.agent, author.machine], ['carol', 'claude-code', 'c1']);
+  // An explicit --agent still wins.
+  const named = await baton(carol, 'carol', ['handoff', '--from-session', '--yes', '--name', 'handoff/carol-2', '--agent', 'laptop-cli', '--json'], repo);
+  assert.equal(JSON.parse(named.stdout).artifact.author.agent, 'laptop-cli');
+});
+
+test('no hub running on this machine: handoff fails before the brief, and says how to start one', async () => {
+  const dan = path.join(dir, 'home-dan');
+  await mkdir(dan, { recursive: true });
+  const repo = await clone(dan, 'dan', 'app');
+  await writeClaude(path.join(dan, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  const res = await baton(dan, 'dan', ['handoff', '--from-session', '--yes'], repo);
+  assert.equal(res.code, 1);
+  assert.match(res.stderr, /No space token configured\. On this machine only: start `baton up --local`/);
+  assert.ok(!res.stderr.includes('Brief from your'), 'no brief shown for a handoff that cannot be sent');
+});

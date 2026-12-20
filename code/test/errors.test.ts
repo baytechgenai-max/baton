@@ -21,6 +21,26 @@ test('an unreachable hub gives one clear error instead of a stack trace', async 
     assert.equal(err.code, 'unreachable');
     assert.match(err.message, /Cannot reach the Baton hub at http:\/\/127\.0\.0\.1:\d+/);
     assert.match(err.message, /Is it running/);
+    // A loopback hub is this machine's: say how to start one.
+    assert.match(err.message, /start `baton up --local` in another terminal/);
+    return true;
+  });
+  // A hub elsewhere is someone else's to start: no local advice.
+  const far = new HubClient({ ...cfg, hub: 'http://baton-hub.invalid:9', token: `bt_aaaaaaaaaa_${'0'.repeat(48)}` });
+  await assert.rejects(far.list(), (err: unknown) => {
+    assert.ok(err instanceof HubError);
+    assert.ok(!/baton up --local/.test(err.message), err.message);
+    return true;
+  });
+});
+
+test('no space configured: the error names the one-machine start and the join', async () => {
+  const client = new HubClient({ ...cfg, hub: 'http://127.0.0.1:9', token: '' });
+  await assert.rejects(client.list(), (err: unknown) => {
+    assert.ok(err instanceof HubError);
+    assert.equal(err.code, 'no_token');
+    assert.match(err.message, /baton up --local/);
+    assert.match(err.message, /baton join <invite-url>/);
     return true;
   });
 });

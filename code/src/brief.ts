@@ -304,6 +304,8 @@ export interface BriefContext {
   /** Where the code was rebuilt, and whether it matched. */
   branch?: string;
   matches?: boolean;
+  /** Picked up in the folder the sender worked in: nothing was rebuilt. */
+  in_place?: boolean;
 }
 
 /**
@@ -340,7 +342,8 @@ export function formatBrief(b: SessionBrief, format: BriefFormat, ctx: BriefCont
     out.push('');
   }
   out.push(claude ? '## Code state' : '## Working tree', '');
-  if (ctx.branch) out.push(`- Rebuilt on branch ${code(ctx.branch)}; ${ctx.matches === false ? 'the working tree does NOT match the sender\'s: check before building on it' : 'the working tree matches the sender\'s byte for byte'}.`);
+  if (ctx.branch && ctx.in_place) out.push(`- Same folder as the previous agent, on branch ${code(ctx.branch)}: its files are already here, byte for byte; nothing was rebuilt.`);
+  else if (ctx.branch) out.push(`- Rebuilt on branch ${code(ctx.branch)}; ${ctx.matches === false ? 'the working tree does NOT match the sender\'s: check before building on it' : 'the working tree matches the sender\'s byte for byte'}.`);
   if (b.files.length) out.push(`- Files the session changed: ${b.files.map((f) => `${code(f.path)} (${f.change})`).join(', ')}.`);
   if (b.files_outside) out.push(`- It also changed ${b.files_outside} file(s) outside the repository; those did not travel.`);
   if (!ctx.branch && !b.files.length && !b.files_outside) out.push('- The session changed no files in the repository.');

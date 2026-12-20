@@ -29,6 +29,8 @@ const CHECKS = [
   'npm run check:pack',
   'npm run typecheck',
   'npm test -w frontend',
+  // The README's first try: a Claude Code session handed to Codex on one machine, real CLI, sandboxed.
+  'npm run try',
 ];
 
 /** Run one command through the shell (npm is npm.cmd on Windows). */

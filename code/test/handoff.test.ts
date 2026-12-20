@@ -207,3 +207,25 @@ test('resume on a machine with no git identity: refused up front, or committed a
   assert.deepEqual(plain.warnings, []);
   assert.equal(git(known, 'log', '-1', '--format=%cn'), 'Test');
 });
+
+test('resume in the folder the sender worked in: picked up in place, nothing touched', async () => {
+  // Its own checkout, as on one machine where Codex continues in Claude Code's folder. The
+  // sender's secret-looking file (.env) is there too but was left out of the handoff: still in place.
+  const captured = await captureCodeState(sender);
+  const before = { status: git(sender, 'status', '--porcelain'), head: git(sender, 'rev-parse', 'HEAD'), branch: git(sender, 'rev-parse', '--abbrev-ref', 'HEAD') };
+  const res = await resumeHandoff(sender, parseHandoff(renderHandoff({ name: 'handoff/main', note: '', captured }))!, 'baton/never');
+  assert.equal(res.in_place, true);
+  assert.equal(res.matches, true);
+  assert.equal(res.branch, 'main');
+  assert.equal(res.tree, captured.state.tree);
+  assert.deepEqual({ status: git(sender, 'status', '--porcelain'), head: git(sender, 'rev-parse', 'HEAD'), branch: git(sender, 'rev-parse', '--abbrev-ref', 'HEAD') }, before);
+  assert.equal(git(sender, 'branch', '--list', 'baton/never'), '');
+
+  // The folder moved on since the handoff: not the handoff's files any more, so refused, with the way out.
+  await writeFile(path.join(sender, 'later.txt'), 'edited after the handoff\n');
+  try {
+    await assert.rejects(resumeHandoff(sender, captured, 'baton/never'), /uncommitted changes that are not the handoff's.*git worktree add \.\.\/sender-resume/);
+  } finally {
+    await rm(path.join(sender, 'later.txt'));
+  }
+});

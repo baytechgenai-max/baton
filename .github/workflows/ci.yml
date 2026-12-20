@@ -26,6 +26,8 @@ jobs:
       - run: npm run check:pack
       - run: npm run typecheck
       - run: npm test
+      # The one-machine handoff a stranger tries first (README: Hand a Claude Code session to Codex).
+      - run: npm run try
 
   browser:
     runs-on: ubuntu-latest

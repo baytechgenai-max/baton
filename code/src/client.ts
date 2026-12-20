@@ -77,6 +77,21 @@ interface RequestOptions {
 }
 
 /** Thin, dependency-free client for the Baton hub REST API. */
+/** Said when a command needs a space and none is configured. */
+export const NO_TOKEN =
+  'No space token configured. On this machine only: start `baton up --local` in another terminal (it makes a space and saves it). ' +
+  'To use someone else\'s hub: `baton join <invite-url>`. Or set BATON_TOKEN.';
+
+/** True when a URL points at this machine only (127.0.0.0/8, ::1, localhost). */
+export function isLoopbackUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.replace(/^\[|\]$/g, '');
+    return host === 'localhost' || host === '::1' || /^127\./.test(host);
+  } catch {
+    return false;
+  }
+}
+
 export class HubClient {
   private info?: Promise<HubInfo>;
   private readonly fetchImpl: typeof fetch;
@@ -209,7 +224,7 @@ export class HubClient {
     const headers: Record<string, string> = { accept: 'application/json' };
     if (opts.auth !== false) {
       if (!this.cfg.token) {
-        throw new HubError(401, 'no_token', 'No space token configured. Run `baton join <invite-url>` or set BATON_TOKEN.');
+        throw new HubError(401, 'no_token', NO_TOKEN);
       }
       headers.authorization = `Bearer ${this.cfg.token}`;
     }
@@ -245,7 +260,12 @@ export class HubClient {
         );
       }
       const reason = err instanceof Error ? err.message : String(err);
-      throw new HubError(0, 'unreachable', `Cannot reach the Baton hub at ${this.cfg.hub} (${reason}). Is it running?`);
+      throw new HubError(
+        0,
+        'unreachable',
+        `Cannot reach the Baton hub at ${this.cfg.hub} (${reason}). Is it running?` +
+          (isLoopbackUrl(this.cfg.hub) ? ' To run one for this machine, start `baton up --local` in another terminal and leave it running.' : ''),
+      );
     }
   }
 }

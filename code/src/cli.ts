@@ -5,14 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { HubClient, HubError, hubFetch } from './client.js';
+import { HubClient, HubError, NO_TOKEN, hubFetch, isLoopbackUrl } from './client.js';
 import type { ArtifactEvent } from 'baton-protocol';
 import type { ArtifactMeta } from './client.js';
 import { configPath, loadConfig, parseInvite, writeConfigFile } from './config.js';
 import { createInterface } from 'node:readline/promises';
 import { buildBrief, formatBrief, formatFor, parseBrief, renderBriefSection } from './brief.js';
 import type { BriefFormat } from './brief.js';
-import { captureCodeState, fallbackCommitter, handoffNote, parseHandoff, renderHandoff, resumeHandoff } from './handoff.js';
+import { captureCodeState, fallbackCommitter, handoffNote, parseHandoff, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary } from './handoff.js';
 import type { CodeState } from './handoff.js';
 import { AGENT_LABEL, findSessions, pickSession, readSession } from './session.js';
 import { joinSnippets, up } from './up.js';
@@ -32,6 +32,7 @@ const HELP = [
   '                         links others can use at once [--for NAME[,NAME...]] [--port 8787]',
   '                         [--mcp-port 8788] [--host 0.0.0.0] [--public-host ADDR] [--data DIR]',
   '                         [--tls]: HTTPS with the hub\'s own certificate; the printed line pins it',
+  '                         [--local]: this machine only (loopback), for handing work between your own agents',
   '  init [name]            create a space on the hub and save it as your default',
   '  join <invite-url>      join a space someone invited you to [--pin sha256:...] for a `baton up --tls` hub',
   '  whoami                 show the space, your identity and its members',
@@ -47,7 +48,8 @@ const HELP = [
   '                         [--prompts] also send your first and latest prompt (left out by default)',
   '                         [-y, --yes] publish without asking',
   '  resume <name|id>       rebuild that code state here on a new branch and acknowledge the handoff',
-  '                         [--repo DIR] [--branch NAME] [--format codex|claude-code] for the brief',
+  '                         [--repo DIR] [--branch NAME] [--format codex|claude-code] for the brief;',
+  '                         in the very folder it came from: checks the files, rebuilds nothing',
   '',
   'Artifacts',
   '  push <file>            publish a file          [--name N] [--to WHO] [-m MSG] [-t TAG]...',
@@ -106,6 +108,7 @@ const { values, positionals } = parseArgs({
     'public-host': { type: 'string' },
     data: { type: 'string' },
     tls: { type: 'boolean' },
+    local: { type: 'boolean' },
     pin: { type: 'string' },
     repo: { type: 'string' },
     branch: { type: 'string' },
@@ -136,14 +139,16 @@ function isText(data: Buffer): boolean {
   }
 }
 
-/** True when a URL points at this machine only (127.0.0.0/8, ::1, localhost). */
-function isLoopback(url: string): boolean {
-  try {
-    const host = new URL(url).hostname.replace(/^\[|\]$/g, '');
-    return host === 'localhost' || host === '::1' || /^127\./.test(host);
-  } catch {
-    return false;
-  }
+/**
+ * How to run this CLI again: `baton` when it came from the installed (or `npm link`ed) bin,
+ * else `node <absolute path to cli.js>`, so printed next steps can be pasted as they are.
+ */
+function selfCommand(): string {
+  const entry = process.argv[1] ?? '';
+  if (path.basename(entry) === 'baton') return 'baton';
+  // Absolute: the next steps run in other folders (the project), not where this one ran.
+  const shown = path.resolve(entry);
+  return `node ${/\s/.test(shown) ? JSON.stringify(shown) : shown}`;
 }
 
 function show(data: unknown, text: string): void {
@@ -269,11 +274,14 @@ async function main(): Promise<void> {
         if (!Number.isInteger(n) || n < 0 || n > 65535) throw new Error(`Not a port: ${flag}`);
         return n;
       };
+      if (values.local && (values.host || values['public-host'] || values.for || values.tls)) {
+        throw new Error('--local keeps the hub on this machine (127.0.0.1); --host, --public-host, --for and --tls are for other machines. Drop --local to use them.');
+      }
       const state = await up({
         dataDir: path.resolve(values.data ?? process.env.BATON_DATA_DIR ?? path.join(os.homedir(), '.baton', 'hub')),
         port: port(values.port, 8787),
         mcpPort: port(values['mcp-port'], 8788),
-        host: values.host,
+        host: values.local ? '127.0.0.1' : values.host,
         publicHost: values['public-host'],
         name: values.name ?? rest[0],
         tls: values.tls,
@@ -286,9 +294,27 @@ async function main(): Promise<void> {
       const join = joinSnippets(state, who);
       const joins = Object.fromEntries(people.map((p) => [p, joinSnippets(state, p)]));
       const mcpEntry = fileURLToPath(new URL('./mcp.js', import.meta.url));
+      const self = selfCommand();
       if (values.json) {
         const { close: _close, ...info } = state;
         console.log(JSON.stringify({ ...info, config: file, join, joins }));
+      } else if (values.local) {
+        console.log(
+          [
+            `Baton is up on this machine only: space "${state.space.name}" (${state.space.id})${state.created ? ', created now' : ''}, hub ${state.localHub}.`,
+            `  saved as your default in ${file}; nothing listens beyond 127.0.0.1`,
+            '',
+            'Hand a Claude Code session to Codex (or back), on this machine:',
+            `  1. in the folder Claude Code worked in:   ${self} handoff --from-session`,
+            `  2. Codex, in that same folder:            ${self} resume <the name step 1 prints>`,
+            `     (or connect Codex once, \`${self} mcp-config --client codex\`, and ask it to resume the handoff: it calls baton_resume)`,
+            '',
+            `Gallery in your browser: ${state.invite}`,
+            '',
+            `Leave this running. Ctrl-C stops the hub; the space and its artifacts stay in ${state.dataDir} for next time.`,
+            'For a teammate\'s machine, restart without --local: `baton up --for <name>`.',
+          ].join('\n'),
+        );
       } else if (people.length > 1) {
         const t = state.tls;
         console.log(
@@ -399,6 +425,10 @@ async function main(): Promise<void> {
       if (values.prompts && values['no-prompt']) throw new Error('--prompts and --no-prompt contradict each other: prompts are left out unless you pass --prompts.');
       if (!fromSession && !note.trim()) throw new Error('Write what the next agent should know: -m "..." or a note file (- reads stdin), or add --from-session.');
       const captured = await captureCodeState(repo);
+      // Reach the hub before reading the session and asking for a yes, so a hub that is not
+      // running (or not set up) is found before the sender reviews a brief that cannot be sent.
+      const c = await client();
+      await c.space();
       let brief;
       let to = values.to;
       if (fromSession) {
@@ -407,6 +437,8 @@ async function main(): Promise<void> {
         const rec = await readSession(session);
         // The receiving agent: --to, or by default the other of the two.
         const target = values.to ?? (session.agent === 'claude-code' ? 'codex' : 'claude-code');
+        // Published as the agent whose session this is (alice/claude-code), unless --agent or the config names one.
+        if (!values.agent && c.cfg.agent === 'cli') c.cfg.agent = session.agent;
         brief = buildBrief(rec, { root, prompts: values.prompts === true, target });
         to = values['to-user'] ? `${values['to-user']}/${target}` : target;
         // The sender sees exactly what leaves this machine before it is published.
@@ -428,7 +460,6 @@ async function main(): Promise<void> {
         }
       }
       const name = values.name ?? `handoff/${captured.state.branch === 'HEAD' ? path.basename(repo) : captured.state.branch}`;
-      const c = await client();
       const res = await c.publish({
         name,
         content: renderHandoff({ name, note, captured, brief }),
@@ -447,6 +478,7 @@ async function main(): Promise<void> {
             ? `  brief: ${brief.prompts_omitted ? 'prompts left out' : 'goal'}, ${brief.plan.length} plan step(s), ${brief.files.length} file(s), ${brief.failed.length} failing command(s), ${brief.questions.length} open question(s); ${brief.masked} secret(s) masked`
             : '',
           `  the receiver runs: baton resume ${name}${brief ? `   (their agent can call baton_resume)` : ''}`,
+          `  on this machine, in this same folder too: nothing is rebuilt, the receiving agent just gets the brief`,
         ]
           .filter(Boolean)
           .join('\n'),
@@ -463,24 +495,21 @@ async function main(): Promise<void> {
       if (!captured) throw new Error(`${a.name} v${a.version} carries no code state (it was not made with \`baton handoff\`). Use \`baton pull\` to read it.`);
       const branch = values.branch ?? `baton/${a.name.replace(/^handoff\//, '').replace(/[^\w./-]+/g, '-')}`;
       const result = await resumeHandoff(path.resolve(values.repo ?? '.'), captured, branch, { fallbackCommitter: fallbackCommitter(c.identity) });
-      const note = `resumed on branch ${result.branch}: ${result.commits} commit(s), ${result.files} file(s); ${result.matches ? 'working tree matches the sender' : 'working tree differs from the sender'}`;
-      const acked = await c.ack(a.id, note);
+      const acked = await c.ack(a.id, resumeAckNote(result));
       const brief = parseBrief(a.content!);
       const sent = handoffNote(a.content!);
       const format: BriefFormat = (values.format as BriefFormat | undefined) ?? formatFor(brief?.target);
+      const [first, ...more] = resumeSummary(`${a.name} v${a.version}`, whoLabel(a.author), result, captured.state.tree);
       show(
         { artifact: acked, resume: result, ...(brief ? { brief } : {}) },
         [
-          `Resumed ${a.name} v${a.version} from ${whoLabel(a.author)} on branch ${result.branch}.`,
-          `  ${result.commits} commit(s) applied, ${result.files} uncommitted file(s) restored.`,
-          result.matches
-            ? `  The working tree matches the sender's byte for byte (tree ${result.tree.slice(0, 12)}).`
-            : `  The working tree does NOT match the sender's (tree ${result.tree.slice(0, 12)} vs ${captured.state.tree.slice(0, 12)}).`,
+          first!,
+          ...more.map((l) => `  ${l}`),
           ...result.warnings.map((w) => `  warning: ${w}`),
           `  Acknowledged, so ${whoLabel(a.author)} sees the pickup.`,
           '',
           ...(brief
-            ? [formatBrief(brief, format, { from: whoLabel(a.author), note: sent, branch: result.branch, matches: result.matches }).trimEnd()]
+            ? [formatBrief(brief, format, { from: whoLabel(a.author), note: sent, branch: result.branch, matches: result.matches, in_place: result.in_place }).trimEnd()]
             : ['The note:', '', sent]),
         ].join('\n'),
       );
@@ -503,7 +532,7 @@ async function main(): Promise<void> {
           `  ${made.read_invite_url}`,
           '',
           'On another machine: baton join <invite-url>',
-          ...(isLoopback(made.invite_url)
+          ...(isLoopbackUrl(made.invite_url)
             ? ['', 'Note: this link names a loopback address, so it only works on this machine. To invite another machine, run `baton up` (hub on the LAN) or set BATON_PUBLIC_URL on the hub.']
             : []),
         ].join('\n'),
@@ -718,7 +747,7 @@ async function main(): Promise<void> {
         machine: values.machine,
         pin: pinFlag(),
       });
-      if (!cfg.token) throw new Error('No space token configured. Run `baton join <invite-url>` or set BATON_TOKEN.');
+      if (!cfg.token) throw new Error(NO_TOKEN);
       const c = new HubClient(cfg);
       const s = await c.space();
       console.error(`Watching "${s.space.name}" on ${cfg.hub} as ${whoLabel(s.you)}. Ctrl-C to stop.`);
