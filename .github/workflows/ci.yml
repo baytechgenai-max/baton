@@ -60,7 +60,7 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run build
-      - uses: baytechgenai-max/tripcanvas/tools/mcp-app-check@c6b0c2d104db202d0e951c0efd87ca4b0646766d
+      - uses: baytechgenai-max/tripcanvas/tools/mcp-app-check@fd48ebd79b0f8130a925f5f4e93fdf67ee73cf70
         with:
           command: node infra/app-check-server.mjs
           calls: infra/app-check.calls.json
