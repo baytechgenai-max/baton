@@ -155,7 +155,10 @@ test('the HTTP gateway caps request bodies, cuts off slow-loris headers, and clo
     });
     assert.match(reply, /^HTTP\/1\.1 408/);
 
-    assert.equal((await fetch(gateway.url.replace('/mcp', '/healthz'))).status, 200, 'still serving');
+    // A fresh connection (not one the client pooled from a reset request above, as on Windows).
+    const health = await fetch(gateway.url.replace('/mcp', '/healthz'), { headers: { connection: 'close' } })
+      .catch(() => fetch(gateway.url.replace('/mcp', '/healthz'), { headers: { connection: 'close' } }));
+    assert.equal(health.status, 200, 'still serving');
     // Idle keep-alive connections from the requests above must not hold close() for the 120 s grace.
     await gateway.close();
     closed = true;
