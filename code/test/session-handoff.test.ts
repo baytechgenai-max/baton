@@ -8,7 +8,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { startHub } from 'baton-hub';
 import type { RunningHub } from 'baton-hub';
-import { LEAKS, claudeSession, codexExecSession, cursorSession, writeClaude, writeCodex, writeCursor } from './session-fixtures.js';
+import { LEAKS, claudeSession, codexExecSession, cursorSession, geminiSession, writeClaude, writeCodex, writeCursor, writeGemini } from './session-fixtures.js';
 import { programArgs } from './entry.js';
 
 /**
@@ -35,7 +35,7 @@ const clients: Client[] = [];
 function homeEnv(home: string, user: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && k !== 'CLAUDE_CONFIG_DIR' && k !== 'CODEX_HOME') env[k] = v;
+    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'].includes(k)) env[k] = v;
   }
   return {
     ...env,
@@ -379,6 +379,62 @@ test('Cursor on one machine, no hub: its session handed to Codex as gina/cursor,
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.startsWith('.cursor/')), next.stdout);
   const list = await baton(gina, 'gina', ['--user', 'gina', '--machine', 'g1', 'resume', '--list'], repo);
   assert.match(list.stdout, /handoff\/main v2 .*picked up by gina\/cursor@/);
+});
+
+test('Gemini CLI on one machine, no hub: its session handed to Claude Code as hana/gemini with exit codes, and a Codex session handed to Gemini CLI as a GEMINI.md kept out of git', async () => {
+  const hana = path.join(dir, 'home-hana');
+  await mkdir(hana, { recursive: true });
+  const repo = await clone(hana, 'hana', 'app');
+  await writeFile(path.join(repo, 'src', 'retry.js'), 'export const retries = () => Number(process.env.RETRIES ?? 3);\n');
+  // Gemini CLI's record of the session, where Gemini CLI keeps it: ~/.gemini/tmp/<project>/chats/, the project named in ~/.gemini/projects.json.
+  await writeGemini(hana, repo, 'eeee1111-2222-4333-8444-955556666777', geminiSession(repo), 'registry');
+
+  const sent = await baton(hana, 'hana', ['--user', 'hana', '--machine', 'h1', 'handoff', '--from-session', 'gemini', '--to', 'claude-code', '--yes', '-m', 'Over to Claude Code.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Gemini CLI session eeee1111 \(2026-12-19 13:00 to [^)]+ UTC\), for claude-code:/);
+  assert.match(sent.stderr, /\*\*Commands whose last run failed:\*\*\n\n- `npm test` \(exit 1\)/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Gemini CLI\):\*\*\n\n- `npm run e2e`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by hana\/gemini@h1 .*\| to: claude-code/);
+  assert.match(sent.stdout, /brief: prompts left out, 3 plan step\(s\), \d+ file\(s\), 2 failing command\(s\), 2 open question\(s\)/);
+
+  const claude = await baton(hana, 'hana', ['--user', 'hana', '--machine', 'h1', 'resume'], repo);
+  assert.equal(claude.code, 0, claude.stderr);
+  assert.match(claude.stdout, /in place, on main\./);
+  assert.match(claude.stdout, /Pickup recorded as hana\/claude-code@h1/);
+  assert.match(claude.stdout, /# CLAUDE\.md: handoff from a Gemini CLI session/);
+  assert.match(claude.stdout, /- \[x\] Read RETRIES in src\/retry\.js\n- \[ \] Update the retry tests \(in progress\)/);
+  assert.match(claude.stdout, /`src\/retry\.js` \(edited\), `src\/config\.js` \(created\)/);
+  assert.match(claude.stdout, /- `npm test` \(exit 1\)/);
+  assert.match(claude.stdout, /- `npm run e2e` \(outcome not recorded by Gemini CLI\)/);
+  assert.match(claude.stdout, /- Should RETRIES=0 turn retries off\?/);
+  for (const leak of LEAKS) assert.ok(!claude.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to Gemini CLI: a Codex session, handed over by name; the brief goes where Gemini CLI reads project context.
+  await writeCodex(path.join(hana, '.codex'), '0193aaaa-bbbb-7ccc-8ddd-eeeeffff0003', codexExecSession(repo));
+  const toGemini = await baton(hana, 'hana', ['--user', 'hana', '--machine', 'h1', 'handoff', '--from-session', 'codex', '--to', 'gemini', '--yes', '-m', 'Over to Gemini CLI.'], repo);
+  assert.equal(toGemini.code, 0, toGemini.stderr);
+  assert.match(toGemini.stdout, /handoff\/main v2 .* by hana\/codex@h1 .*\| to: gemini/);
+  const before = git(hana, 'hana', repo, 'status', '--porcelain');
+  const picked = await baton(hana, 'hana', ['--user', 'hana', '--machine', 'h1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as hana\/gemini@h1/);
+  assert.match(picked.stdout, /Brief written to GEMINI\.md for Gemini CLI \(its context file, loaded with every prompt; listed in \.git\/info\/exclude, so never committed or handed on\)\./);
+  assert.match(picked.stdout, /Next: start Gemini CLI in this folder/);
+  const md = await readFile(path.join(repo, 'GEMINI.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# GEMINI\.md: handoff from a Codex session\n/);
+  assert.match(md, /Handoff note from hana\/codex@h1:\n\n> Over to Gemini CLI\./);
+  assert.match(md, /- `npm test` \(exit 1\)/);
+  assert.equal(git(hana, 'hana', repo, 'status', '--porcelain'), before, 'GEMINI.md is not a change git sees');
+  // --agent gemini on an older handoff rewrites it; the exclude line is added once; JSON names the file.
+  const again = await baton(hana, 'hana', ['--user', 'hana', '--machine', 'h1', 'resume', 'handoff/main', '--version', '2', '--agent', 'gemini', '--json'], repo);
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(JSON.parse(again.stdout).rule, path.join(await realpath(repo), 'GEMINI.md'));
+  const exclude = await readFile(path.join(repo, '.git', 'info', 'exclude'), 'utf8');
+  assert.equal(exclude.split('\n').filter((l) => l === '/GEMINI.md').length, 1);
+  // The brief never travels: the next handoff's code state does not carry it.
+  const next = await baton(hana, 'hana', ['--user', 'hana', '--machine', 'h1', 'handoff', '--from-session', 'gemini', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.includes('GEMINI.md'), next.stdout);
 });
 
 test('a hub named but no space for it: handoff fails before the brief, and says how to start one', async () => {

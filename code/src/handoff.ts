@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CURSOR_RULE, renderBriefSection } from './brief.js';
+import { CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
@@ -306,13 +306,16 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
 /**
  * The coding agent this command runs inside, from what it sets for the commands it runs: Claude
  * Code sets `CLAUDECODE=1`; Codex sets `CODEX_THREAD_ID` (and `CODEX_SANDBOX`,
- * `CODEX_SANDBOX_NETWORK_DISABLED` when it runs a command in its sandbox). Undefined when neither
- * (a person's terminal) or both (one runs inside the other: no telling which asked).
+ * `CODEX_SANDBOX_NETWORK_DISABLED` when it runs a command in its sandbox); Gemini CLI sets
+ * `GEMINI_CLI=1` (its shell tool's documentation). Undefined when none (a person's terminal) or
+ * more than one (one runs inside another: no telling which asked).
  */
-export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | undefined {
-  const claude = env.CLAUDECODE === '1';
-  const codex = Boolean(env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED);
-  return claude === codex ? undefined : claude ? 'claude-code' : 'codex';
+export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | undefined {
+  const found: ('claude-code' | 'codex' | 'gemini')[] = [];
+  if (env.CLAUDECODE === '1') found.push('claude-code');
+  if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED) found.push('codex');
+  if (env.GEMINI_CLI === '1') found.push('gemini');
+  return found.length === 1 ? found[0] : undefined;
 }
 
 /**
@@ -322,6 +325,10 @@ export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code
 export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (format === 'cursor') {
     return `Next: open this folder in Cursor (or run cursor-agent in it) and start a new Agent chat: Cursor applies ${CURSOR_RULE} to every chat. Delete that file once the work is picked up.`;
+  }
+  if (format === 'gemini') {
+    if (callingAgent(env) === 'gemini') return 'The brief is in Gemini CLI\'s context files now: run /memory reload to load it into this session.';
+    return 'Next: start Gemini CLI in this folder: it loads the brief with its context files (/memory show lists them). Delete the file once the work is picked up.';
   }
   if (callingAgent(env)) return undefined;
   const [agent, file] = format === 'claude-code' ? ['Claude Code', 'CLAUDE.md'] : ['Codex', 'AGENTS.md'];
@@ -335,25 +342,120 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
  * later handoff's code state. A file of that name that git tracks is left alone (an error says so).
  */
 export async function writeCursorRule(repoDir: string, text: string): Promise<{ file: string; excluded: boolean }> {
-  const repo = (await maybe(repoDir, ['rev-parse', '--show-toplevel'])) || path.resolve(repoDir);
-  if ((await git(repo, ['ls-files', '--error-unmatch', '--', CURSOR_RULE], { okCodes: [1] })).code === 0) {
+  const repo = await topOf(repoDir);
+  if (await tracked(repo, CURSOR_RULE)) {
     throw new Error(`${CURSOR_RULE} is tracked by git in this repository; Baton does not overwrite it. The brief is printed below instead.`);
   }
   const file = path.join(repo, ...CURSOR_RULE.split('/'));
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
-  let excluded = (await git(repo, ['check-ignore', '-q', '--no-index', '--', CURSOR_RULE], { okCodes: [1, 128] })).code === 0;
-  if (!excluded) {
-    const where = await maybe(repo, ['rev-parse', '--git-path', 'info/exclude']);
-    if (where) {
-      const exclude = path.resolve(repo, where);
-      const had = await readFile(exclude, 'utf8').catch(() => '');
-      await mkdir(path.dirname(exclude), { recursive: true });
-      await appendFile(exclude, `${had && !had.endsWith('\n') ? '\n' : ''}# The handoff brief \`baton resume\` writes for Cursor (never committed)\n/${CURSOR_RULE}\n`);
-      excluded = true;
-    }
-  }
+  const excluded = await excludeFromGit(repo, CURSOR_RULE, 'The handoff brief `baton resume` writes for Cursor (never committed)');
   return { file, excluded };
+}
+
+const topOf = async (dir: string): Promise<string> => (await maybe(dir, ['rev-parse', '--show-toplevel'])) || path.resolve(dir);
+const tracked = async (repo: string, rel: string): Promise<boolean> => (await git(repo, ['ls-files', '--error-unmatch', '--', rel], { okCodes: [1, 128] })).code === 0;
+
+/**
+ * Keep a file Baton wrote out of git: its path (from the top of the checkout) goes into the
+ * repository's `info/exclude`, shared by its worktrees, unless git already ignores it. True when
+ * it is ignored now.
+ */
+async function excludeFromGit(repo: string, rel: string, why: string): Promise<boolean> {
+  if ((await git(repo, ['check-ignore', '-q', '--no-index', '--', rel], { okCodes: [1, 128] })).code === 0) return true;
+  const where = await maybe(repo, ['rev-parse', '--git-path', 'info/exclude']);
+  if (!where) return false;
+  const exclude = path.resolve(repo, where);
+  const had = await readFile(exclude, 'utf8').catch(() => '');
+  await mkdir(path.dirname(exclude), { recursive: true });
+  await appendFile(exclude, `${had && !had.endsWith('\n') ? '\n' : ''}# ${why}\n/${rel}\n`);
+  return true;
+}
+
+/** Gemini CLI's `context.fileName` from a settings file: the names, `null` when it sets none, `undefined` when the file cannot be read as JSON. */
+async function contextNames(file: string): Promise<string[] | null | undefined> {
+  let text: string;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch {
+    return null;
+  }
+  try {
+    const value = (JSON.parse(text) as { context?: { fileName?: unknown } })?.context?.fileName;
+    if (typeof value === 'string' && value.trim()) return [value.trim()];
+    if (Array.isArray(value)) {
+      const names = value.filter((v): v is string => typeof v === 'string' && v.trim() !== '').map((v) => v.trim());
+      return names.length ? names : null;
+    }
+    return null;
+  } catch {
+    return undefined; // comments or a typo: Baton does not touch it
+  }
+}
+
+export interface GeminiContextResult {
+  /** The file the brief is in. */
+  file: string;
+  /** How Gemini CLI finds it: as GEMINI.md, or through `context.fileName` in `.gemini/settings.json`. */
+  via: 'GEMINI.md' | 'settings';
+  /** Its path, and the settings file Baton made, are listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** The workspace settings file Baton changed or made (`via: "settings"`). */
+  settings?: string;
+  /** When the setting could not be added: what the person does instead. */
+  todo?: string;
+}
+
+/**
+ * Write the brief, in the Gemini CLI format, where Gemini CLI reads project context, and keep it
+ * out of git (`info/exclude`, as for Cursor). Gemini CLI's documentation: it loads its context
+ * files (`GEMINI.md`, or the names the `context.fileName` setting gives) from the folder it starts
+ * in up to the repository's top, with every prompt.
+ *
+ * - No GEMINI.md at the top (or one Baton wrote: its first line is {@link GEMINI_MARK}), and the
+ *   settings name GEMINI.md (the default): the brief is GEMINI.md.
+ * - Otherwise the repository's own GEMINI.md is left alone. The brief goes to
+ *   {@link GEMINI_BRIEF}, and that name is added to `context.fileName` in the workspace settings
+ *   (`.gemini/settings.json`, keeping the names already in effect there or in the user's
+ *   settings), made if missing. Settings git tracks, or that are not plain JSON, are not changed:
+ *   `todo` says what to add. Gemini CLI reads workspace settings only in a folder the person trusts.
+ */
+export async function writeGeminiContext(repoDir: string, text: string, env: NodeJS.ProcessEnv = process.env): Promise<GeminiContextResult> {
+  const repo = await topOf(repoDir);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const settingsRel = '.gemini/settings.json';
+  const settingsFile = path.join(repo, '.gemini', 'settings.json');
+  const userSettings = path.join(env.GEMINI_CLI_HOME || env.HOME || os.homedir(), '.gemini', 'settings.json');
+  const workspace = await contextNames(settingsFile);
+  const user = await contextNames(userSettings);
+  const inEffect = workspace || user || [GEMINI_CONTEXT];
+  const own = path.join(repo, GEMINI_CONTEXT);
+  const existing = await readFile(own, 'utf8').catch(() => undefined);
+  const ours = existing === undefined || existing.startsWith(GEMINI_MARK);
+  if (inEffect.includes(GEMINI_CONTEXT) && ours && !(await tracked(repo, GEMINI_CONTEXT))) {
+    await writeFile(own, body);
+    const excluded = await excludeFromGit(repo, GEMINI_CONTEXT, 'The handoff brief `baton resume` writes for Gemini CLI (never committed)');
+    return { file: own, via: 'GEMINI.md', excluded };
+  }
+  if (await tracked(repo, GEMINI_BRIEF)) {
+    throw new Error(`This repository has its own ${GEMINI_CONTEXT} and tracks a ${GEMINI_BRIEF}; Baton overwrites neither. The brief is printed below instead.`);
+  }
+  const file = path.join(repo, GEMINI_BRIEF);
+  await writeFile(file, body);
+  let excluded = await excludeFromGit(repo, GEMINI_BRIEF, 'The handoff brief `baton resume` writes for Gemini CLI (never committed)');
+  if (inEffect.includes(GEMINI_BRIEF)) return { file, via: 'settings', excluded };
+  const names = [...inEffect, GEMINI_BRIEF];
+  const todo = `add "${GEMINI_BRIEF}" to "context.fileName" in ${settingsRel} (e.g. "context": { "fileName": ${JSON.stringify(names)} }), or paste the brief into your first message`;
+  if (workspace === undefined || (await tracked(repo, settingsRel))) return { file, via: 'settings', excluded, todo };
+  let settings: Record<string, unknown> = {};
+  const made = workspace === null && !(await readFile(settingsFile, 'utf8').then(() => true, () => false));
+  if (!made) settings = JSON.parse(await readFile(settingsFile, 'utf8')) as Record<string, unknown>;
+  const context = settings.context && typeof settings.context === 'object' && !Array.isArray(settings.context) ? (settings.context as Record<string, unknown>) : {};
+  settings.context = { ...context, fileName: names };
+  await mkdir(path.dirname(settingsFile), { recursive: true });
+  await writeFile(settingsFile, `${JSON.stringify(settings, null, 2)}\n`);
+  if (made) excluded = (await excludeFromGit(repo, settingsRel, 'Gemini CLI settings `baton resume` made to load its handoff brief (never committed)')) && excluded;
+  return { file, via: 'settings', excluded, settings: settingsFile };
 }
 
 const AGENT_NAME = /^[A-Za-z0-9][\w.-]{0,39}$/;

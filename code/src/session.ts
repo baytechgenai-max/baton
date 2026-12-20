@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createReadStream, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -14,19 +15,25 @@ import { createInterface } from 'node:readline';
  * the `cursor-agent` CLI) keeps one transcript per chat under
  * `~/.cursor/projects/<folder>/agent-transcripts/<id>/<id>.jsonl`, where `<folder>` is the
  * workspace folder with each run of characters that are not letters or digits turned into one
- * `-` (none at the ends); the transcript itself does not name the folder.
+ * `-` (none at the ends); the transcript itself does not name the folder. Gemini CLI keeps one
+ * file per session under `~/.gemini/tmp/<project>/chats/` (`GEMINI_CLI_HOME` moves `~`), where
+ * `<project>` is the SHA-256 of the folder's path (older releases) or a short name kept in
+ * `~/.gemini/projects.json` and in that folder's `.project_root`; see {@link GeminiSession}.
  *
  * What is read, and nothing else:
  * - the user's prompts (typed text only; harness notes such as `<system-reminder>`, command
  *   output and Codex's environment context are skipped);
  * - the plan or todo list: Claude Code's `TodoWrite` (and `TaskCreate` / `TaskUpdate`), Codex's
- *   `update_plan`, Cursor's `CreatePlan` and `TodoWrite` (merged by todo id); the last state wins;
+ *   `update_plan`, Cursor's `CreatePlan` and `TodoWrite` (merged by todo id), Gemini CLI's
+ *   `write_todos`; the last state wins;
  * - which files the edit tools changed (paths only, never the text written), and the files its
  *   successful shell commands wrote, as far as the command line shows (`sed -i`, `> file`, ...);
  * - shell command lines and whether each run failed (the exit code only, never the output).
  *   Cursor's transcript holds no tool results at all: its commands are kept with their outcome
  *   marked as not recorded (never guessed), its edits are counted as made, and files its commands
- *   may have written are not read off the command line (git's list of uncommitted files has them);
+ *   may have written are not read off the command line (git's list of uncommitted files has them).
+ *   Gemini CLI keeps each command's output, and the exit code is read from its closing lines
+ *   (only the code, never the output); a run whose output was kept without them is "not recorded";
  * - questions the agent asked: `AskUserQuestion` (Cursor: `AskQuestion`) calls left unanswered,
  *   and question sentences in the agent's last message after the user's last prompt.
  * Never read into the brief: reasoning / thinking blocks, tool outputs, file contents, the
@@ -40,14 +47,15 @@ import { createInterface } from 'node:readline';
  * `exec_command_end`, `item_completed` with `UserMessage`, `CommandExecution`, `FileChange`,
  * `AgentMessage`); Cursor `{ role, message: { content: [text | tool_use] } }` lines and
  * `turn_ended`, with the tools `StrReplace`, `Write`, `ApplyPatch`, `Delete`, `Shell`, `TodoWrite`,
- * `CreatePlan` and `AskQuestion` (inputs as listed at {@link CursorSession}).
+ * `CreatePlan` and `AskQuestion` (inputs as listed at {@link CursorSession}); Gemini CLI's JSONL log
+ * and its older one-object `.json` files (as listed at {@link GeminiSession}).
  */
 
-export type SessionAgent = 'claude-code' | 'codex' | 'cursor';
+export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini';
 
-export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor'];
+export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini'];
 
-export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor' };
+export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI' };
 
 export type StepStatus = 'pending' | 'in_progress' | 'completed';
 
@@ -793,8 +801,298 @@ export class CursorSession {
   }
 }
 
-/** Parse a whole session held in memory (tests, small files). `cwd`: the folder a Cursor session ran in (its transcript does not say). */
+// ---------------------------------------------------------------------------------------------
+// Gemini CLI
+
+/** Why a Gemini CLI command's outcome is not in the brief: its output was kept without the closing lines (summarized or condensed), or no result came. */
+export const GEMINI_NO_EXIT = "Gemini CLI kept the command's output without its exit code, or the session ended while it ran";
+
+const GEMINI_EDIT = new Set(['write_file', 'replace']);
+const GEMINI_RUN = 'run_shell_command';
+const GEMINI_ENDED = new Set(['success', 'error', 'cancelled']);
+
+/** The text a Gemini CLI tool result carries: each part's `functionResponse.response.output` / `.error`, or `text`. */
+function geminiResultText(result: unknown): string {
+  const out: string[] = [];
+  const visit = (part: unknown): void => {
+    if (typeof part === 'string') return void out.push(part);
+    const p = obj(part);
+    if (typeof p.text === 'string') out.push(p.text);
+    const fr = obj(p.functionResponse);
+    if (typeof fr.response === 'string') out.push(fr.response);
+    const response = obj(fr.response);
+    if (typeof response.output === 'string') out.push(response.output);
+    if (typeof response.error === 'string') out.push(response.error);
+  };
+  if (Array.isArray(result)) result.forEach(visit);
+  else visit(result);
+  return out.join('\n');
+}
+
+/** Only the end of a command's output is needed (its closing lines); the rest is dropped as it is read. */
+const tail = (text: string): string => (text.length <= 2_000 ? text : text.slice(-2_000));
+
+/**
+ * How a Gemini CLI `run_shell_command` ended, from its output to the model: `Output: ...`, then
+ * the closing `Error:`, `Exit Code: N` (only when not 0; older releases always, `(none)` when
+ * there was none), `Signal:`, `Background PIDs:`, `Process Group PGID:` lines, wrapped in
+ * `<untrusted_context>` since 2026. `exit` from those closing lines only (a program printing
+ * "Exit Code: 3" mid-output does not count); output of Gemini CLI's shape with no `Exit Code`
+ * exited 0. `undefined` when the output is in no shape Gemini CLI writes (summarized before kept).
+ */
+export function geminiShellEnd(output: string): { exit?: number; failed: boolean; background?: boolean } | undefined {
+  let text = output.trim();
+  const wrapped = /^<untrusted_context[^>]*>\n?([\s\S]*?)\n?<\/untrusted_context>$/.exec(text);
+  if (wrapped) text = wrapped[1]!.trim();
+  const head = text.slice(0, 300);
+  if (/^Command (?:moved to background|is running in background)\b/.test(head)) return { failed: false, background: true };
+  if (/^Command was automatically cancelled because it exceeded the timeout\b/.test(head)) return { failed: true };
+  if (/^Command was cancelled by user\b/.test(head)) return undefined;
+  const shaped = /^(?:Output:|Command:|Output too large\. Showing first)/.test(head);
+  const fields = new Map<string, string>();
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = /^(Error|Exit Code|Signal|Background PIDs|Process Group PGID): ?(.*)$/.exec(lines[i]!.trimEnd());
+    if (!m) break;
+    if (!fields.has(m[1]!)) fields.set(m[1]!, m[2]!.trim());
+  }
+  const code = fields.get('Exit Code');
+  if (code !== undefined && /^-?\d+$/.test(code)) return { exit: Number(code), failed: Number(code) !== 0 };
+  const signal = fields.get('Signal');
+  if (signal && signal !== '(none)') return { failed: true };
+  if (!shaped) return undefined;
+  const error = fields.get('Error');
+  if ((error && error !== '(none)') || code === '(none)') return { failed: true };
+  return { exit: 0, failed: false };
+}
+
+interface GeminiCall {
+  name: string;
+  args: Record<string, unknown>;
+  status?: string;
+  /** A command's output (its end), from the first copy of the call that had a result. */
+  output?: string;
+  /** `resultDisplay` as text ("Command exited with code: N" when the output was not kept). */
+  display?: string;
+  created?: boolean;
+}
+
+/**
+ * Gemini CLI session, one record at a time ({@link line} for the JSONL log, or {@link record} for
+ * each object of an older one-JSON-object file; then {@link finish}). Its format is not
+ * documented; this follows Gemini CLI's own writer (`ChatRecordingService` in
+ * `@google/gemini-cli-core`, read from the published package):
+ *
+ *     { sessionId, projectHash, startTime, lastUpdated, kind? }                    the header
+ *     { id, timestamp, type: "user" | "gemini" | "info" | "error" | "warning", content, toolCalls? }
+ *     { $set: { lastUpdated | summary | ... } }   { $patch: { ... } }   { $rewindTo: <message id> }
+ *
+ * Older releases wrote the whole session as one object, `{ sessionId, projectHash, startTime,
+ * lastUpdated, messages: [...] }` (`session-*.json`). A message is written again, whole, each
+ * time it changes (a `gemini` message first with its tool calls scheduled, then with each call's
+ * `status`, `result` and `resultDisplay`): the last copy of a call wins, its first result is kept.
+ * Tool results also come back as a `user` message made only of `functionResponse` parts: that is
+ * not the person speaking. A rewind changes what the model sees next, not what already ran.
+ *
+ * Tools read: `write_file` `{ file_path, content }` and `replace` `{ file_path, ... }` (status
+ * `error` or `cancelled`: not applied; `resultDisplay.isNewFile` or "created" in the result: new);
+ * `run_shell_command` `{ command, is_background? }` with the outcome read from its output
+ * ({@link geminiShellEnd}): kept as passed or failed with the exit code, as "outcome not recorded"
+ * when Gemini CLI kept the output without it, left out when the call never ran (refused,
+ * cancelled); `write_todos` `{ todos: [{ description, status }] }` for the plan (cancelled dropped);
+ * `ask_user` `{ questions: [{ question, ... }] }` for questions, answered when its result holds
+ * answers. Reasoning (`thoughts`), outputs and file contents are never kept.
+ */
+export class GeminiSession {
+  readonly rec = emptyRecord('gemini');
+  private readonly calls = new Map<string, GeminiCall>();
+  /** Results sent back as `user` messages, by call id: used when the call itself kept none. */
+  private readonly responses = new Map<string, string>();
+  private asks: { id: string; questions: string[] }[] = [];
+  private anonymous = 0;
+  private lastAssistantText = '';
+  private readonly promptIds = new Set<string>();
+
+  constructor(cwd?: string) {
+    if (cwd) this.rec.cwd = cwd;
+  }
+
+  /** One JSONL line; false when it is not a JSON object. */
+  line(text: string): boolean {
+    let r: unknown;
+    try {
+      r = JSON.parse(text);
+    } catch {
+      return false;
+    }
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return false;
+    this.record(r as Record<string, unknown>);
+    return true;
+  }
+
+  record(r: Record<string, unknown>): void {
+    if (typeof r.$rewindTo === 'string') return;
+    if (r.$patch && typeof r.$patch === 'object') {
+      const patch = obj(r.$patch);
+      for (const update of [patch, ...(Array.isArray(patch.updates) ? (patch.updates as unknown[]) : [])]) {
+        for (const tc of Array.isArray(obj(update).toolCalls) ? (obj(update).toolCalls as unknown[]) : []) {
+          const id = str(obj(tc).id);
+          const call = id ? this.calls.get(id) : undefined;
+          // A later patch may mask a result; the first one the call had is kept.
+          if (call && call.output === undefined && call.name === GEMINI_RUN && 'result' in obj(tc)) {
+            const text = geminiResultText(obj(tc).result);
+            if (text) call.output = tail(text);
+          }
+        }
+      }
+      return;
+    }
+    if (r.$set && typeof r.$set === 'object') {
+      const set = obj(r.$set);
+      span(this.rec, time(set.lastUpdated));
+      if (Array.isArray(set.messages)) for (const m of set.messages as unknown[]) this.message(obj(m));
+      return;
+    }
+    if (typeof r.sessionId === 'string' && typeof r.projectHash === 'string') {
+      if (!this.rec.id) this.rec.id = r.sessionId;
+      span(this.rec, time(r.startTime));
+      span(this.rec, time(r.lastUpdated));
+      if (Array.isArray(r.messages)) for (const m of r.messages as unknown[]) this.message(obj(m));
+      return;
+    }
+    if (typeof r.id === 'string' && typeof r.type === 'string') this.message(r);
+  }
+
+  private message(m: Record<string, unknown>): void {
+    const at = time(m.timestamp);
+    if (m.type === 'user') {
+      const content = m.content;
+      if (Array.isArray(content) && content.length > 0 && content.every((p) => !!obj(p).functionResponse)) {
+        for (const part of content as unknown[]) {
+          const fr = obj(obj(part).functionResponse);
+          const id = str(fr.id);
+          if (id && !this.responses.has(id)) this.responses.set(id, tail(geminiResultText([part])));
+        }
+        return;
+      }
+      span(this.rec, at);
+      const raw = m.displayContent ?? content;
+      const words = (typeof raw === 'string' ? raw : Array.isArray(raw) ? (raw as unknown[]).map((p) => (typeof p === 'string' ? p : (str(obj(p).text) ?? ''))).join('') : (str(obj(raw).text) ?? '')).trim();
+      // Context Gemini CLI adds on its own (IDE state, hook output) is not the person.
+      if (words === '' || words.startsWith('<session_context>') || words.startsWith('<hook_context>')) return;
+      // The same message written again (it changed) is one prompt.
+      const id = str(m.id);
+      if (id && this.promptIds.has(id)) return;
+      if (id) this.promptIds.add(id);
+      // A slash command or `?` help is the person driving Gemini CLI, not a prompt.
+      if (/^[/?]/.test(words)) return;
+      const text = promptText(words);
+      if (text === undefined) return;
+      this.rec.prompts.push(text);
+      this.asks = [];
+      this.lastAssistantText = '';
+      return;
+    }
+    if (m.type !== 'gemini') return;
+    span(this.rec, at);
+    const said = typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? (m.content as unknown[]).map((p) => str(obj(p).text) ?? '').join('') : '';
+    // Its words, or, when it went on to call tools, what it said with them (often nothing).
+    if (said.trim() || (Array.isArray(m.toolCalls) && m.toolCalls.length > 0)) this.lastAssistantText = said;
+    if (!Array.isArray(m.toolCalls)) return;
+    for (const raw of m.toolCalls as unknown[]) {
+      const tc = obj(raw);
+      const id = str(tc.id) ?? `#${this.anonymous++}`;
+      let call = this.calls.get(id);
+      if (!call) {
+        call = { name: str(tc.name) ?? '', args: obj(tc.args) };
+        this.calls.set(id, call);
+        // The agent went on: whatever it asked before was answered (or set aside).
+        if (call.name !== 'ask_user') this.asks = [];
+        if (call.name === 'ask_user') {
+          const qs = (Array.isArray(call.args.questions) ? (call.args.questions as unknown[]) : []).flatMap((q) => (str(obj(q).question) ? [str(obj(q).question)!] : []));
+          if (qs.length) this.asks.push({ id, questions: qs });
+        }
+      }
+      if (typeof tc.status === 'string') call.status = tc.status;
+      span(this.rec, time(tc.timestamp));
+      if (call.output === undefined && tc.result != null) {
+        const text = geminiResultText(tc.result);
+        if (text) call.output = tail(text);
+      }
+      if (typeof tc.resultDisplay === 'string' && tc.resultDisplay !== '' && call.display === undefined) call.display = tail(tc.resultDisplay);
+      if (obj(tc.resultDisplay).isNewFile === true) call.created = true;
+    }
+  }
+
+  finish(): SessionRecord {
+    const rec = this.rec;
+    const base = rec.cwd ?? '.';
+    for (const [id, call] of this.calls) {
+      rec.toolCalls++;
+      const args = call.args;
+      if (GEMINI_EDIT.has(call.name)) {
+        const p = str(args.file_path) ?? str(args.absolute_path) ?? str(args.path);
+        // Refused, failed or cancelled: nothing was written. No status at all: the session ended first.
+        if (!p || call.status === 'error' || call.status === 'cancelled' || call.status === undefined || !GEMINI_ENDED.has(call.status)) continue;
+        const created = call.created || /\b(?:Successfully created and wrote to new file|Created new file):/.test(call.output ?? this.responses.get(id) ?? '');
+        const file = path.resolve(base, p);
+        const had = rec.files.get(file);
+        rec.files.set(file, had === 'created' || (had === undefined && created) ? 'created' : 'edited');
+      } else if (call.name === GEMINI_RUN) {
+        const command = str(args.command);
+        if (!command) continue;
+        if (call.status === 'cancelled') continue; // cancelled before or while it ran: not an outcome
+        const output = call.output ?? this.responses.get(id);
+        let end = output !== undefined ? geminiShellEnd(output) : undefined;
+        if (end === undefined && call.display) {
+          const m = /^Command exited with code: (-?\d+)\s*$/.exec(call.display.trim());
+          if (m) end = { exit: Number(m[1]), failed: Number(m[1]) !== 0 };
+        }
+        if (end === undefined) {
+          // A tool error with no shell output never ran (refused by policy, invalid, could not start).
+          if (call.status === 'error') continue;
+          rec.commands.push({ command, failed: false, unrecorded: true });
+        } else if (end.background || args.is_background === true) {
+          rec.commands.push({ command, failed: false, unrecorded: true });
+        } else {
+          rec.commands.push({ command, failed: end.failed, ...(end.exit !== undefined && end.failed ? { exit: end.exit } : {}) });
+        }
+      } else if (call.name === 'write_todos' && Array.isArray(args.todos)) {
+        rec.plan = (args.todos as unknown[]).flatMap((t) => {
+          const todo = obj(t);
+          const step = str(todo.description);
+          return step && todo.status !== 'cancelled' ? [{ step, status: stepStatus(todo.status) }] : [];
+        });
+        rec.planTool = 'write_todos';
+      }
+    }
+    addCommandFiles(rec);
+    // An `ask_user` whose result holds answers was answered ("User dismissed ..." was not).
+    const answered = (id: string): boolean => /"answers"\s*:\s*\{\s*"/.test(this.calls.get(id)?.output ?? this.responses.get(id) ?? '');
+    rec.questions = [...this.asks.filter((a) => !answered(a.id)).flatMap((a) => a.questions), ...questionsIn(this.lastAssistantText)].slice(-5);
+    return rec;
+  }
+}
+
+/** Parse a whole Gemini CLI session held in memory: a JSONL log, or one JSON object (older releases). */
+function parseGemini(text: string, cwd?: string): SessionRecord {
+  const parser = new GeminiSession(cwd);
+  let parsed = 0;
+  for (const line of text.split('\n')) if (line.trim() && parser.line(line)) parsed++;
+  if (parsed === 0) {
+    try {
+      const whole = JSON.parse(text) as unknown;
+      if (whole && typeof whole === 'object' && !Array.isArray(whole)) parser.record(whole as Record<string, unknown>);
+    } catch {
+      // not a session file
+    }
+  }
+  return parser.finish();
+}
+
+/** Parse a whole session held in memory (tests, small files). `cwd`: the folder a Cursor or Gemini CLI session ran in (its record does not say). */
 export function parseSession(agent: SessionAgent, text: string, cwd?: string): SessionRecord {
+  if (agent === 'gemini') return parseGemini(text, cwd);
   const parser = agent === 'claude-code' ? new ClaudeSession() : agent === 'codex' ? new CodexSession() : new CursorSession(cwd);
   for (const line of text.split('\n')) if (line.trim()) parser.line(line);
   return parser.finish();
@@ -834,6 +1132,81 @@ export function cursorDir(env: NodeJS.ProcessEnv = process.env): string {
 /** The project folder name Cursor files a workspace folder's transcripts under. */
 export function cursorFolderName(dir: string): string {
   return dir.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+/**
+ * Gemini CLI's data folders: `.gemini` in `$GEMINI_CLI_HOME` (Gemini CLI's own setting, which
+ * replaces the home folder) or the home folder, and `.cache/.gemini` there (where Gemini CLI keeps
+ * them under macOS's Seatbelt sandbox).
+ */
+export function geminiHomes(env: NodeJS.ProcessEnv = process.env): string[] {
+  const home = env.GEMINI_CLI_HOME || env.HOME || os.homedir();
+  return [path.join(home, '.gemini'), path.join(home, '.cache', '.gemini')];
+}
+
+/** The SHA-256 of a folder's path: Gemini CLI's `projectHash`, and the name older releases filed the folder's sessions under. */
+export function geminiProjectHash(dir: string): string {
+  return createHash('sha256').update(dir).digest('hex');
+}
+
+const samePath = (a: string, b: string): boolean => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+
+/**
+ * The folders under `<home>/tmp` holding the sessions of `roots` (one folder, by its aliases): named
+ * by the path's hash (older releases), by `projects.json` (`{ projects: { <path>: <name> } }`), or
+ * holding a `.project_root` file with the path.
+ */
+async function geminiProjectFolders(home: string, roots: string[]): Promise<string[]> {
+  const tmp = path.join(home, 'tmp');
+  const entries = await fs.readdir(tmp).catch(() => [] as string[]);
+  if (entries.length === 0) return [];
+  const names = new Set(roots.map(geminiProjectHash));
+  try {
+    const registry = obj(obj(JSON.parse(await fs.readFile(path.join(home, 'projects.json'), 'utf8'))).projects);
+    for (const [dir, name] of Object.entries(registry)) {
+      if (typeof name === 'string' && roots.some((r) => samePath(path.resolve(dir), r))) names.add(name);
+    }
+  } catch {
+    // no registry (older releases)
+  }
+  const found: string[] = [];
+  for (const entry of entries) {
+    if (names.has(entry)) {
+      found.push(path.join(tmp, entry));
+      continue;
+    }
+    const owner = (await fs.readFile(path.join(tmp, entry, '.project_root'), 'utf8').catch(() => '')).trim();
+    if (owner && roots.some((r) => samePath(path.resolve(owner), r))) found.push(path.join(tmp, entry));
+  }
+  return found;
+}
+
+/**
+ * Whether a file is a Gemini CLI session: its first line is the `{ sessionId, projectHash }`
+ * header, or (an older release's file) it is one JSON object with those keys.
+ */
+async function isGeminiFile(file: string): Promise<{ id?: string } | null> {
+  let handle: fs.FileHandle | undefined;
+  try {
+    handle = await fs.open(file, 'r');
+    const buf = Buffer.alloc(64 * 1024);
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+    const text = buf.subarray(0, bytesRead).toString('utf8');
+    const newline = text.indexOf('\n');
+    try {
+      const first = obj(JSON.parse(newline >= 0 ? text.slice(0, newline) : text));
+      if (typeof first.sessionId === 'string' && typeof first.projectHash === 'string') return { id: first.sessionId };
+    } catch {
+      // an older file, pretty-printed over many lines
+    }
+    if (!/^\s*\{/.test(text) || !/"projectHash"\s*:/.test(text)) return null;
+    const id = /"sessionId"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(text)?.[1];
+    return id !== undefined ? { id: JSON.parse(`"${id}"`) as string } : null;
+  } catch {
+    return null;
+  } finally {
+    await handle?.close();
+  }
 }
 
 /** Whether a file's first line is a Cursor transcript line: `{ role, message }` with no `type` (Claude Code's all carry one), or `turn_ended`. */
@@ -937,10 +1310,10 @@ async function jsonlFiles(dir: string, depth: number, out: string[] = []): Promi
 const MAX_CODEX_HEADS = 2000;
 
 /**
- * The Claude Code, Codex and Cursor sessions that ran in `root` or a folder inside it, newest first.
- * Codex sub-agents' rollouts and Claude Code's and Cursor's sub-agent transcripts are not listed.
- * Cursor's transcripts do not name their folder, so only those filed under `root` itself are
- * found (a Cursor workspace opened on a folder inside the repository is not).
+ * The Claude Code, Codex, Cursor and Gemini CLI sessions that ran in `root` or a folder inside it,
+ * newest first. Sub-agents' records are not listed. Cursor's and Gemini CLI's records do not name
+ * their folder (Gemini CLI's only its hash), so only those filed under `root` itself are found (a
+ * Cursor workspace or a Gemini CLI session started in a folder inside the repository is not).
  */
 export async function findSessions(root: string | string[], env: NodeJS.ProcessEnv = process.env): Promise<SessionFile[]> {
   const roots = folderAliases(root);
@@ -1004,20 +1377,45 @@ export async function findSessions(root: string | string[], env: NodeJS.ProcessE
       if (modified !== null) found.push({ agent: 'cursor', id, file, modified, cwd: root });
     }
   }
+
+  // Gemini CLI: <home>/tmp/<project>/chats/session-*.json(l), <project> found by hash, projects.json
+  // or .project_root. Sub-agents' sessions (chats/<session id>/) are not the session's own.
+  const here = path.resolve(Array.isArray(root) ? root[0]! : root);
+  for (const home of geminiHomes(env)) {
+    for (const project of await geminiProjectFolders(home, roots)) {
+      const chats = path.join(project, 'chats');
+      const files = new Set((await fs.readdir(chats).catch(() => [] as string[])).filter((f) => /^session-.+\.jsonl?$/.test(f)));
+      for (const name of files) {
+        // Resuming an older session copies it to `<name>.jsonl`, which goes on: that copy is the one.
+        if (name.endsWith('.json') && files.has(`${name}l`)) continue;
+        const file = path.join(chats, name);
+        if (seen.has(file)) continue;
+        seen.add(file);
+        const modified = await stamp(file);
+        if (modified === null) continue;
+        const id = (await isGeminiFile(file))?.id ?? name.replace(/^session-/, '').replace(/\.jsonl?$/, '');
+        found.push({ agent: 'gemini', id, file, modified, cwd: here });
+      }
+    }
+  }
   return found.sort((a, b) => b.modified - a.modified);
 }
 
 /**
- * Pick a session: `latest` (or nothing) = the newest; `claude-code` / `codex` / `cursor` = that
- * agent's newest; a path to a `.jsonl` file; or an id, or an id prefix of at least 4 characters.
+ * Pick a session: `latest` (or nothing) = the newest; `claude-code` / `codex` / `cursor` / `gemini`
+ * = that agent's newest; a path to a `.jsonl` file (or a Gemini CLI `.json` one); or an id, or an
+ * id prefix of at least 4 characters.
  */
 export async function pickSession(sessions: SessionFile[], wanted: string | undefined, root: string): Promise<SessionFile> {
   // `root` only names the folder in messages.
   const w = (wanted ?? 'latest').trim();
-  if (w.endsWith('.jsonl')) {
+  if (w.endsWith('.jsonl') || w.endsWith('.json')) {
     const file = path.resolve(w);
     const info = await fs.stat(file).catch(() => null);
     if (!info?.isFile()) throw new Error(`Session file not found: ${file}`);
+    const gemini = await isGeminiFile(file);
+    if (gemini) return { agent: 'gemini', id: gemini.id ?? path.basename(file).replace(/\.jsonl?$/, ''), file, modified: info.mtimeMs, cwd: path.resolve(root) };
+    if (w.endsWith('.json')) throw new Error(`${file} is not a Gemini CLI session (the one agent that keeps sessions as .json files).`);
     const h = await head(file);
     if (!h && (await isCursorFile(file))) return { agent: 'cursor', id: path.basename(file, '.jsonl'), file, modified: info.mtimeMs, cwd: path.resolve(root) };
     return { agent: h?.codex ? 'codex' : 'claude-code', id: h?.id ?? path.basename(file, '.jsonl'), file, modified: info.mtimeMs };
@@ -1026,8 +1424,8 @@ export async function pickSession(sessions: SessionFile[], wanted: string | unde
   const pool = agent ? sessions.filter((s) => s.agent === agent) : sessions;
   if (pool.length === 0) {
     throw new Error(
-      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex or Cursor'} session found for ${path.basename(root)}. ` +
-        'Sessions are read from ~/.claude/projects, ~/.codex/sessions and ~/.cursor/projects (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file>.',
+      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor or Gemini CLI'} session found for ${path.basename(root)}. ` +
+        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects and ~/.gemini/tmp (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, or a Gemini CLI .json one>.',
     );
   }
   if (w === 'latest' || agent) return pool[0]!;
@@ -1039,6 +1437,26 @@ export async function pickSession(sessions: SessionFile[], wanted: string | unde
 
 /** Read a session file, one line at a time (transcripts reach hundreds of MB). */
 export async function readSession(session: SessionFile): Promise<SessionRecord> {
+  if (session.agent === 'gemini') {
+    const parser = new GeminiSession(session.cwd);
+    let parsed = 0;
+    // An older release's session is one JSON object, often over many lines: read whole.
+    if (!session.file.endsWith('.json')) {
+      const lines = createInterface({ input: createReadStream(session.file, { encoding: 'utf8' }), crlfDelay: Infinity });
+      for await (const line of lines) if (line.trim() && parser.line(line)) parsed++;
+    }
+    if (parsed === 0) {
+      try {
+        const whole = obj(JSON.parse(await fs.readFile(session.file, 'utf8')));
+        parser.record(whole);
+      } catch {
+        // not a session file: an empty record
+      }
+    }
+    const rec = parser.finish();
+    rec.id ||= session.id;
+    return rec;
+  }
   const parser = session.agent === 'claude-code' ? new ClaudeSession() : session.agent === 'codex' ? new CodexSession() : new CursorSession(session.cwd);
   const lines = createInterface({ input: createReadStream(session.file, { encoding: 'utf8' }), crlfDelay: Infinity });
   for await (const line of lines) if (line) parser.line(line);

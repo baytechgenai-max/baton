@@ -82,6 +82,7 @@ try {
     CLAUDE_CONFIG_DIR: path.join(sandbox, 'claude'),
     CODEX_HOME: path.join(sandbox, 'codex'),
     BATON_CURSOR_DIR: path.join(sandbox, 'cursor'),
+    GEMINI_CLI_HOME: path.join(sandbox, 'gemini'),
     GIT_CONFIG_GLOBAL: path.join(sandbox, 'gitconfig'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'alice',
@@ -91,7 +92,7 @@ try {
   };
   // No hub is set up for story 1 (no BATON_HUB, no saved config); the agent is read from the session
   // and from who runs `resume`, not from the shell this runs in.
-  for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED']) delete env[name];
+  for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI']) delete env[name];
   const exec = (file, args, cwd, extra = {}) =>
     new Promise((resolve) => {
       execFile(file, args, { cwd, env: { ...env, ...extra }, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {

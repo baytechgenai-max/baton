@@ -15,10 +15,15 @@
 //   6. baton handoff --from-session cursor ... the Cursor chat, named explicitly: sent as <you>/cursor, for Codex
 //   7. baton resume                            Codex, in the same folder: commands marked "outcome not recorded by Cursor"
 //   8. baton handoff --from-session codex --to cursor, then baton resume: the brief written as a Cursor project rule
+// and Gemini CLI, in both of its session shapes (under the sandbox's GEMINI_CLI_HOME):
+//   9. baton handoff --from-session gemini --to claude-code   an older release's one-object .json session: <you>/gemini
+//  10. baton resume                            Claude Code: Gemini CLI's commands with their exit codes
+//  11. baton handoff --from-session codex --to gemini, then baton resume: the brief written as GEMINI.md, kept out of git
+//  12. baton handoff --from-session, then baton resume   a current release's JSONL session, the newest: to Codex
 // Then a teammate's machine, which needs a hub: `baton up --local` on a free port stands in for it,
-//   9. baton handoff --from-session codex ...  now published to the hub's space
-//  10. baton resume handoff/main               in a separate clone (another machine): rebuilt
-// Nothing touches your ~/.baton, ~/.claude, ~/.codex, ~/.cursor or git config, and nothing listens beyond 127.0.0.1.
+//  13. baton handoff --from-session codex ...  now published to the hub's space
+//  14. baton resume handoff/main               in a separate clone (another machine): rebuilt
+// Nothing touches your ~/.baton, ~/.claude, ~/.codex, ~/.cursor, ~/.gemini or git config, and nothing listens beyond 127.0.0.1.
 //
 //   npm run build && npm run try          (add -- --keep to keep the sandbox and print its path)
 //   node infra/try-handoff.mjs --cli <cli.js>   the same with another build of `baton`, such as the one
@@ -28,7 +33,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeClaudeSession, writeCodexRollout, writeCursorSession } from './synthetic-sessions.mjs';
+import { writeClaudeSession, writeCodexRollout, writeCursorSession, writeGeminiSession } from './synthetic-sessions.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cliAt = process.argv.indexOf('--cli');
@@ -44,6 +49,8 @@ const env = {
   CODEX_HOME: path.join(sandbox, 'codex'),
   // Where Baton looks for Cursor's transcripts instead of ~/.cursor.
   BATON_CURSOR_DIR: path.join(sandbox, 'cursor'),
+  // Gemini CLI's own setting: its sessions are under $GEMINI_CLI_HOME/.gemini instead of ~/.gemini.
+  GEMINI_CLI_HOME: path.join(sandbox, 'gemini'),
   // A scratch identity for the scratch project's commits; your own git config is not read or changed.
   GIT_CONFIG_GLOBAL: path.join(sandbox, 'gitconfig'),
   GIT_CONFIG_NOSYSTEM: '1',
@@ -52,9 +59,9 @@ const env = {
   GIT_COMMITTER_NAME: 'You',
   GIT_COMMITTER_EMAIL: 'you@example.invalid',
 };
-// BATON_* would point at your own hub; CLAUDECODE / CODEX_* say which agent runs the command (when you
-// run this inside one), and the try plays both agents itself.
-for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED']) delete env[name];
+// BATON_* would point at your own hub; CLAUDECODE / CODEX_* / GEMINI_CLI say which agent runs the command
+// (when you run this inside one), and the try plays every agent itself.
+for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI']) delete env[name];
 
 let hub;
 async function cleanup() {
@@ -166,6 +173,41 @@ try {
     throw new Error('The Cursor rule is not where Cursor reads it, or git sees it.');
   }
 
+  // Gemini CLI: first a session as releases before 2026 kept it (one JSON object, in a folder named by the path's hash).
+  await writeFile(path.join(project, 'NOTES.md'), 'GREETING overrides the default greeting; an empty one prints nothing.\n');
+  await writeGeminiSession(env.GEMINI_CLI_HOME, project, 'json');
+  console.log(`\n   (Gemini CLI works on in ${path.basename(project)}/: it notes the empty GREETING case in NOTES.md and runs the test; an older release, so its session is one .json file.)`);
+  await baton(
+    '9. Gemini CLI stops. `--from-session gemini` names it; Gemini CLI kept each command\'s output, so the exit codes are known:',
+    ['handoff', '--from-session', 'gemini', '--to', 'claude-code', '--yes', '-m', 'Over to Claude Code: decide the empty GREETING case.'],
+    project,
+    /handoff\/main v5 .* by \S+\/gemini@\S+ .*\| to: claude-code/,
+    { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' },
+  );
+  await baton(
+    '10. Claude Code, in the same folder:',
+    ['resume'],
+    project,
+    /in place[\s\S]*as \S+\/claude-code@[\s\S]*# CLAUDE\.md: handoff from a Gemini CLI session[\s\S]*\[x\] Note the empty GREETING case in NOTES\.md\n- \[ \] Make an empty GREETING fall back to hello \(in progress\)[\s\S]*`NOTES\.md` \(edited\)[\s\S]*- `GREETING= node test\.js` \(exit 1\)[\s\S]*Should it fall back to hello, or print an empty line\?/,
+  );
+  await baton('11. And to Gemini CLI: hand the Codex session over by name, to Gemini CLI:', ['handoff', '--from-session', 'codex', '--to', 'gemini', '--yes', '-m', 'Over to Gemini CLI.'], project, /handoff\/main v6 .* by \S+\/codex@\S+ .*\| to: gemini/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+  await baton('    Gemini CLI, in the same folder (or `baton resume --agent gemini`): the brief goes where Gemini CLI reads project context', ['resume'], project, /as \S+\/gemini@[\s\S]*Brief written to GEMINI\.md for Gemini CLI[\s\S]*# GEMINI\.md: handoff from a Codex session/, { headOnly: 6, then: 'the brief itself, as written to GEMINI.md' });
+  const geminiMd = await readFile(path.join(project, 'GEMINI.md'), 'utf8');
+  if (!geminiMd.startsWith('<!-- baton-handoff:') || (await git(project, 'status', '--porcelain')).includes('GEMINI.md')) {
+    throw new Error('GEMINI.md is not where Gemini CLI reads it, or git sees it.');
+  }
+  // Then a current release's session: a JSONL log, in a folder named in ~/.gemini/projects.json.
+  await writeFile(path.join(project, 'greet.js'), "export const greeting = () => process.env.GREETING || 'hello';\n");
+  await writeGeminiSession(env.GEMINI_CLI_HOME, project, 'jsonl');
+  console.log(`\n   (Gemini CLI, a current release, works on with that brief: greet.js falls back to hello; its session is a JSONL log now.)`);
+  await baton('12. Gemini CLI stops; the newest session is its own, so plain --from-session takes it (to Codex by default):', ['handoff', '--from-session', '--yes', '-m', 'Over to Codex: test.js still expects the empty string.'], project, /handoff\/main v7 .* by \S+\/gemini@\S+ .*\| to: codex/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+  await baton(
+    '    Codex, in the same folder:',
+    ['resume'],
+    project,
+    /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from a Gemini CLI session[\s\S]*1\. \[in_progress\] Make an empty GREETING fall back to hello[\s\S]*`greet\.js` \(edited\)[\s\S]*- `GREETING= node test\.js` \(exit 1\)[\s\S]*- `npm run e2e` \(outcome not recorded by Gemini CLI\)[\s\S]*Should test\.js change too\?/,
+  );
+
   // A teammate's machine needs a hub. `baton up --local` (this machine only) stands in for `baton up`.
   console.log('\nFor a teammate or another machine you need a hub; you would leave this running in another terminal\n(`baton up` for the LAN; here `--local`, so nothing listens beyond 127.0.0.1):\n  $ baton up --local');
   hub = spawn(process.execPath, [cli, 'up', '--local', '--port', '0', '--mcp-port', '0', '--data', path.join(sandbox, 'hub'), '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -188,24 +230,25 @@ try {
     });
   });
   console.log(indent(`Baton is up: space "${info.space.name}", hub ${info.localHub}, saved as the default, so handoffs now go there.`));
-  await baton('9. With a hub set up, the same command publishes to the space:', ['handoff', '--from-session', 'codex', '--yes', '-m', 'For a teammate: the empty GREETING case is still open.'], project, /Handed off: handoff\/main v1 .* by \S+\/codex@/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4; the brief preview printed first is left out here' });
+  await baton('13. With a hub set up, the same command publishes to the space:', ['handoff', '--from-session', 'codex', '--yes', '-m', 'For a teammate: the empty GREETING case is still open.'], project, /Handed off: handoff\/main v1 .* by \S+\/codex@/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4; the brief preview printed first is left out here' });
   const clone = path.join(sandbox, 'greeter-teammate');
   await git(sandbox, 'clone', '--quiet', origin, clone);
-  await baton(`10. In a separate clone (as on a teammate's machine), ${path.basename(clone)}/:`, ['resume', name], clone, /Resumed [\s\S]*matches the sender's byte for byte[\s\S]*Acknowledged as/, { headOnly: 5, then: 'the CLAUDE.md brief, as in step 5' });
+  await baton(`14. In a separate clone (as on a teammate's machine), ${path.basename(clone)}/:`, ['resume', name], clone, /Resumed [\s\S]*matches the sender's byte for byte[\s\S]*Acknowledged as/, { headOnly: 5, then: 'the CLAUDE.md brief, as in step 5' });
 
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
   console.log(
     [
       '',
-      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
+      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor, Gemini CLI to Claude Code, Codex to Gemini CLI and Gemini CLI to Codex with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
       '',
       'Your turn, with your own project (after `npm link -w code` puts baton and baton-mcp on your PATH;',
       `without it, run alias baton="node '${cli}'" in each terminal, or type that path;`,
       "with no checkout at all: alias baton='npx -y github:baytechgenai-max/baton#main'):",
       '  in the folder Claude Code worked in:       baton handoff --from-session',
       '  Codex, in the same folder or a worktree:   baton resume',
-      '  and back: the same two commands; the newest session (Claude Code, Codex or Cursor) is the one handed off,',
-      '  or name it: --from-session cursor (or claude-code, codex). Cursor picks up with: baton resume --agent cursor',
+      '  and back: the same two commands; the newest session (Claude Code, Codex, Cursor or Gemini CLI) is the one handed off,',
+      '  or name it: --from-session cursor (or claude-code, codex, gemini). Cursor and Gemini CLI pick up with:',
+      '  baton resume --agent cursor (or --agent gemini)',
       '  For a teammate\'s machine: `baton up --for <name>` once, then the same two commands.',
     ].join('\n'),
   );

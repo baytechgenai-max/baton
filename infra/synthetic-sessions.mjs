@@ -1,6 +1,7 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
-// Codex rollout and a Cursor agent transcript, written where those agents keep them (under a
-// sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME and BATON_CURSOR_DIR), in the shapes the real agents write
+// Codex rollout, a Cursor agent transcript and Gemini CLI sessions (both of its shapes), written where
+// those agents keep them (under a sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR and
+// GEMINI_CLI_HOME), in the shapes the real agents write
 // (see code/test/session-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
 // it reads a real session.
 //
@@ -143,4 +144,72 @@ export async function writeCursorSession(cursorDir, cwd) {
   const dir = path.join(cursorDir, 'projects', project, 'agent-transcripts', id);
   await mkdir(dir, { recursive: true });
   await writeFile(path.join(dir, `${id}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+}
+
+/**
+ * A short Gemini CLI session for `cwd` under `geminiHome` (what GEMINI_CLI_HOME points at; Gemini CLI's
+ * own is the home folder), filed as Gemini CLI files them: .gemini/tmp/<project>/chats/session-*.
+ * `shape`:
+ * - 'json': as releases before 2026 wrote it, one JSON object per session (session-*.json) in a folder
+ *   named by the SHA-256 of the folder's path; the shell tool's output always ends with "Exit Code: N";
+ * - 'jsonl': as current releases write it (see geminiSession in code/test/session-fixtures.ts), a
+ *   JSONL log (header, messages written again whole as their tool calls end, $set records) in a folder
+ *   with a short name kept in .gemini/projects.json and in its .project_root; "Exit Code" only when not 0.
+ * The 'json' one documents GREETING and finds the empty case fails; the 'jsonl' one fixes it.
+ */
+export async function writeGeminiSession(geminiHome, cwd, shape) {
+  const { createHash } = await import('node:crypto');
+  const id = shape === 'json' ? '4d6e8fa0-2b3c-4d5e-8f60-7a8b9c0d1e2f' : '5e7f9a1b-3c4d-4e5f-8a6b-7c8d9e0f1a2b';
+  let t = Date.now() - (shape === 'json' ? 3 : 1) * 60_000;
+  const at = () => new Date((t += 3000)).toISOString();
+  const response = (cid, name, output) => [{ functionResponse: { id: cid, name, response: { output } } }];
+  const call = (cid, name, args, output, extra = {}) => ({ id: cid, name, args, status: 'success', timestamp: at(), result: response(cid, name, output), ...extra });
+  const gemini = path.join(geminiHome, '.gemini');
+  let folder;
+  if (shape === 'json') {
+    const ran = (command, code) => `Command: ${command}\nDirectory: (root)\nOutput: \nError: (none)\nExit Code: ${code}\nSignal: (none)\nBackground PIDs: (none)\nProcess Group PGID: 4100`;
+    folder = path.join(gemini, 'tmp', createHash('sha256').update(cwd).digest('hex'));
+    const session = {
+      sessionId: id,
+      projectHash: createHash('sha256').update(cwd).digest('hex'),
+      startTime: at(),
+      lastUpdated: at(),
+      messages: [
+        { id: 'm1', timestamp: at(), type: 'user', content: 'Check what an empty GREETING does and write it down in NOTES.md.' },
+        { id: 'm2', timestamp: at(), type: 'gemini', content: 'Writing it down first.', toolCalls: [call('c1', 'write_todos', { todos: [{ description: 'Note the empty GREETING case in NOTES.md', status: 'completed' }, { description: 'Make an empty GREETING fall back to hello', status: 'in_progress' }] }, 'ok')] },
+        { id: 'm3', timestamp: at(), type: 'gemini', content: '', toolCalls: [call('c2', 'replace', { file_path: path.join(cwd, 'NOTES.md'), old_string: 'greeting.', new_string: 'greeting; an empty one prints nothing.' }, 'Successfully modified file')] },
+        { id: 'm4', timestamp: at(), type: 'gemini', content: '', toolCalls: [call('c3', 'run_shell_command', { command: 'GREETING= node test.js' }, ran('GREETING= node test.js', 1))] },
+        { id: 'm5', timestamp: at(), type: 'gemini', content: 'An empty GREETING still fails test.js. Should it fall back to hello, or print an empty line?' },
+      ],
+    };
+    session.lastUpdated = at();
+    await mkdir(path.join(folder, 'chats'), { recursive: true });
+    const file = path.join(folder, 'chats', `session-${session.startTime.slice(0, 16).replace(/:/g, '-')}-${id.slice(0, 8)}.json`);
+    await writeFile(file, JSON.stringify(session, null, 2) + '\n');
+    return file;
+  }
+  const shell = (out, code) => `<untrusted_context>\nOutput: ${out}\n${code ? `Exit Code: ${code}\n` : ''}Process Group PGID: 4200\n</untrusted_context>`;
+  const name = path.basename(cwd);
+  folder = path.join(gemini, 'tmp', name);
+  const lines = [{ sessionId: id, projectHash: createHash('sha256').update(cwd).digest('hex'), startTime: at(), lastUpdated: at(), kind: 'main' }];
+  lines.push({ id: 'u1', timestamp: at(), type: 'user', content: [{ text: 'An empty GREETING should fall back to hello. Make test.js pass both ways.' }] });
+  /** A gemini message, written with its call scheduled and again once it ended, as Gemini CLI writes it. */
+  const turn = (mid, c, content = '') => {
+    const { status, result, resultDisplay, ...scheduled } = c;
+    lines.push({ id: mid, timestamp: c.timestamp, type: 'gemini', content, toolCalls: [{ ...scheduled, status: 'scheduled' }] });
+    lines.push({ id: mid, timestamp: c.timestamp, type: 'gemini', content, toolCalls: [c] });
+    lines.push({ $set: { lastUpdated: at() } });
+  };
+  turn('g1', call('t1', 'write_todos', { todos: [{ description: 'Make an empty GREETING fall back to hello', status: 'in_progress' }, { description: 'Run test.js with and without GREETING', status: 'pending' }] }, 'ok'), 'Updating greet.js.');
+  turn('g2', call('t2', 'replace', { file_path: path.join(cwd, 'greet.js'), old_string: "process.env.GREETING ?? 'hello'", new_string: "process.env.GREETING || 'hello'" }, 'Successfully modified file', { resultDisplay: { fileDiff: "@@\n-x\n+y", isNewFile: false } }));
+  turn('g3', call('t3', 'run_shell_command', { command: 'node test.js' }, shell('', 0)));
+  turn('g4', call('t4', 'run_shell_command', { command: 'GREETING= node test.js' }, shell('', 1)));
+  turn('g5', call('t5', 'run_shell_command', { command: 'npm run e2e' }, 'The e2e run printed a long log; summarized: some steps were skipped.'));
+  lines.push({ id: 'g6', timestamp: at(), type: 'gemini', content: 'greet.js falls back to hello now, but test.js still expects the empty string. Should test.js change too?' });
+  await mkdir(path.join(folder, 'chats'), { recursive: true });
+  await writeFile(path.join(folder, '.project_root'), cwd);
+  await writeFile(path.join(gemini, 'projects.json'), JSON.stringify({ projects: { [cwd]: name } }, null, 2) + '\n');
+  const file = path.join(folder, 'chats', `session-${lines[0].startTime.slice(0, 16).replace(/:/g, '-')}-${id.slice(0, 8)}.jsonl`);
+  await writeFile(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  return file;
 }

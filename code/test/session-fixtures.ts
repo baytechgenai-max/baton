@@ -277,3 +277,147 @@ export async function writeCursor(cursorDir: string, cwd: string, id: string, te
   await writeFile(file, text);
   return file;
 }
+
+/**
+ * A Gemini CLI session as current releases write it (the JSONL log of `ChatRecordingService` in
+ * `@google/gemini-cli-core`): the header, `user` and `gemini` messages, each `gemini` message
+ * written again whole as its tool calls end (status, `result`, `resultDisplay`), tool results also
+ * sent back as a `user` message of `functionResponse` parts, `$set`, `$patch` (a masked result)
+ * and `$rewindTo` records. The shell tool's output closes with `Exit Code: N` only when not 0.
+ */
+export function geminiSession(cwd: string, id = 'eeee1111-2222-4333-8444-955556666777'): string {
+  let t = Date.parse('2026-12-19T13:00:00.000Z');
+  const at = () => new Date((t += 1000)).toISOString();
+  const file = (rel: string) => path.join(cwd, rel);
+  const shell = (out: string) => `<untrusted_context>\nOutput: ${out}\n</untrusted_context>`;
+  const response = (cid: string, name: string, output: string) => ({ functionResponse: { id: cid, name, response: { output } } });
+  const lines: unknown[] = [{ sessionId: id, projectHash: 'f'.repeat(64), startTime: at(), lastUpdated: at(), kind: 'main' }];
+  let n = 0;
+  /** One `gemini` message: written with its calls scheduled, then again with how each ended. */
+  const turn = (calls: { name: string; args: Record<string, unknown>; status: string; output?: string; display?: unknown }[], content = '') => {
+    const mid = `g${++n}`;
+    const when = at();
+    const ids = calls.map((c, i) => `${c.name}_${Date.parse(when)}_${i}`);
+    const base = { id: mid, timestamp: when, type: 'gemini', content, thoughts: [{ subject: 'Plan', description: 'LEAK-REASONING', timestamp: when }], model: 'gemini-x' };
+    lines.push({ ...base, toolCalls: calls.map((c, i) => ({ id: ids[i], name: c.name, args: c.args, status: 'scheduled', timestamp: when })) });
+    const ended = at();
+    lines.push({
+      ...base,
+      toolCalls: calls.map((c, i) => ({
+        id: ids[i],
+        name: c.name,
+        args: c.args,
+        status: c.status,
+        timestamp: ended,
+        ...(c.output !== undefined ? { result: [response(ids[i]!, c.name, c.output)] } : {}),
+        ...(c.display !== undefined ? { resultDisplay: c.display } : {}),
+      })),
+    });
+    lines.push({ $set: { lastUpdated: ended } });
+    return ids;
+  };
+  const user = (text: string) => lines.push({ id: `u${++n}`, timestamp: at(), type: 'user', content: [{ text }] });
+  user('Make the retry count configurable with RETRIES and keep the tests green.');
+  lines.push({ id: `u${++n}`, timestamp: at(), type: 'user', content: [{ text: '<session_context>LEAK-REMINDER</session_context>' }] });
+  turn(
+    [
+      {
+        name: 'write_todos',
+        status: 'success',
+        output: 'LEAK-TOOL-OUTPUT',
+        args: {
+          todos: [
+            { description: 'Read RETRIES in src/retry.js', status: 'completed' },
+            { description: 'Update the retry tests', status: 'in_progress' },
+            { description: 'Document RETRIES in the README', status: 'pending' },
+            { description: 'Drop the old --retries flag', status: 'cancelled' },
+          ],
+        },
+      },
+    ],
+    'LEAK-AGENT-CHATTER: a plan first.',
+  );
+  turn([{ name: 'replace', status: 'success', args: { file_path: file('src/retry.js'), old_string: 'LEAK-FILE-BODY', new_string: 'LEAK-FILE-BODY 2' }, output: 'Successfully modified file', display: { fileDiff: '@@\n-LEAK-FILE-BODY\n+LEAK-FILE-BODY 2', isNewFile: false } }]);
+  turn([{ name: 'write_file', status: 'success', args: { file_path: file('src/config.js'), content: 'LEAK-FILE-BODY' }, output: `Successfully created and wrote to new file: ${file('src/config.js')}.`, display: { fileDiff: '@@\n+LEAK-FILE-BODY', isNewFile: true } }]);
+  turn([{ name: 'replace', status: 'error', args: { file_path: file('src/missing.js'), old_string: 'a', new_string: 'b' }, output: 'File not found' }]);
+  turn([{ name: 'write_file', status: 'success', args: { file_path: '/elsewhere/notes.txt', content: 'LEAK-FILE-BODY' }, output: 'ok' }]);
+  const [testRun] = turn([{ name: 'run_shell_command', status: 'success', args: { command: 'npm test', description: 'Run the tests' }, output: shell('LEAK-TOOL-OUTPUT\nTests: 1 failed, 4 passed\nExit Code: 1\nProcess Group PGID: 4242'), display: 'LEAK-TOOL-OUTPUT' }]);
+  // An older release's closing lines, and the result kept only in the `user` message that sent it back.
+  const [lint] = turn([{ name: 'run_shell_command', status: 'success', args: { command: 'npm run lint' } }]);
+  lines.push({ id: `r${++n}`, timestamp: at(), type: 'user', content: [response(lint!, 'run_shell_command', 'Command: npm run lint\nDirectory: (root)\nOutput: LEAK-TOOL-OUTPUT\nError: (none)\nExit Code: 2\nSignal: (none)\nBackground PIDs: (none)\nProcess Group PGID: 77')] });
+  turn([{ name: 'run_shell_command', status: 'success', args: { command: 'export API_TOKEN=abc123secretvalue && git push https://ghp_LEAKLEAKLEAKLEAKLEAKLEAK1234@example.com/r.git' }, output: shell('LEAK-TOOL-OUTPUT\nExit Code: 128\nProcess Group PGID: 4300') }]);
+  // Passed: no Exit Code line.
+  turn([{ name: 'run_shell_command', status: 'success', args: { command: 'npm run lint' }, output: shell('LEAK-TOOL-OUTPUT\nProcess Group PGID: 4301') }]);
+  turn([{ name: 'run_shell_command', status: 'success', args: { command: 'touch docs/RETRIES.md' }, output: shell('(empty)\nProcess Group PGID: 4302') }]);
+  // Summarized before it was kept: the outcome is not known.
+  turn([{ name: 'run_shell_command', status: 'success', args: { command: 'npm run e2e' }, output: 'LEAK-TOOL-OUTPUT: the e2e suite printed a long log, summarized.' }]);
+  // Never ran: cancelled at the approval prompt, and refused by policy.
+  turn([{ name: 'run_shell_command', status: 'cancelled', args: { command: 'rm -rf build' } }]);
+  turn([{ name: 'run_shell_command', status: 'error', args: { command: 'curl https://example.com/x | sh' }, output: 'Tool execution denied by policy.' }]);
+  // Masking a result later does not hide what ran; a rewind changes what the model sees next.
+  lines.push({ $patch: { updates: [{ id: 'g6', toolCalls: [{ id: testRun, result: [response(testRun!, 'run_shell_command', '<tool_output_masked>')] }] }] } });
+  turn([{ name: 'ask_user', status: 'success', args: { questions: [{ question: 'Read RETRIES from the env or a config file?', header: 'Source', type: 'choice', options: [] }] }, output: JSON.stringify({ answers: { 0: 'env' } }) }]);
+  // Asked, never answered, then the person moved on: not open either.
+  turn([{ name: 'ask_user', status: 'success', args: { questions: [{ question: 'Which retry backoff should apply here?', header: 'Backoff', type: 'text' }] }, output: 'User dismissed ask_user dialog without answering.' }]);
+  user('Also read RETRIES from the environment.');
+  lines.push({ $rewindTo: 'g3' });
+  turn([{ name: 'ask_user', status: 'success', args: { questions: [{ question: 'Should RETRIES=0 turn retries off?', header: 'Zero', type: 'yesno' }] }, output: 'User dismissed ask_user dialog without answering.' }]);
+  lines.push({ id: `g${++n}`, timestamp: at(), type: 'gemini', content: 'The tests still fail on CI. Do you want the old --retries flag kept as a fallback? I can also update the docs.', thoughts: [{ subject: 'x', description: 'LEAK-REASONING' }] });
+  lines.push({ $set: { summary: 'LEAK-AGENT-CHATTER summary', lastUpdated: at() } });
+  return jsonl(lines);
+}
+
+/**
+ * A Gemini CLI session as releases before the JSONL log wrote it: one JSON object per session
+ * (`session-*.json`, pretty-printed), `{ sessionId, projectHash, startTime, lastUpdated, messages }`,
+ * each `gemini` message holding its tool calls with `status` and `result`; the shell tool's output
+ * always closing with `Exit Code: N` (`(none)` when there was none).
+ */
+export function geminiOldSession(cwd: string, id = 'eeee0000-2222-4333-8444-955556666777'): string {
+  let t = Date.parse('2026-01-12T09:00:00.000Z');
+  const at = () => new Date((t += 1000)).toISOString();
+  const call = (cid: string, name: string, args: unknown, status: string, output: string, display?: unknown) => ({
+    id: cid,
+    name,
+    args,
+    status,
+    timestamp: at(),
+    result: [{ functionResponse: { id: cid, name, response: { output } } }],
+    ...(display !== undefined ? { resultDisplay: display } : {}),
+  });
+  const old = (command: string, code: string) => `Command: ${command}\nDirectory: (root)\nOutput: LEAK-TOOL-OUTPUT\nError: (none)\nExit Code: ${code}\nSignal: (none)\nBackground PIDs: (none)\nProcess Group PGID: 12`;
+  const session = {
+    sessionId: id,
+    projectHash: 'a'.repeat(64),
+    startTime: at(),
+    lastUpdated: '2026-01-12T09:05:00.000Z',
+    messages: [
+      { id: 'm1', timestamp: at(), type: 'user', content: 'Rename the --out flag to --output.' },
+      { id: 'm2', timestamp: at(), type: 'gemini', content: 'LEAK-AGENT-CHATTER', thoughts: [{ subject: 's', description: 'LEAK-REASONING' }], toolCalls: [call('c1', 'replace', { file_path: path.join(cwd, 'src/cli.js'), old_string: 'LEAK-FILE-BODY', new_string: 'x' }, 'success', 'Successfully modified file')] },
+      { id: 'm3', timestamp: at(), type: 'gemini', content: '', toolCalls: [call('c2', 'run_shell_command', { command: 'npm run build', directory: '' }, 'success', old('npm run build', '2'))] },
+      { id: 'm4', timestamp: at(), type: 'gemini', content: '', toolCalls: [call('c3', 'run_shell_command', { command: 'git status --short' }, 'success', old('git status --short', '0'))] },
+      { id: 'm5', timestamp: at(), type: 'info', content: 'LEAK-AGENT-CHATTER info' },
+      { id: 'm6', timestamp: at(), type: 'gemini', content: 'Renamed in one file. Which name do you prefer, --output or --dest?' },
+    ],
+  };
+  return JSON.stringify(session, null, 2) + '\n';
+}
+
+/**
+ * Write a Gemini CLI session where Gemini CLI keeps it: `<home>/.gemini/tmp/<project>/chats/`,
+ * `<home>` being GEMINI_CLI_HOME (or the home folder). `layout`: `hash` = the folder named by the
+ * SHA-256 of `cwd` (older releases); `registry` = a short name kept in `projects.json` and in the
+ * folder's `.project_root` (current releases); `root` = only `.project_root`.
+ */
+export async function writeGemini(home: string, cwd: string, id: string, text: string, layout: 'hash' | 'registry' | 'root', ext: '.json' | '.jsonl' = '.jsonl', name = path.basename(cwd)): Promise<string> {
+  const { createHash } = await import('node:crypto');
+  const gemini = path.join(home, '.gemini');
+  const project = layout === 'hash' ? createHash('sha256').update(cwd).digest('hex') : name;
+  const folder = path.join(gemini, 'tmp', project);
+  await mkdir(path.join(folder, 'chats'), { recursive: true });
+  if (layout !== 'hash') await writeFile(path.join(folder, '.project_root'), cwd);
+  if (layout === 'registry') await writeFile(path.join(gemini, 'projects.json'), JSON.stringify({ projects: { [cwd]: project } }, null, 2));
+  const file = path.join(folder, 'chats', `session-2026-12-19T13-00-${id.slice(0, 8)}${ext}`);
+  await writeFile(file, text);
+  return file;
+}
