@@ -20,7 +20,7 @@ import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
 import { artifactLine, humanSize, readUpload, whoLabel } from './server.js';
 import { SseParser } from './sse.js';
-import { CLIENT_NAMES, configFile, findOnPath, isClient, nodeCommand, runConnect } from './connect.js';
+import { CLIENT_NAMES, configFile, entryFor, findOnPath, isClient, nodeCommand, runConnect } from './connect.js';
 import type { ClaudeCli } from './connect.js';
 import { spawnSync } from 'node:child_process';
 import { parsePin } from './tls.js';
@@ -41,12 +41,13 @@ const HELP = [
   '  join <invite-url>      join a space someone invited you to [--pin sha256:...] for a `baton up --tls` hub',
   '  whoami                 show the space, your identity and its members',
   '  mcp-config             print the MCP client config snippet for this machine',
-  '                         [--client claude-code|claude-desktop|codex|cursor|vscode|gemini] [--agent NAME]',
+  '                         [--client claude-code|claude-desktop|codex|cursor|vscode|gemini|opencode] [--agent NAME]',
   '                         [--remote https://host/mcp]',
   '                         --write: add it to that client\'s own config file (shows the change and asks;',
   '                         [-y, --yes] without asking; a backup is kept; only the baton entry changes);',
   '                         --remove: take it out again. [--global] claude-code\'s user scope (~/.claude.json),',
-  '                         cursor\'s ~/.cursor/mcp.json',
+  '                         cursor\'s ~/.cursor/mcp.json, opencode\'s ~/.config/opencode/opencode.json (like',
+  '                         cursor, opencode writes the project\'s opencode.json without --global)',
   '',
   'Handoffs that carry code',
   '  With no hub set up (or with --local), a handoff stays in the repository, in .git/baton/: never',
@@ -787,7 +788,7 @@ async function main(): Promise<void> {
       const entry = fileURLToPath(new URL('./mcp.js', import.meta.url));
       const target = values.client ?? 'claude-code';
       if (!isClient(target)) {
-        throw new Error(`Unknown --client "${target}". Use claude-code, claude-desktop, codex, cursor, vscode or gemini.`);
+        throw new Error(`Unknown --client "${target}". Use claude-code, claude-desktop, codex, cursor, vscode, gemini or opencode.`);
       }
       // The agent label defaults to the client, so handoffs can be addressed to it by name.
       const agent = values.agent ?? target;
@@ -849,6 +850,11 @@ async function main(): Promise<void> {
         console.log(JSON.stringify({ mcpServers: { baton: { command: process.execPath, args } } }, null, 2));
         const file = configFile('claude-desktop', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env });
         console.error(`Merge this into ${file} (Claude > Settings > Developer > Edit Config), then quit Claude Desktop fully and reopen it; or run this again with --write`);
+      } else if (target === 'opencode') {
+        // OpenCode's 1.x form, which 2.x also reads (connect.ts); this Node by its absolute path, as for Cursor.
+        console.log(JSON.stringify({ mcp: { baton: entryFor('opencode', { mcp: entry, agent, node: 'node', nodeAbsolute: process.execPath, project: process.cwd(), platform: process.platform }) } }, null, 2));
+        const file = configFile('opencode', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env });
+        console.error(`Merge this into ${file} (or opencode.jsonc), or ~/.config/opencode/opencode.json for all projects; or run this again with --write [--global]. OpenCode's terminal does not draw Baton's gallery: the tools answer in text.`);
       } else if (target === 'gemini') {
         console.log(JSON.stringify({ mcpServers: { baton: { command: 'node', args } } }, null, 2));
         console.error(`Merge this into ${configFile('gemini', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env })}; or run this again with --write`);

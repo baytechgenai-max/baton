@@ -47,6 +47,24 @@
  *   (`GEMINI_CLI_HOME` replaces the home folder). It strips comments when it reads the file, so
  *   comments are accepted and kept.
  *   https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md
+ * - OpenCode: read in its source, github.com/anomalyco/opencode (formerly sst/opencode) at tag
+ *   v2.6.6 (commit bd15a6c), and at v1.1.65 (34ebe81) for 1.x; OpenCode itself was not run here.
+ *   `opencode mcp add` picks the first of `opencode.json`, `opencode.jsonc`, `.opencode/opencode.json`
+ *   and `.opencode/opencode.jsonc` that exists in the project, else `opencode.json`; `--global` does
+ *   the same in the global config folder (packages/cli/src/commands/handlers/mcp/add.ts,
+ *   `resolveConfigPath`). That folder is `$OPENCODE_CONFIG_DIR` (packages/util/src/global.ts; 1.x
+ *   reads it as one more folder), else `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`, on
+ *   every platform (packages/util/src/global-roots.ts). Both files are JSONC: comments and trailing
+ *   commas are allowed, and kept. The entry is the 1.x form, `"mcp": { "<name>": { "type": "local",
+ *   "command": [command, ...args], "enabled": true } }` (packages/core/src/v1/config/mcp.ts), which
+ *   1.x reads as it is and 2.x converts (packages/core/src/config/normalize.ts, `normalizeMcp`, and
+ *   v1/config/migrate.ts, `migrateMcp`). 2.x's own form, `mcp.servers.<name>` (services/site/src/
+ *   docs/content/mcp-servers.mdx), would be read by 1.x as a server named "servers" and refused.
+ *   When a file holds both forms under one name, 2.x keeps `mcp.servers.<name>`: that is pointed
+ *   out, not edited. As with Cursor, the project file is the default and `--global` writes the
+ *   global file; the command is this Node by its absolute path (OpenCode also has a desktop app).
+ *   MCP Apps: the terminal does not draw them; 2.x's desktop app can, behind the experimental
+ *   `mcp_apps` flag (packages/schema/src/config/flag.ts; packages/desktop/features/mcp-apps).
  *
  * The desktop apps (Claude Desktop, VS Code, Cursor) get this Node by its absolute path, since an
  * app started from the Dock or Start menu may not see the shell's PATH; the terminal agents get
@@ -56,7 +74,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -65,11 +83,12 @@ export const CLIENT_NAMES: Record<Client, string> = {
   cursor: 'Cursor',
   vscode: 'VS Code',
   gemini: 'Gemini CLI',
+  opencode: 'OpenCode',
 };
 /** Clients with a second, user-wide file (`--global`). */
-export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor'];
-/** Desktop apps that may start a server without the shell's PATH: they get an absolute Node. */
-const GUI_CLIENTS: readonly Client[] = ['claude-desktop', 'vscode', 'cursor'];
+export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode'];
+/** Desktop apps that may start a server without the shell's PATH: they get an absolute Node (OpenCode as Cursor). */
+const GUI_CLIENTS: readonly Client[] = ['claude-desktop', 'vscode', 'cursor', 'opencode'];
 /** Platforms Claude Desktop runs on (Linux as a beta). */
 const CLAUDE_DESKTOP_PLATFORMS: readonly NodeJS.Platform[] = ['darwin', 'win32', 'linux'];
 
@@ -95,17 +114,50 @@ export interface StdioEntry {
   args: string[];
 }
 
+/** OpenCode's entry (its 1.x form, which 2.x also reads): the command is one array, the server switched on. */
+export interface OpenCodeEntry {
+  type: 'local';
+  command: string[];
+  enabled: true;
+  environment?: Record<string, string>;
+}
+
 export interface TargetOptions {
   home: string;
   env: Record<string, string | undefined>;
-  /** Claude Code's user scope (`~/.claude.json`) or Cursor's `~/.cursor/mcp.json`. */
+  /** Claude Code's user scope (`~/.claude.json`), Cursor's `~/.cursor/mcp.json`, OpenCode's global file. */
   global?: boolean;
+  /** Whether a file exists (OpenCode picks the first of its file names that does). */
+  exists?: (file: string) => boolean;
+}
+
+const isFile = (file: string): boolean => {
+  try {
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+};
+
+/** OpenCode's global config folder: `$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`. */
+export function openCodeConfigDir(p: path.PlatformPath, home: string, env: Record<string, string | undefined>): string {
+  return env.OPENCODE_CONFIG_DIR || p.join(env.XDG_CONFIG_HOME || p.join(home, '.config'), 'opencode');
+}
+
+/** The file `opencode mcp add` writes in a folder: the first of its names that exists, else `opencode.json`. */
+export function openCodeFile(p: path.PlatformPath, folder: string, exists: (file: string) => boolean = isFile): string {
+  const candidates = [p.join(folder, 'opencode.json'), p.join(folder, 'opencode.jsonc'), p.join(folder, '.opencode', 'opencode.json'), p.join(folder, '.opencode', 'opencode.jsonc')];
+  return candidates.find((file) => exists(file)) ?? candidates[0]!;
 }
 
 /** The entry a client gets: the same server and `--agent` the printed snippet has. */
-export function entryFor(client: Client, input: ConnectInput): StdioEntry {
+export function entryFor(client: 'opencode', input: ConnectInput): OpenCodeEntry;
+export function entryFor(client: Exclude<Client, 'opencode'>, input: ConnectInput): StdioEntry;
+export function entryFor(client: Client, input: ConnectInput): StdioEntry | OpenCodeEntry;
+export function entryFor(client: Client, input: ConnectInput): StdioEntry | OpenCodeEntry {
   const command = GUI_CLIENTS.includes(client) ? input.nodeAbsolute : input.node;
   const args = [input.mcp, '--agent', input.agent];
+  if (client === 'opencode') return { type: 'local', command: [command, ...args], enabled: true };
   // VS Code needs the type; Claude Code writes it itself (`claude mcp add-json`).
   return client === 'vscode' || client === 'claude-code' ? { type: 'stdio', command, args } : { command, args };
 }
@@ -137,6 +189,8 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
       return p.join(input.project, '.vscode', 'mcp.json');
     case 'gemini':
       return p.join(env.GEMINI_CLI_HOME || home, '.gemini', 'settings.json');
+    case 'opencode':
+      return openCodeFile(p, options.global ? openCodeConfigDir(p, home, env) : input.project, options.exists);
   }
 }
 
@@ -147,11 +201,13 @@ export interface Target {
   client: Client;
   file: string;
   format: 'json' | 'toml';
-  /** The object that holds the servers: `servers` for VS Code, `mcpServers` for the other JSON files. */
+  /** The object that holds the servers: `servers` for VS Code, `mcp` for OpenCode, `mcpServers` for the other JSON files. */
   key: string;
-  /** JSON with `//` and `/* *\/` comments allowed (VS Code, Cursor, Gemini CLI read them). */
+  /** JSON with `//` and `/* *\/` comments allowed (VS Code, Cursor, Gemini CLI, OpenCode read them). */
   comments: boolean;
-  entry: StdioEntry;
+  /** Trailing commas allowed too (OpenCode's JSONC). */
+  trailingCommas: boolean;
+  entry: StdioEntry | OpenCodeEntry;
 }
 
 export function target(client: Client, input: ConnectInput, options: TargetOptions): Target {
@@ -159,16 +215,29 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
     client,
     file: configFile(client, input, options),
     format: client === 'codex' ? 'toml' : 'json',
-    key: client === 'vscode' ? 'servers' : 'mcpServers',
-    comments: client === 'vscode' || client === 'cursor' || client === 'gemini',
+    key: client === 'vscode' ? 'servers' : client === 'opencode' ? 'mcp' : 'mcpServers',
+    comments: client === 'vscode' || client === 'cursor' || client === 'gemini' || client === 'opencode',
+    trailingCommas: client === 'opencode',
     entry: entryFor(client, input),
   };
 }
 
-/** The same server, written either way: `type: "stdio"` and an empty `env` say nothing new. */
-export function sameEntry(existing: unknown, wanted: StdioEntry): boolean {
+/**
+ * The same server, written either way: `type: "stdio"` and an empty `env` say nothing new.
+ * OpenCode: a missing `enabled` is `true`, an empty `environment` none.
+ */
+export function sameEntry(existing: unknown, wanted: StdioEntry | OpenCodeEntry): boolean {
   if (!existing || typeof existing !== 'object' || Array.isArray(existing)) return false;
   const record = existing as Record<string, unknown>;
+  if (Array.isArray(wanted.command)) {
+    const want = wanted as OpenCodeEntry;
+    const env = record.environment;
+    for (const key of Object.keys(record)) if (!['type', 'command', 'enabled', 'environment'].includes(key)) return false;
+    if (record.type !== 'local' || (record.enabled !== undefined && record.enabled !== true)) return false;
+    if (want.environment ? !deepEqual(env, want.environment) : env !== undefined && !(env && typeof env === 'object' && !Array.isArray(env) && Object.keys(env).length === 0)) return false;
+    return Array.isArray(record.command) && deepEqual(record.command, want.command);
+  }
+  wanted = wanted as StdioEntry;
   for (const [key, value] of Object.entries(record)) {
     if (key === 'command' || key === 'args') continue;
     if (key === 'type' && value === 'stdio') continue;
@@ -191,6 +260,8 @@ export interface Edit {
 }
 export interface JsonOptions {
   comments?: boolean;
+  /** Trailing commas allowed, and kept (OpenCode). */
+  trailingCommas?: boolean;
   /** The object that holds the servers (default `mcpServers`). */
   key?: string;
   name?: string;
@@ -226,6 +297,36 @@ export function blankJsonComments(text: string): string {
       out += c;
       i++;
     }
+  }
+  return out;
+}
+
+/** Trailing commas (before `}` or `]`) replaced by a space, in text whose comments are already blanked. */
+export function blankTrailingCommas(text: string): string {
+  let out = '';
+  let i = 0;
+  // The last character that is not white space, to tell a trailing comma from `{,}` or `[1,,]`.
+  let before = '';
+  while (i < text.length) {
+    const c = text[i]!;
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+      out += text.slice(i, j + 1);
+      before = '"';
+      i = j + 1;
+      continue;
+    }
+    if (c === ',') {
+      const next = text[skipWs(text, i + 1)];
+      const trailing = (next === '}' || next === ']') && before !== '' && !'{[,'.includes(before);
+      out += trailing ? ' ' : c;
+      if (!trailing) before = c;
+    } else {
+      out += c;
+      if (!isWs(c)) before = c;
+    }
+    i++;
   }
   return out;
 }
@@ -294,16 +395,26 @@ function jsonObject(s: string, start: number): JsonObject {
   return { start, end: i, members };
 }
 
-function parseJson(text: string, comments: boolean): { blanked: string; value: unknown; offset: number } {
+function parseJson(text: string, comments: boolean, trailingCommas = false): { blanked: string; uncommented: string; value: unknown; offset: number } {
   // A byte order mark is kept as it is and skipped.
   const offset = text.charCodeAt(0) === 0xfeff ? 1 : 0;
   const body = text.slice(offset);
-  const blanked = comments ? blankJsonComments(body) : body;
+  const uncommented = comments ? blankJsonComments(body) : body;
+  const blanked = trailingCommas ? blankTrailingCommas(uncommented) : uncommented;
   try {
-    return { blanked, value: JSON.parse(blanked), offset };
+    return { blanked, uncommented, value: JSON.parse(blanked), offset };
   } catch (error) {
-    throw new ConfigError(`not valid JSON${comments ? ' (comments allowed)' : ''}: ${(error as Error).message}`);
+    const allowed = trailingCommas ? ' (comments and trailing commas allowed)' : comments ? ' (comments allowed)' : '';
+    throw new ConfigError(`not valid JSON${allowed}: ${(error as Error).message}`);
   }
+}
+
+/** The offset after a trailing comma that follows `at` (in text with its commas, `commas`), or -1. */
+function trailingCommaEnd(commas: string, at: number): number {
+  const i = skipWs(commas, at);
+  if (commas[i] !== ',') return -1;
+  const next = commas[skipWs(commas, i + 1)];
+  return next === '}' || next === ']' ? i + 1 : -1;
 }
 
 /** The indent unit the file uses (its smallest indent), or two spaces. */
@@ -355,8 +466,11 @@ const LINE_COMMENT = /^[ \t]*(?:\/\/.*|\/\*(?:(?!\*\/).)*\*\/)[ \t]*$/;
  * Inserts `"name": value` as the last member of `obj` (whose text is `s` with comments blanked;
  * `orig` is the same text with them, at the same offsets). Comments stay where they were: one
  * after the last member on its line stays on that line, and one in an empty object stays inside it.
+ * When the last member ends with a trailing comma (`commas` is the text with comments blanked and
+ * commas kept), the new member goes on its own line after that one, with a trailing comma too, so
+ * the old line keeps its bytes.
  */
-function insertMember(s: string, orig: string, obj: JsonObject, name: string, value: unknown, unit: string, nl: string): { at: number; end: number; text: string } {
+function insertMember(s: string, orig: string, obj: JsonObject, name: string, value: unknown, unit: string, nl: string, commas = s): { at: number; end: number; text: string } {
   const multiline = /[\r\n]/.test(s.slice(obj.start, obj.end));
   const objIndent = lineIndent(s, obj.start);
   if (obj.members.length === 0) {
@@ -372,6 +486,12 @@ function insertMember(s: string, orig: string, obj: JsonObject, name: string, va
   if (!multiline) return { at: last.valueEnd, end: last.valueEnd, text: `, ${JSON.stringify(name)}: ${JSON.stringify(value)}` };
   const indent = startsLine(s, last.keyStart) ? lineIndent(s, last.keyStart) : objIndent + unit;
   const member = `${nl}${indent}${JSON.stringify(name)}: ${formatJson(value, unit, indent, nl)}`;
+  const comma = trailingCommaEnd(commas, last.valueEnd);
+  if (comma !== -1) {
+    // After the comma, and after the rest of its line when that is blank (a comment is blanked).
+    const at = /^[ \t]*$/.test(commas.slice(comma, lineEndAt(commas, comma))) && lineEndAt(commas, comma) < obj.end ? lineEndAt(commas, comma) : comma;
+    return { at, end: at, text: `${member},` };
+  }
   const eol = lineEndAt(s, last.valueEnd);
   const tail = orig.slice(last.valueEnd, eol);
   if (eol < obj.end && hasComment(orig, s, last.valueEnd, eol) && LINE_COMMENT.test(tail)) {
@@ -405,13 +525,15 @@ function withoutEntry(value: unknown, key: string, name: string): unknown {
 
 interface JsonLocation {
   blanked: string;
+  /** The text with comments blanked and trailing commas kept. */
+  uncommented: string;
   offset: number;
   root: JsonObject;
   servers: JsonObject | null;
   member: JsonMember | null;
 }
-function locateJson(text: string, comments: boolean, key: string, name: string): JsonLocation {
-  const { blanked, value, offset } = parseJson(text, comments);
+function locateJson(text: string, comments: boolean, key: string, name: string, trailingCommas = false): JsonLocation {
+  const { blanked, uncommented, value, offset } = parseJson(text, comments, trailingCommas);
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ConfigError('the file is not a JSON object.');
   const root = jsonObject(blanked, skipWs(blanked, 0));
   // JSON.parse keeps the last of repeated keys: so does this.
@@ -423,16 +545,16 @@ function locateJson(text: string, comments: boolean, key: string, name: string):
   }
   const copies = servers?.members.filter((m) => m.key === name) ?? [];
   if (copies.length > 1) throw new ConfigError(`"${key}" names "${name}" ${copies.length} times: keep one by hand.`);
-  return { blanked, offset, root, servers, member: copies[0] ?? null };
+  return { blanked, uncommented, offset, root, servers, member: copies[0] ?? null };
 }
 
 function spliceJson(text: string, loc: JsonLocation, at: number, end: number, insert: string): string {
   return text.slice(0, loc.offset + at) + insert + text.slice(loc.offset + end);
 }
 
-function checkJson(oldText: string | null, newText: string, comments: boolean, key: string, name: string, wanted: StdioEntry | null): void {
-  const before = oldText === null || oldText.trim() === '' ? {} : parseJson(oldText, comments).value;
-  const after = parseJson(newText, comments).value as Record<string, unknown>;
+function checkJson(oldText: string | null, newText: string, comments: boolean, key: string, name: string, wanted: StdioEntry | OpenCodeEntry | null, trailingCommas = false): void {
+  const before = oldText === null || oldText.trim() === '' ? {} : parseJson(oldText, comments, trailingCommas).value;
+  const after = parseJson(newText, comments, trailingCommas).value as Record<string, unknown>;
   const entry = (after[key] as Record<string, unknown> | undefined)?.[name];
   const entryOk = wanted ? sameEntry(entry, wanted) : entry === undefined;
   if (!entryOk || !deepEqual(withoutEntry(before, key, name), withoutEntry(after, key, name))) {
@@ -441,12 +563,13 @@ function checkJson(oldText: string | null, newText: string, comments: boolean, k
 }
 
 /** Adds or updates `<key>[name]` (`mcpServers` unless said), changing nothing else. */
-export function planJson(text: string | null, entry: StdioEntry, options: JsonOptions = {}): Edit {
+export function planJson(text: string | null, entry: StdioEntry | OpenCodeEntry, options: JsonOptions = {}): Edit {
   const name = options.name ?? SERVER_NAME;
   const key = options.key ?? 'mcpServers';
   const comments = options.comments ?? false;
+  const trailing = options.trailingCommas ?? false;
   if (text === null || text.trim() === '') return { status: 'add', text: `${JSON.stringify({ [key]: { [name]: entry } }, null, 2)}\n` };
-  const loc = locateJson(text, comments, key, name);
+  const loc = locateJson(text, comments, key, name, trailing);
   const nl = newline(text);
   const unit = indentUnit(loc.blanked);
   let next: string;
@@ -459,15 +582,15 @@ export function planJson(text: string | null, entry: StdioEntry, options: JsonOp
     next = spliceJson(text, loc, loc.member.valueStart, loc.member.valueEnd, value);
     status = 'update';
   } else if (loc.servers) {
-    const ins = insertMember(loc.blanked, text.slice(loc.offset), loc.servers, name, entry, unit, nl);
+    const ins = insertMember(loc.blanked, text.slice(loc.offset), loc.servers, name, entry, unit, nl, loc.uncommented);
     next = spliceJson(text, loc, ins.at, ins.end, ins.text);
     status = 'add';
   } else {
-    const ins = insertMember(loc.blanked, text.slice(loc.offset), loc.root, key, { [name]: entry }, unit, nl);
+    const ins = insertMember(loc.blanked, text.slice(loc.offset), loc.root, key, { [name]: entry }, unit, nl, loc.uncommented);
     next = spliceJson(text, loc, ins.at, ins.end, ins.text);
     status = 'add';
   }
-  checkJson(text, next, comments, key, name, entry);
+  checkJson(text, next, comments, key, name, entry, trailing);
   return { status, text: next };
 }
 
@@ -476,8 +599,9 @@ export function removeJson(text: string | null, options: JsonOptions = {}): Edit
   const name = options.name ?? SERVER_NAME;
   const key = options.key ?? 'mcpServers';
   const comments = options.comments ?? false;
+  const trailing = options.trailingCommas ?? false;
   if (text === null || text.trim() === '') return { status: 'absent', text: text ?? '' };
-  const loc = locateJson(text, comments, key, name);
+  const loc = locateJson(text, comments, key, name, trailing);
   if (!loc.member || !loc.servers) return { status: 'absent', text };
   const members = loc.servers.members;
   const i = members.indexOf(loc.member);
@@ -487,8 +611,12 @@ export function removeJson(text: string | null, options: JsonOptions = {}): Edit
   // From the line break before the member's line (when it starts the line), so its line goes whole.
   const memberLine = lineStartAt(s, member.keyStart);
   const lineFrom = startsLine(s, member.keyStart) && memberLine > 0 ? memberLine - (s[memberLine - 2] === '\r' ? 2 : 1) : member.keyStart;
+  const comma = trailingCommaEnd(loc.uncommented, member.valueEnd);
   let next: string;
-  if (members.length === 1) {
+  if (i > 0 && i === members.length - 1 && comma !== -1 && lineFrom !== member.keyStart) {
+    // The last member on its own line with a trailing comma (as insertMember writes it): that line goes, from the line break before it.
+    next = spliceJson(text, loc, lineFrom, comma, '');
+  } else if (members.length === 1) {
     // Alone in the object: empty it, unless it holds comments, which stay.
     next = hasComment(orig, s, loc.servers.start + 1, loc.servers.end)
       ? spliceJson(text, loc, Math.max(lineFrom, loc.servers.start + 1), lineFrom === member.keyStart ? skipSpaces(s, member.valueEnd) : member.valueEnd, '')
@@ -504,7 +632,7 @@ export function removeJson(text: string | null, options: JsonOptions = {}): Edit
       next = text.slice(0, loc.offset + comma) + text.slice(loc.offset + comma + 1, loc.offset + from) + text.slice(loc.offset + member.valueEnd);
     }
   } else next = spliceJson(text, loc, member.keyStart, members[1]!.keyStart, '');
-  checkJson(text, next, comments, key, name, null);
+  checkJson(text, next, comments, key, name, null, trailing);
   return { status: 'remove', text: next };
 }
 
@@ -894,7 +1022,7 @@ export interface ConnectRun {
   client: Client;
   /** Write without asking. */
   yes: boolean;
-  /** Claude Code's user scope, Cursor's global file. */
+  /** Claude Code's user scope, Cursor's and OpenCode's global file. */
   global: boolean;
   input: ConnectInput;
   home: string;
@@ -994,6 +1122,17 @@ function localClaudeEntries(text: string | null, name: string): string[] {
   }
 }
 
+/** True when an OpenCode file (JSONC) has `mcp.servers.baton`, OpenCode 2's own form. */
+export function openCodeServersEntry(text: string, name = SERVER_NAME): boolean {
+  try {
+    const mcp = (parseJson(text, true, true).value as { mcp?: { servers?: unknown } }).mcp;
+    const servers = mcp?.servers;
+    return !!servers && typeof servers === 'object' && !Array.isArray(servers) && Object.prototype.hasOwnProperty.call(servers, name);
+  } catch {
+    return false;
+  }
+}
+
 /** What to do after a write, per client. */
 function nextStep(client: Client, input: ConnectInput, global: boolean): string {
   switch (client) {
@@ -1005,6 +1144,12 @@ function nextStep(client: Client, input: ConnectInput, global: boolean): string 
       return global ? 'Restart Cursor; the Baton tools are then available in every project.' : `Open ${input.project} in Cursor; the Baton tools are then available there.`;
     case 'claude-code':
       return global ? 'Start Claude Code (restart it if it is running); `/mcp` lists baton.' : `Start Claude Code in ${input.project}; it asks once before it uses the servers in .mcp.json.`;
+    case 'opencode':
+      return [
+        `${global ? 'Start opencode (restart it if it is running)' : `Start opencode in ${input.project}`}; \`opencode mcp list\` lists baton.`,
+        "OpenCode's terminal does not draw MCP Apps views, so Baton's gallery does not draw there: the tools still answer in text.",
+        "(OpenCode 2's desktop app draws MCP Apps behind its experimental mcp_apps flag; not tried with Baton.)",
+      ].join('\n');
     default:
       return `Start ${CLIENT_NAMES[client]} (restart it if it is running); the Baton tools are then available.`;
   }
@@ -1019,7 +1164,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json) and cursor (~/.cursor/mcp.json); ${label} has one config file. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json) and opencode (~/.config/opencode/opencode.json); ${label} has one config file. Nothing changed.`);
     return 1;
   }
   if (client === 'claude-desktop' && !CLAUDE_DESKTOP_PLATFORMS.includes(run.input.platform)) {
@@ -1036,9 +1181,9 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   try {
     if (fs.existsSync(t.file) && !fs.statSync(t.file).isFile()) throw new ConfigError('not a file.');
     original = readConfig(t.file);
-    if (t.format === 'toml') edit = action === 'write' ? planToml(original, t.entry) : removeToml(original);
+    if (t.format === 'toml') edit = action === 'write' ? planToml(original, t.entry as StdioEntry) : removeToml(original);
     else {
-      const options = { comments: t.comments, key: t.key };
+      const options = { comments: t.comments, key: t.key, trailingCommas: t.trailingCommas };
       edit = action === 'write' ? planJson(original, t.entry, options) : removeJson(original, options);
     }
   } catch (error) {
@@ -1048,8 +1193,14 @@ export async function runConnect(run: ConnectRun): Promise<number> {
     return 1;
   }
 
+  // OpenCode 2 keeps its own form, mcp.servers.baton, over this one: not ours to edit, but said.
+  const shadow = client === 'opencode' && original !== null && openCodeServersEntry(original);
+  const shadowNote = () => {
+    if (shadow) say(`${t.file} also has "mcp" > "servers" > "baton" (OpenCode 2's own form), which OpenCode 2 uses instead of this entry: delete that one by hand if it is old.`);
+  };
   if (edit.status === 'same') {
     say(`${label} already has this baton entry in ${t.file}: nothing to change.`);
+    shadowNote();
     return 0;
   }
   if (edit.status === 'absent') {
@@ -1114,6 +1265,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   }
   say(`Done: ${label} starts Baton's MCP server from ${t.file}, as agent "${run.input.agent}".`);
   say(`The entry holds no token: the server reads the space from ${run.configFile ?? '~/.baton/config.json'}.`);
+  shadowNote();
   if (client === 'claude-code' && run.global) {
     const local = localClaudeEntries(cli ? readConfig(t.file) : edit.text, SERVER_NAME);
     if (local.length > 0) {
