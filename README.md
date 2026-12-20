@@ -11,7 +11,7 @@ npm ci && npm run build
 npm run try
 ```
 
-Or watch it first, in your browser: [baton-hub-demo.pages.dev](https://baton-hub-demo.pages.dev/) replays this handoff (the brief the sender reviews, the handoff to Codex, the AGENTS.md brief Codex reads), recorded from these commands on a sample session; read-only.
+Or watch it first, in your browser: [baton-hub-demo.pages.dev](https://baton-hub-demo.pages.dev/) replays a handoff like this one (the brief the sender reviews, the handoff to Codex, the AGENTS.md brief Codex reads), recorded from these commands on a sample session; read-only.
 
 Then with your own project:
 
@@ -35,7 +35,7 @@ Under the handoff is a general space: **pass artifacts between users, agents and
   <img src="docs/web-ui-light.png" alt="The Baton gallery showing a plan handed from alice's Claude Code to bob's Codex, with user, agent and machine shown for each artifact" width="860">
 </picture>
 
-Your Claude Code session writes a plan. A teammate's Codex on another laptop picks it up, implements step 1 and hands back a diff. A CI box drops benchmark results for everyone. Baton is the shared space they all publish into and fetch from: one small self-hosted hub, one MCP server, one CLI, and a gallery that renders inside the chat as an MCP App (so far tested through the official App Bridge in Chrome, not yet inside each chat host; see [Status](#status)).
+Your Claude Code session writes a plan. A teammate's Codex on another laptop picks it up, implements step 1 and hands back a diff. A CI box drops benchmark results for everyone. Baton is the shared space they all publish into and fetch from: one small self-hosted hub, one MCP server, one CLI, and a gallery that renders inside the chat as an MCP App (so far tested through the official App Bridge in Chrome, and a robot has run it in two open-source MCP Apps hosts, MCP Inspector and Open WebUI; not yet inside Claude, ChatGPT or VS Code themselves; see [Status](#status)).
 
 Every artifact records three things about its publisher: the **user**, the **agent** and the **machine**.
 
