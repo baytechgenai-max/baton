@@ -6,10 +6,14 @@
 //   sh frontend/e2e/cut-clip.sh /tmp/baton-clip/session.webm docs <start> <end>   (printed at the end)
 //
 // It serves the folder on 127.0.0.1 (not file://) and opens it paused (?play=0) in the installed
-// Chrome (channel "chrome", headless, throwaway profile) at 1280x720 with Playwright's recordVideo.
-// Nothing on the real screen is captured. It steps through the replay with Next at its own pace:
-// publish, handoff (the "For me" inbox), pickup, a new version, then the line-by-line compare,
-// scrolled to the changed lines. The longer walkthrough with a live hub is record-demo.mjs.
+// Chrome (channel "chrome", headless, throwaway profile) with Playwright's recordVideo. The page is
+// 800x640 and recorded at that size, so the GIF is shown 800 px wide in the README at one pixel per
+// CSS pixel and the terminal text stays readable (scaled-down, the 13 px mono text would not). Nothing on the real screen is captured.
+// It walks the replay in the README's order, at its own pace: the handoff first (1. the brief
+// alice reviews, scrolled to the plan, the failing command and the open question; 2. the handoff
+// landing in the space for codex; 3. Codex resuming it, scrolled to its AGENTS.md brief), then the
+// space under it (5. a diff in maya's "For me" inbox; 8. the line-by-line compare).
+// The longer walkthrough with a live hub is record-demo.mjs.
 // Writes <out>/session.webm and <out>/marks.json (seconds into the recording where the clip starts and ends).
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -34,37 +38,92 @@ const server = createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 
+const W = 800;
+const H = 640;
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 const context = await browser.newContext({
-  viewport: { width: 1280, height: 720 },
-  recordVideo: { dir: out, size: { width: 1280, height: 720 } },
+  viewport: { width: W, height: H },
+  recordVideo: { dir: out, size: { width: W, height: H } },
   colorScheme: 'light',
 });
 const page = await context.newPage();
 page.setDefaultTimeout(30_000);
 const t0 = Date.now();
 const now = () => (Date.now() - t0) / 1000;
-const next = async (n) => {
-  await page.click('[data-action="replay-next"]');
+const wait = (ms) => page.waitForTimeout(ms);
+/** Keep the steps, the caption and what follows on screen (the page intro is above), in one paint. */
+const settle = () =>
+  page.evaluate(() => {
+    document.body.style.minHeight = '';
+    window.scrollTo({ top: document.querySelector('[data-role="replay-steps"]').getBoundingClientRect().top + window.scrollY - 6 });
+  });
+const step = async (n, how = 'next') => {
+  // The step changes on the click, and the gallery under it re-renders a moment later, during which
+  // the page is briefly shorter: hold its height and put the steps at the top in the same task as
+  // the click, so no frame shows the page jumping. Then let go of the height (a short page settles
+  // at its bottom).
+  await page.evaluate(
+    ([n, how]) => {
+      document.body.style.minHeight = `${document.documentElement.scrollHeight}px`;
+      const button = how === 'next' ? document.querySelector('[data-action="replay-next"]') : document.querySelector(`[data-role="replay-steps"] button[data-step="${n - 1}"]`);
+      button.click();
+      window.scrollTo({ top: document.querySelector('[data-role="replay-steps"]').getBoundingClientRect().top + window.scrollY - 6 });
+    },
+    [n, how],
+  );
   await page.waitForSelector(`body[data-step="${n}"]`);
+  await wait(300);
+  await settle();
 };
+/**
+ * Scroll the terminal so the line containing `text` is at its top. In one jump, not smoothly: every
+ * in-between frame of a scroll is a whole new frame in the GIF, and the jumps keep it well under 2 MB.
+ */
+const terminalTo = (text) =>
+  page.locator('[data-role="replay-terminal"] pre').evaluate((pre, text) => {
+    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const at = node.textContent.indexOf(text);
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + text.length);
+      const top = range.getBoundingClientRect().top - pre.getBoundingClientRect().top + pre.scrollTop - 8;
+      pre.scrollTo({ top });
+      return;
+    }
+    throw new Error(`not in the terminal: ${text}`);
+  }, text);
 
 await page.goto(`http://127.0.0.1:${server.address().port}/?play=0`);
 await page.waitForSelector('body[data-step="1"]');
-await page.locator('.detail').waitFor();
-await page.waitForTimeout(600);
+await page.locator('[data-role="replay-terminal"]').waitFor();
+await settle();
+await wait(600);
 const start = now();
-await page.waitForTimeout(1800); // 1. Claude Code publishes the plan
-await next(2);
-await page.waitForTimeout(2800); // 2. Codex hands its diff to maya: her "For me" inbox
-await next(3);
-await page.waitForTimeout(2600); // 3. she picks it up
-await next(4);
-await page.waitForTimeout(2200); // 4. version 2 of the plan lands
-await next(5);
-await page.waitForTimeout(1200); // 5. compare v1 with v2, scrolled to the changed lines
-await page.locator('.detail').evaluate((el) => el.scrollTo({ top: 260, behavior: 'smooth' }));
-await page.waitForTimeout(2600);
+await wait(2200); // 1. baton handoff --from-session: the brief alice reviews before anything is sent
+await terminalTo('**Plan**');
+await wait(3200); //    the plan, the files changed, the command that last failed
+await terminalTo('**Open questions');
+await wait(2600); //    the open question, and "Nothing published" until she says yes
+await step(2);
+await wait(3600); // 2. --yes: handoff/main lands in the space, from alice/claude-code to codex
+await step(3);
+await wait(2200); // 3. Codex runs baton resume in the same folder: checked byte for byte, nothing rebuilt
+await terminalTo('# AGENTS.md');
+await wait(3000); //    its brief as an AGENTS.md block
+await terminalTo('## Plan');
+await wait(3000); //    the plan for update_plan, the working tree, the open items
+await step(5, 'chip');
+await wait(2800); // 5. the space under it: a diff in maya's "For me" inbox
+await step(8, 'chip');
+await wait(1200); // 8. compare v1 with v2, scrolled to the changed lines
+await page.locator('.detail').evaluate((el) => {
+  const first = el.querySelector('.ln.add, .ln.del');
+  const top = first ? first.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 48 : 260;
+  el.scrollTo({ top });
+});
+await wait(2600);
 const end = now();
 
 writeFileSync(path.join(out, 'marks.json'), JSON.stringify({ start: +start.toFixed(2), end: +end.toFixed(2) }) + '\n');

@@ -13,6 +13,10 @@ npm run try
 
 Or watch it first, in your browser: [baton-hub-demo.pages.dev](https://baton-hub-demo.pages.dev/) replays a handoff like this one (the brief the sender reviews, the handoff to Codex, the AGENTS.md brief Codex reads), recorded from these commands on a sample session; read-only.
 
+<img src="docs/demo-clip.gif" alt="A 28-second clip of the browser demo: baton handoff --from-session shows the brief from a Claude Code session (its plan, the files it changed, the command that last failed, the open question); with --yes the handoff lands in the space addressed to codex; baton resume in the same folder checks the files byte for byte and gives Codex the brief as an AGENTS.md block, and the handoff shows as picked up. Then, briefly, the shared space under it: a diff in maya's For me inbox and a line-by-line compare of two plan versions" width="800">
+
+_A 28-second clip of that page at real speed, recorded headless from the browser demo (the commands' output is from the real CLI on a sample session; the names are labels). [mp4](docs/demo-clip.mp4); remake it with `frontend/e2e/record-clip.mjs` and `frontend/e2e/cut-clip.sh`._
+
 Then with your own project:
 
 ```bash
@@ -44,10 +48,6 @@ Every artifact records three things about its publisher: the **user**, the **age
 </picture>
 
 ## See it in motion
-
-<img src="docs/demo-clip.gif" alt="A 13-second clip of the browser demo's replay: Claude Code publishes a plan, Codex hands a diff to maya and it lands in her For me inbox, she picks it up, version 2 of the plan arrives, and the compare view marks the changed lines" width="760">
-
-_A 13-second clip, recorded from the browser demo's replay; in a chat app the gallery looks the same but has not been recorded in a real host yet. [mp4](docs/demo-clip.mp4); remake it with `frontend/e2e/record-clip.mjs` and `frontend/e2e/cut-clip.sh`. The longer walkthrough below runs against a local hub._
 
 <img src="docs/demo.gif" alt="A 55-second demo: an invite link opens the gallery, a handed-off plan shows its addressee and pickup, two versions are compared, and a task published from another machine appears live" width="760">
 
