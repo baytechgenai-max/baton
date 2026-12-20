@@ -11,9 +11,10 @@ npm install && npm run build
 npm run try
 ```
 
-Then with your own project. `npm link -w code` puts `baton` and `baton-mcp` on your PATH (or call `node <checkout>/code/dist/cli.js`):
+Then with your own project:
 
 ```bash
+npm link -w code                 # once, in the baton checkout: puts baton and baton-mcp on your PATH
 baton up --local                 # a second terminal: a hub for this machine only; leave it running
 baton handoff --from-session     # in the folder Claude Code worked in: shows the brief, sends it on your yes
 baton resume handoff/main        # Codex, in the same folder: it gets the brief (the name is what handoff printed)
@@ -142,7 +143,7 @@ baton resume handoff/main
 
 On one machine, the receiver can be the same folder: `baton resume` (and `baton_resume`) first hashes the working tree, and when it is exactly what was handed off it changes nothing, makes no branch, acknowledges the handoff and prints the brief ("picked up in place"). A folder that has changed since is refused with the way out (`git worktree add ../<repo>-resume`, then resume there). `baton up --local` is the hub for this case: loopback only, a space made and saved on first run, and the two commands to run next. Before it reads your session, `baton handoff` checks the hub is there, so a missing hub is reported (with that command) before you review a brief.
 
-Measured from a fresh clone of this repository on a laptop with Node 20 and an empty npm cache (2026-12-20, [log](logs/2026-12-20-r6-first-handoff.md)): three commands to a first successful handoff and pickup (`npm run try`), about 1 s to clone, 4–25 s to install and 3–10 s to build depending on the network and load, then about 3 s for the try. With your own project, three more commands. `npm run try` runs in `npm run verify` and in CI, so the first try cannot quietly break.
+Measured on a clean copy (2026-12-20, [log](logs/2026-12-20-r6-first-handoff.md)): a fresh clone of this repository, Node 20, an empty npm cache, a laptop under heavy load (load average about 100). Three commands and 15.1 s to a first handoff and pickup: clone 1.2 s, install and build 10.6 s, `npm run try` 3.3 s. With your own project and a Claude Code session in it, four more commands (`npm link -w code`, `baton up --local`, `baton handoff --from-session`, `baton resume`), each done in under a second. Before this, the README's path took nine commands to the same point (a hub, `init`, a second clone of the project to resume into) and stopped at "This checkout has uncommitted changes" for anyone resuming where Claude Code had worked. `npm link` needs write access to npm's global folder; without it, call `node <checkout>/code/dist/cli.js` wherever these examples say `baton`. `npm run try` runs in `npm run verify` and in CI, so the first try cannot quietly break.
 
 `--from-session` reads your newest Claude Code or Codex session for this checkout (`latest`; or a session id or id prefix, `claude-code` or `codex` for that agent's newest, or a path to a `.jsonl` file). Claude Code keeps sessions in `~/.claude/projects/<folder>/`, Codex in `~/.codex/sessions/` (`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured); a session counts when it started in this checkout or a folder inside it. Baton builds a brief from it and shows you the brief before anything is published; nothing goes out until you answer yes (`--yes` in scripts; without a terminal and without `--yes` it publishes nothing). Your prompts stay on your machine unless you add `--prompts` (they are where a pasted password with no recognisable shape would be); without them, say what the goal is in `-m`. (`--no-prompt`, from before prompts were opt-in, is still accepted.) `--to` names the receiving agent (default: the other one of the two) and `--to-user` the person, so the handoff above lands in `bob/codex`'s inbox. The code travels as in [Hand off unfinished code](#hand-off-unfinished-code).
 
