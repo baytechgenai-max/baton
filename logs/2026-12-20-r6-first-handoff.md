@@ -53,10 +53,18 @@ Steps 6 and 7 took 2.2 s together including 1.5 s of simulated typing. `node inf
 ## Gates
 
 - `npm run verify` (copy under the cache folder, load 82–107): exit 0, 33.8 s; backend 110/110, frontend 71/71, code **91/91** (+6: in-place resume unit test; one machine one folder by CLI and `baton_resume`; the session's agent as publisher; no hub before the brief; `up --local`; the no-space error), gallery DOM 7/7, web UI e2e ok, MCP App e2e ok, `check:pack` ok, typecheck ok (36 scripts), `npm run try` ok (8.4 s under load).
-- Later gate runs and the demo and two-machine checks: see STATUS.md, Latest loop.
+- After rebasing on `e1c34cc` (main with the macOS and Windows CI jobs): `npm run verify` exit 0, 32.3 s at load 127–133, same counts. `npm run demo:static` ok, `node infra/check-demo.mjs frontend/dist-demo/site` leak check ok (3 files), `npm run test:demo -w frontend` ok.
+- `npm run test:two-machine`: a first run at load 112–181 failed 1 check (2 counting the parent) by design: Bob's join now lists the handoff as from `alice/claude-code@alice-laptop` (the session's agent) where the harness expected `alice/cli@alice-laptop`. Expectation updated; rerun **62/62** in 77 s at load 95–164.
+- Windows (main now runs `npm test` on windows-latest): the new tests use `homeEnv` (HOME and USERPROFILE), `path.basename` for the worktree hint, and no POSIX modes. The printed next steps say `baton` also when Windows' `baton.cmd` shim runs `...\node_modules\baton-agent\dist\cli.js`. `npm run try` is not in the Windows job; nothing here has run on Windows.
 
 ## Not done, and why
 
 - Not run inside a real Claude Code or Codex: the try uses a synthetic transcript, and the own-project run used one too. Running Codex itself needs its API (network).
 - `npm link` writes to npm's global folder; where that is not allowed, `node <checkout>/code/dist/cli.js` works (the README says so). On Windows nothing of this has run.
 - The receiver's identity on one machine is `<you>/cli` unless the person passes `--agent codex` or Codex calls `baton_resume`; Baton does not guess the calling agent from the environment.
+
+## Second item: the Linux fsync numbers (from STATUS "Next loop")
+
+Why this one: of the "Next loop" items, the physical two-device run and O4 are the owner's, the registry install and the Windows CI run need the network (and the lead has since added Windows CI), and the owner review is the owner's. The Linux fsync run is engineer-only, needs neither a second machine nor the network (colima was up with `node:24-bookworm-slim` cached), and it is the one measurement an owner decision is waiting on (007, question 2: durable by default in the Docker image), and the first Known gap in STATUS.
+
+Run: `node infra/bench.mjs 2000 [--fsync]` ABBA ×2 and `node infra/bench-fsync.mjs 600` (twice) in a container, data on the VM's ext4 through a Docker volume, the build mounted read-only. Numbers and caveats are in decision 007, section "Linux: first numbers". In short: at store level durable mode cost ~2.2–2.4× on Linux (683 vs 1,646 and 191 vs 428 per second), against ~100× on macOS; a raw `append` + `datasync` took p50 1.0–2.5 ms. The HTTP ABBA was not usable: the host's load (100–147) swung the CPU-bound off arm 5×. Still needed before the owner decides: an HTTP run on a quiet Linux host or a small cloud VM.

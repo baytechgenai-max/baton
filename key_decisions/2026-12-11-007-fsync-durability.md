@@ -189,12 +189,35 @@ Both residual gaps of loop 4, closed. Nothing changes with the flag off.
 - orphan blob trusted;
 - logs flushed before blobs.
 
+## Linux: first numbers (2026-12-20, round 6)
+
+Run on the same laptop, in Linux: a `node:24-bookworm-slim` container on colima's VM (Apple Virtualization framework, 4 vCPUs, kernel 6.8.0-50, Node 24.24.0), the data directory on a Docker volume that is the VM's own ext4 root (`/dev/root ... ext4 rw,relatime,discard,commit=30`), the repository's build mounted read-only. The VM's disk is a file on the Mac's SSD, so whether a guest `fdatasync` reaches the drive depends on the hypervisor's cache mode: this is Linux's flush path (ext4 `fdatasync`, not `F_FULLFSYNC`), not a server's disk. The host's load average was 100–147 throughout (other sessions), so absolute rates are low and noisy; compare the arms within a run.
+
+Store, no HTTP (`node infra/bench-fsync.mjs 600`, 16 concurrent, rounds alternated):
+
+| Variant | Run 1 rounds | Run 1 median | Run 2 rounds (6, alternated with off) | Run 2 median | Flushes per publish |
+| --- | --- | --- | --- | --- | --- |
+| off | 1,031 / 1,667 / 1,646 | 1,646 | 633 / 428 / 742 / 383 / 1,184 / 868 | 428 (mean 706) | 0 |
+| full (`fsync: true`) | 557 / 692 / 683 | **683** | 191 / 368 / 265 / 189 / 380 / 298 | **191** (mean 282) | log 0.67 + files 2.33 |
+| log flush only | 880 / 619 / 1,092 | 880 | — | — | log 0.42 |
+| blob/dir flushes only | 359 / 355 / 394 | 359 | — | — | files 2.33 |
+
+Raw `append` + `datasync` on one file: p50 1.0–2.5 ms, p95 2.9–11 ms (macOS `F_FULLFSYNC`: p50 3.7–4.0 ms, p95 4.1–4.3 ms).
+
+Over HTTP (`node infra/bench.mjs 2000 [--fsync]`, ABBA ×2): off 650, 121, 229, 250 per second; on 250, 189, 180, 95. The off arm, which is CPU-bound, swung 5× between runs with the host's load, so this run gives no usable ratio over HTTP; it is recorded, not used.
+
+Reading the numbers:
+
+- **On Linux the durable store costs about 2.2–2.4× (store level), not 100×.** On macOS the same store-level comparison was ~10,700 vs ~100–120 per second, because each of the ~3 flushes per publish is a device-wide `F_FULLFSYNC` of ~3.9 ms. Here a flush is ~1–2.5 ms and flushes of different files overlap: 2.33 blob flushes per publish still allow 359/s, about 2.5× what the same flushes allow on macOS (139–145/s).
+- **The blob flushes are still the larger cost** (files-only 359/s against log-only 880/s), as on macOS: group commit already shares the log flush (0.42–0.67 per publish); the next gain would be batching the blob and directory flushes.
+- **What this does not show:** a quiet machine, a real server disk (cloud block storage or NVMe with power-loss protection), or the HTTP ratio. These numbers support an opt-in that costs about half the throughput on Linux; they are not yet enough to make durable mode the default in the Docker image (owner question 2). A run on a quiet Linux host or a small cloud VM, over HTTP, is still the step before that decision.
+
 ## Recommendation
 
 1. **Keep the default off for 0.1.** Baton is a handoff space, and almost every artifact also exists on the publisher's machine (a file, an agent's output). Losing the last few seconds of publishes in a power cut costs a re-publish. A 29× slower publish would be visible every day on laptops, where most self-hosters run the hub.
 2. **Ship the flag as implemented** (`BATON_FSYNC=1`, `HubOptions.fsync`) for operators who want power-loss durability, documented with its cost. Even at ~100 publishes/s on the slowest platform, it is far above the default write rate limit (300 per space per minute = 5/s).
 3. **Before considering a default-on durable mode, do group commit** (done in loop 4, see above; this item is kept as written): concurrent writers to one space share one log flush. Records are appended under the queue, and the flush happens after the queue is released, with every writer whose bytes landed before it started waiting on the same flush. Blob flushes can similarly be batched behind one directory flush. Measured locally, the log flush alone caps one space at ~244/s; group commit removes that cap for concurrent agents. The blob flushes remain, and only batching them changes the macOS figure much. Group commit changes the failure semantics: a failed shared flush must fail every waiter and stop the space accepting writes (after a failed `fsync`, the page cache state is unknown; see PostgreSQL's 2018 "fsyncgate"). Today's undo-on-failure is only correct because there is one record per flush.
-4. Re-run section 1 on a Linux host (`node infra/bench.mjs 2000 --fsync`, ABBA) and add the numbers here before the owner decides on any default.
+4. Re-run section 1 on a Linux host (`node infra/bench.mjs 2000 --fsync`, ABBA) and add the numbers here before the owner decides on any default. (2026-12-20: first Linux numbers above, store level, in a VM on a loaded laptop; the quiet-host HTTP run is still to do.)
 
 ## Consequences
 
