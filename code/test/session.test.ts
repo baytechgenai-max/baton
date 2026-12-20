@@ -18,7 +18,10 @@ import { LEAKS, claudeSession, codexCliSession, codexDesktopSession, codexExecSe
  * two receiving formats, and finding sessions on disk.
  */
 
-const ROOT = path.join(path.sep, 'work', 'app');
+// An absolute folder as the platform writes it: /work/app, or D:\work\app on Windows, where the
+// parsers resolve a session's paths against the drive (path.join would leave \work\app, which no
+// resolved path starts with).
+const ROOT = path.resolve(path.sep, 'work', 'app');
 
 function noLeaks(text: string): void {
   for (const leak of LEAKS) assert.ok(!text.includes(leak), `"${leak}" leaked into:\n${text}`);

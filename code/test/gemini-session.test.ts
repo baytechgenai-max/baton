@@ -17,7 +17,10 @@ import { LEAKS, claudeSession, geminiOldSession, geminiSession, writeClaude, wri
  * without touching a repository's own.
  */
 
-const ROOT = path.join(path.sep, 'work', 'app');
+// An absolute folder as the platform writes it: /work/app, or D:\work\app on Windows, where the
+// parsers resolve a session's paths against the drive (path.join would leave \work\app, which no
+// resolved path starts with).
+const ROOT = path.resolve(path.sep, 'work', 'app');
 const rel = (f: string) => (f.startsWith(ROOT) ? path.relative(ROOT, f).split(path.sep).join('/') : f);
 
 function noLeaks(text: string): void {
