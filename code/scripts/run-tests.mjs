@@ -6,6 +6,7 @@
 // expand globs itself. Extra arguments are passed through to node.
 import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -19,6 +20,10 @@ if (files.length === 0) {
   console.error('No test/*.test.ts files found.');
   process.exit(1);
 }
-const res = spawnSync(process.execPath, ['--import', 'tsx', '--test', ...process.argv.slice(2), ...files], { cwd: pkg, stdio: 'inherit' });
+// No test reads the real OpenCode store: one that names no data folder of its own gets a folder that
+// does not exist (OpenCode's is $XDG_DATA_HOME/opencode, else ~/.local/share/opencode).
+const env = { ...process.env, XDG_DATA_HOME: path.join(os.tmpdir(), 'baton-test-no-data-home') };
+for (const name of ['OPENCODE', 'OPENCODE_DB', 'BATON_OPENCODE_DIR', 'BATON_SQLITE', 'BATON_SQLITE3']) delete env[name];
+const res = spawnSync(process.execPath, ['--import', 'tsx', '--test', ...process.argv.slice(2), ...files], { cwd: pkg, stdio: 'inherit', env });
 if (res.error) throw res.error;
 process.exit(res.status ?? 1);

@@ -32,14 +32,16 @@ baton up [name]          # hub + MCP gateway on the LAN, with links another mach
                          # --tls: HTTPS with the hub's own certificate; the printed join line pins it (--pin sha256:...)
 baton handoff -m NOTE    # hand off with this checkout's code state (unpushed commits, uncommitted changes)
 baton handoff --from-session --to codex [--to-user bob] [--prompts] [--yes]
-                         # ... plus a brief from your Claude Code, Codex, Cursor or Gemini CLI session, shown to you first
-                         # (--from-session cursor | gemini | claude-code | codex picks that agent's newest)
+                         # ... plus a brief from your Claude Code, Codex, Cursor, Gemini CLI or OpenCode session, shown to you first
+                         # (--from-session cursor | gemini | opencode | claude-code | codex picks that agent's newest)
                          # no hub set up (or --local): kept in the repository, .git/baton/, no daemon
 baton resume [name]      # rebuild that code state here on a new branch, check it matches, acknowledge
                          # no name: the newest handoff waiting in this repository; --list: all of them
-                         # [--format codex|claude-code|cursor|gemini]: how to write the session brief, if any;
+                         # [--format codex|claude-code|cursor|gemini|opencode]: how to write the session brief, if any;
                          # as Cursor (--agent cursor) it also goes to .cursor/rules/baton-handoff.mdc,
-                         # as Gemini CLI (--agent gemini) to GEMINI.md (never over your own: then BATON-HANDOFF.md)
+                         # as Gemini CLI (--agent gemini) to GEMINI.md (never over your own: then BATON-HANDOFF.md),
+                         # as OpenCode (--agent opencode) to AGENTS.md (beside your own AGENTS.md or CLAUDE.md:
+                         # BATON-HANDOFF.md, named in opencode.json "instructions")
 baton init | join | whoami | mcp-config
 baton push <file> | pull <name|id> | ls [search] | history <name>
 baton inbox [--wait 30] | ack <id> [note] | share <id> | rm <id> | watch

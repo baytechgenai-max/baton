@@ -11,9 +11,9 @@ import type { ArtifactMeta } from './client.js';
 import { configPath, hubConfigured, loadConfig, parseInvite, writeConfigFile } from './config.js';
 import { fetchLocal, findLocal, listLocal, listLocalArtifacts, localDir, localLine, markSent, resumeLocal, saveLocal } from './local.js';
 import { createInterface } from 'node:readline/promises';
-import { BRIEF_FORMATS, CURSOR_RULE, GEMINI_CONTEXT, buildBrief, formatBrief, formatFor, knownAgent, parseBrief, renderBriefSection, sessionSpan } from './brief.js';
+import { BRIEF_FORMATS, CURSOR_RULE, GEMINI_CONTEXT, OPENCODE_CONTEXT, buildBrief, formatBrief, formatFor, knownAgent, parseBrief, renderBriefSection, sessionSpan } from './brief.js';
 import type { BriefFormat } from './brief.js';
-import { briefNextStep, captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary, writeCursorRule, writeGeminiContext } from './handoff.js';
+import { briefNextStep, captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary, writeCursorRule, writeGeminiContext, writeOpenCodeInstructions } from './handoff.js';
 import type { CodeState } from './handoff.js';
 import { AGENT_LABEL, findSessions, pickSession, readSession } from './session.js';
 import { joinSnippets, up } from './up.js';
@@ -54,18 +54,19 @@ const HELP = [
   '  committed, seen from every worktree of it, no daemon. With a hub, it goes to the space.',
   '  handoff [note-file]    hand off with this checkout\'s code state: unpushed commits and uncommitted',
   '                         changes as patches  [--to WHO] [-m NOTE] [--name N] [--repo DIR] [--local]',
-  '                         --from-session [latest|ID|claude-code|codex|cursor|gemini|FILE]: add a brief',
-  '                         of your Claude Code, Codex, Cursor or Gemini CLI session (plan, files, commands,',
-  '                         open questions; latest = the newest, an agent name = that agent\'s newest); then',
-  '                         --to names the receiving agent (codex|claude-code|cursor|gemini) [--to-user bob]',
+  '                         --from-session [latest|ID|claude-code|codex|cursor|gemini|opencode|FILE]: add a',
+  '                         brief of your Claude Code, Codex, Cursor, Gemini CLI or OpenCode session (plan, files,',
+  '                         commands, open questions; latest = the newest, an agent name = that agent\'s newest);',
+  '                         then --to names the receiving agent (codex|claude-code|cursor|gemini|opencode) [--to-user bob]',
   '                         [--prompts] also send your first and latest prompt (left out by default)',
   '                         [-y, --yes] publish without asking',
   '  resume [name|id]       rebuild that code state here on a new branch and acknowledge the handoff',
-  '                         [--repo DIR] [--branch NAME] [--format codex|claude-code|cursor|gemini] for the brief;',
+  '                         [--repo DIR] [--branch NAME] [--format codex|claude-code|cursor|gemini|opencode] for the brief;',
   '                         as Cursor (--agent cursor, or a handoff --to cursor) the brief is also written',
   '                         to .cursor/rules/baton-handoff.mdc, a rule Cursor applies to every chat; as Gemini CLI',
   '                         to GEMINI.md (or, beside your own GEMINI.md, BATON-HANDOFF.md named in .gemini/settings.json);',
-  '                         kept out of git;',
+  '                         as OpenCode to AGENTS.md (or, beside your own AGENTS.md or CLAUDE.md, BATON-HANDOFF.md',
+  '                         named in opencode.json "instructions"); kept out of git;',
   '                         in the very folder it came from: checks the files, rebuilds nothing.',
   '                         No name: the newest handoff waiting in this repository. [--local]',
   '                         [--list] the handoffs kept in this repository, waiting and picked up',
@@ -126,9 +127,31 @@ async function geminiContext(repoDir: string, text: string): Promise<{ file?: st
   }
 }
 
-/** Where the brief is written for the receiving agent, by its format (Cursor and Gemini CLI read it from a file). */
+/**
+ * The brief for OpenCode goes where it reads instructions (AGENTS.md, or a file of its own named in
+ * opencode.json `instructions` beside the repository's own AGENTS.md or CLAUDE.md); the line that says so.
+ */
+async function openCodeInstructions(repoDir: string, text: string): Promise<{ file?: string; line: string }> {
+  try {
+    const r = await writeOpenCodeInstructions(repoDir, text);
+    const name = path.basename(r.file);
+    const kept = r.excluded ? '; listed in .git/info/exclude, so never committed or handed on' : '';
+    if (r.via === 'AGENTS.md') return { file: r.file, line: `Brief written to ${OPENCODE_CONTEXT} for OpenCode (its instructions file, read with every message${kept}).` };
+    const own = `This repository's own ${r.beside ?? OPENCODE_CONTEXT} is left as it is (a new AGENTS.md would be read in its place)`;
+    if (r.todo) return { file: r.file, line: `Brief written to ${name} for OpenCode${kept}. ${own}; to load the brief, ${r.todo}.` };
+    const where = r.config && path.basename(path.dirname(r.config)) === '.opencode' ? '.opencode/opencode.json' : 'opencode.json';
+    return {
+      file: r.file,
+      line: `Brief written to ${name} for OpenCode${kept}. ${own}; ${r.config ? `${name} is added to "instructions" in ${where}` : `"instructions" already names ${name}`}, so OpenCode reads it too.`,
+    };
+  } catch (err) {
+    return { line: `warning: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/** Where the brief is written for the receiving agent, by its format (Cursor, Gemini CLI and OpenCode read it from a file). */
 const writeFor = (format: BriefFormat | undefined, repoDir: string, text: string): Promise<{ file?: string; line: string }> | undefined =>
-  format === 'cursor' ? cursorRule(repoDir, text) : format === 'gemini' ? geminiContext(repoDir, text) : undefined;
+  format === 'cursor' ? cursorRule(repoDir, text) : format === 'gemini' ? geminiContext(repoDir, text) : format === 'opencode' ? openCodeInstructions(repoDir, text) : undefined;
 
 /** The `claude` CLI, for `mcp-config --client claude-code --global --write` (connect.ts). */
 const realClaude: ClaudeCli = {
@@ -554,9 +577,12 @@ async function main(): Promise<void> {
       let to = values.to;
       if (fromSession) {
         const root = [captured.root ?? repo, repo];
-        const session = await pickSession(await findSessions(root), fromSession, repo);
+        const sessions = await findSessions(root);
+        const session = await pickSession(sessions, fromSession, repo);
+        // OpenCode's database could not be read here: its sessions were not among those to pick from.
+        if (sessions.unreadable && session.agent !== 'opencode') console.error(`warning: ${sessions.unreadable}`);
         const rec = await readSession(session);
-        // The receiving agent: --to, or by default the other of Claude Code and Codex (from Cursor or Gemini CLI: Codex).
+        // The receiving agent: --to, or by default the other of Claude Code and Codex (from Cursor, Gemini CLI or OpenCode: Codex).
         const target = values.to ?? (session.agent === 'codex' ? 'claude-code' : 'codex');
         // Published as the agent whose session this is (alice/claude-code), unless --agent or the config names one.
         if (!values.agent && ident.agent === 'cli') ident.agent = session.agent;
@@ -636,7 +662,7 @@ async function main(): Promise<void> {
     }
 
     case 'resume': {
-      if (values.format !== undefined && !(BRIEF_FORMATS as readonly string[]).includes(values.format)) throw new Error('--format must be codex, claude-code, cursor or gemini.');
+      if (values.format !== undefined && !(BRIEF_FORMATS as readonly string[]).includes(values.format)) throw new Error('--format must be codex, claude-code, cursor, gemini or opencode.');
       const repoDir = path.resolve(values.repo ?? '.');
       if (values.list) {
         const all = await listLocal(repoDir);

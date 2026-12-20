@@ -439,9 +439,9 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
         version: z.number().int().positive().optional().describe('Specific version; latest when omitted.'),
         branch: z.string().max(L.branch).regex(/^[\w./-]+$/).optional().describe('Branch to create. Default baton/<handoff name>.'),
         format: z
-          .enum(['auto', 'codex', 'claude-code', 'cursor', 'gemini'])
+          .enum(['auto', 'codex', 'claude-code', 'cursor', 'gemini', 'opencode'])
           .optional()
-          .describe('How to write the session brief: codex (an AGENTS.md block, plan for update_plan), claude-code (a CLAUDE.md block, todo list for TodoWrite), cursor (a .cursor/rules project rule, to-dos for TodoWrite) or gemini (a GEMINI.md, to-dos for write_todos). Default auto: your agent name.'),
+          .describe('How to write the session brief: codex (an AGENTS.md block, plan for update_plan), claude-code (a CLAUDE.md block, todo list for TodoWrite), cursor (a .cursor/rules project rule, to-dos for TodoWrite) gemini (a GEMINI.md, to-dos for write_todos) or opencode (an AGENTS.md for OpenCode, to-dos for todowrite). Default auto: your agent name.'),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     },

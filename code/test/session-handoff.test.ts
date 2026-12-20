@@ -10,6 +10,7 @@ import { startHub } from 'baton-hub';
 import type { RunningHub } from 'baton-hub';
 import { LEAKS, claudeSession, codexExecSession, cursorSession, geminiSession, writeClaude, writeCodex, writeCursor, writeGemini } from './session-fixtures.js';
 import { programArgs } from './entry.js';
+import { openCodeV1Story, writeOpenCodeStorage } from './opencode-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -35,7 +36,7 @@ const clients: Client[] = [];
 function homeEnv(home: string, user: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'].includes(k)) env[k] = v;
+    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'].includes(k)) env[k] = v;
   }
   return {
     ...env,
@@ -435,6 +436,61 @@ test('Gemini CLI on one machine, no hub: its session handed to Claude Code as ha
   const next = await baton(hana, 'hana', ['--user', 'hana', '--machine', 'h1', 'handoff', '--from-session', 'gemini', '--yes', '--json'], repo);
   assert.equal(next.code, 0, next.stderr);
   assert.ok(!JSON.parse(next.stdout).code_state.files.includes('GEMINI.md'), next.stdout);
+});
+
+test('OpenCode on one machine, no hub: its session handed to Claude Code as olga/opencode with exit codes, and a Codex session handed to OpenCode as an AGENTS.md kept out of git', async () => {
+  const olga = path.join(dir, 'home-olga');
+  await mkdir(olga, { recursive: true });
+  const repo = await clone(olga, 'olga', 'app');
+  await writeFile(path.join(repo, 'src', 'config.js'), 'export const port = () => Number(process.env.PORT ?? 8080);\n');
+  // OpenCode's record of the session, where OpenCode 1.0-1.1 keeps it: ~/.local/share/opencode/storage/ (no XDG_DATA_HOME here).
+  await writeOpenCodeStorage(path.join(olga, '.local', 'share', 'opencode'), openCodeV1Story(repo));
+
+  const sent = await baton(olga, 'olga', ['--user', 'olga', '--machine', 'o1', 'handoff', '--from-session', 'opencode', '--to', 'claude-code', '--yes', '-m', 'Over to Claude Code.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your OpenCode session ses_4c1f \(2026-12-19 15:00 to [^)]+ UTC\), for claude-code:/);
+  assert.match(sent.stderr, /\*\*Commands whose last run failed:\*\*\n\n- `npm test` \(exit 1\)/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by OpenCode\):\*\*\n\n- `npm run e2e`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by olga\/opencode@o1 .*\| to: claude-code/);
+  assert.match(sent.stdout, /brief: prompts left out, 3 plan step\(s\), \d+ file\(s\), 3 failing command\(s\), 2 open question\(s\)/);
+
+  const claude = await baton(olga, 'olga', ['--user', 'olga', '--machine', 'o1', 'resume'], repo);
+  assert.equal(claude.code, 0, claude.stderr);
+  assert.match(claude.stdout, /Pickup recorded as olga\/claude-code@o1/);
+  assert.match(claude.stdout, /# CLAUDE\.md: handoff from an OpenCode session/);
+  assert.match(claude.stdout, /- \[x\] Read PORT in src\/server\.js\n- \[ \] Update the server tests \(in progress\)/);
+  assert.match(claude.stdout, /`src\/server\.js` \(edited\), `src\/config\.js` \(created\)/);
+  assert.match(claude.stdout, /- `npm test` \(exit 1\)/);
+  assert.match(claude.stdout, /- `npm run e2e` \(outcome not recorded by OpenCode\)/);
+  assert.match(claude.stdout, /- Should PORT=0 pick a free port\?/);
+  for (const leak of [...LEAKS, 'LEAK-SIDECHAIN']) assert.ok(!claude.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to OpenCode: a Codex session, handed over by name; the brief goes where OpenCode reads instructions.
+  await writeCodex(path.join(olga, '.codex'), '0193aaaa-bbbb-7ccc-8ddd-eeeeffff0004', codexExecSession(repo));
+  const toOpenCode = await baton(olga, 'olga', ['--user', 'olga', '--machine', 'o1', 'handoff', '--from-session', 'codex', '--to', 'opencode', '--yes', '-m', 'Over to OpenCode.'], repo);
+  assert.equal(toOpenCode.code, 0, toOpenCode.stderr);
+  assert.match(toOpenCode.stdout, /handoff\/main v2 .* by olga\/codex@o1 .*\| to: opencode/);
+  const before = git(olga, 'olga', repo, 'status', '--porcelain');
+  const picked = await baton(olga, 'olga', ['--user', 'olga', '--machine', 'o1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as olga\/opencode@o1/);
+  assert.match(picked.stdout, /Brief written to AGENTS\.md for OpenCode \(its instructions file, read with every message; listed in \.git\/info\/exclude, so never committed or handed on\)\./);
+  assert.match(picked.stdout, /Next: start OpenCode in this folder/);
+  const md = await readFile(path.join(repo, 'AGENTS.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Codex session, for OpenCode\n/);
+  assert.match(md, /Handoff note from olga\/codex@o1:\n\n> Over to OpenCode\./);
+  assert.match(md, /- `npm test` \(exit 1\)/);
+  assert.equal(git(olga, 'olga', repo, 'status', '--porcelain'), before, 'AGENTS.md is not a change git sees');
+  // --agent opencode on an older handoff rewrites the brief in place; the exclude line is added once; JSON names the file.
+  const again = await baton(olga, 'olga', ['--user', 'olga', '--machine', 'o1', 'resume', 'handoff/main', '--version', '2', '--agent', 'opencode', '--json'], repo);
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(JSON.parse(again.stdout).rule, path.join(await realpath(repo), 'AGENTS.md'));
+  const exclude = await readFile(path.join(repo, '.git', 'info', 'exclude'), 'utf8');
+  assert.equal(exclude.split('\n').filter((l) => l === '/AGENTS.md').length, 1);
+  // The brief never travels: the next handoff's code state does not carry it.
+  const next = await baton(olga, 'olga', ['--user', 'olga', '--machine', 'o1', 'handoff', '--from-session', 'opencode', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.includes('AGENTS.md'), next.stdout);
 });
 
 test('a hub named but no space for it: handoff fails before the brief, and says how to start one', async () => {

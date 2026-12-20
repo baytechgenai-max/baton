@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { findOpenCodeSessions, openCodeSessionFile, readOpenCodeSession } from './opencode-session.js';
 
 /**
  * Reading a coding agent's own session record, for a handoff brief.
@@ -18,14 +19,17 @@ import { createInterface } from 'node:readline';
  * `-` (none at the ends); the transcript itself does not name the folder. Gemini CLI keeps one
  * file per session under `~/.gemini/tmp/<project>/chats/` (`GEMINI_CLI_HOME` moves `~`), where
  * `<project>` is the SHA-256 of the folder's path (older releases) or a short name kept in
- * `~/.gemini/projects.json` and in that folder's `.project_root`; see {@link GeminiSession}.
+ * `~/.gemini/projects.json` and in that folder's `.project_root`; see {@link GeminiSession}. OpenCode
+ * keeps sessions in its data folder (`$XDG_DATA_HOME/opencode`, else `~/.local/share/opencode`): JSON
+ * files in its 1.0 and 1.1 releases, a SQLite database (`opencode.db`) since; each session names
+ * its folder. See `opencode-session.ts`.
  *
  * What is read, and nothing else:
  * - the user's prompts (typed text only; harness notes such as `<system-reminder>`, command
  *   output and Codex's environment context are skipped);
  * - the plan or todo list: Claude Code's `TodoWrite` (and `TaskCreate` / `TaskUpdate`), Codex's
  *   `update_plan`, Cursor's `CreatePlan` and `TodoWrite` (merged by todo id), Gemini CLI's
- *   `write_todos`; the last state wins;
+ *   `write_todos`, OpenCode's `todowrite`; the last state wins;
  * - which files the edit tools changed (paths only, never the text written), and the files its
  *   successful shell commands wrote, as far as the command line shows (`sed -i`, `> file`, ...);
  * - shell command lines and whether each run failed (the exit code only, never the output).
@@ -33,7 +37,8 @@ import { createInterface } from 'node:readline';
  *   marked as not recorded (never guessed), its edits are counted as made, and files its commands
  *   may have written are not read off the command line (git's list of uncommitted files has them).
  *   Gemini CLI keeps each command's output, and the exit code is read from its closing lines
- *   (only the code, never the output); a run whose output was kept without them is "not recorded";
+ *   (only the code, never the output); a run whose output was kept without them is "not recorded".
+ *   OpenCode keeps each command's exit code in the tool call's metadata;
  * - questions the agent asked: `AskUserQuestion` (Cursor: `AskQuestion`) calls left unanswered,
  *   and question sentences in the agent's last message after the user's last prompt.
  * Never read into the brief: reasoning / thinking blocks, tool outputs, file contents, the
@@ -51,11 +56,11 @@ import { createInterface } from 'node:readline';
  * and its older one-object `.json` files (as listed at {@link GeminiSession}).
  */
 
-export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini';
+export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini' | 'opencode';
 
-export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini'];
+export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini', 'opencode'];
 
-export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI' };
+export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode' };
 
 export type StepStatus = 'pending' | 'in_progress' | 'completed';
 
@@ -96,7 +101,8 @@ export interface SessionRecord {
   toolCalls: number;
 }
 
-function emptyRecord(agent: SessionAgent): SessionRecord {
+/** An empty record for one agent's session (shared with the OpenCode reader). */
+export function emptyRecord(agent: SessionAgent): SessionRecord {
   return { agent, id: '', prompts: [], plan: [], files: new Map(), commands: [], questions: [], toolCalls: 0 };
 }
 
@@ -109,7 +115,8 @@ function time(v: unknown): number | undefined {
   return Number.isFinite(ms) ? ms : undefined;
 }
 
-function span(rec: SessionRecord, at: number | undefined): void {
+/** Widen a record's start and end to take in `at` (ms). */
+export function span(rec: SessionRecord, at: number | undefined): void {
   if (at === undefined) return;
   rec.start = rec.start === undefined ? at : Math.min(rec.start, at);
   rec.end = rec.end === undefined ? at : Math.max(rec.end, at);
@@ -157,7 +164,7 @@ function argvCommand(argv: unknown): string | undefined {
   return str(list.join(' '));
 }
 
-function stepStatus(v: unknown): StepStatus {
+export function stepStatus(v: unknown): StepStatus {
   return v === 'completed' || v === 'in_progress' ? v : 'pending';
 }
 
@@ -277,7 +284,7 @@ export function commandFiles(command: string, cwd = '.'): { path: string; change
 }
 
 /** Add the files successful commands wrote, after what the edit tools recorded (which wins). */
-function addCommandFiles(rec: SessionRecord): void {
+export function addCommandFiles(rec: SessionRecord): void {
   for (const run of rec.commands) {
     // A run whose outcome is not recorded may have changed nothing: not guessed.
     if (run.failed || run.unrecorded) continue;
@@ -1090,9 +1097,14 @@ function parseGemini(text: string, cwd?: string): SessionRecord {
   return parser.finish();
 }
 
-/** Parse a whole session held in memory (tests, small files). `cwd`: the folder a Cursor or Gemini CLI session ran in (its record does not say). */
+/**
+ * Parse a whole session held in memory (tests, small files). `cwd`: the folder a Cursor or Gemini
+ * CLI session ran in (its record does not say). OpenCode keeps a session as many files or database
+ * rows, not one text: read it with {@link readSession}.
+ */
 export function parseSession(agent: SessionAgent, text: string, cwd?: string): SessionRecord {
   if (agent === 'gemini') return parseGemini(text, cwd);
+  if (agent === 'opencode') throw new Error('An OpenCode session is not one file of text: read it with readSession.');
   const parser = agent === 'claude-code' ? new ClaudeSession() : agent === 'codex' ? new CodexSession() : new CursorSession(cwd);
   for (const line of text.split('\n')) if (line.trim()) parser.line(line);
   return parser.finish();
@@ -1110,6 +1122,9 @@ export interface SessionFile {
   /** The folder the session ran in, when the file does not say (Cursor: the folder it is filed under). */
   cwd?: string;
 }
+
+/** Sessions found for a folder; `unreadable` says what could not be read (OpenCode's database with no SQLite reader here). */
+export type SessionList = SessionFile[] & { unreadable?: string };
 
 /** Claude Code's config folder: `$CLAUDE_CONFIG_DIR`, else `~/.claude`. */
 export function claudeDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -1310,12 +1325,13 @@ async function jsonlFiles(dir: string, depth: number, out: string[] = []): Promi
 const MAX_CODEX_HEADS = 2000;
 
 /**
- * The Claude Code, Codex, Cursor and Gemini CLI sessions that ran in `root` or a folder inside it,
- * newest first. Sub-agents' records are not listed. Cursor's and Gemini CLI's records do not name
- * their folder (Gemini CLI's only its hash), so only those filed under `root` itself are found (a
- * Cursor workspace or a Gemini CLI session started in a folder inside the repository is not).
+ * The Claude Code, Codex, Cursor, Gemini CLI and OpenCode sessions that ran in `root` or a folder
+ * inside it, newest first. Sub-agents' records are not listed. Cursor's and Gemini CLI's records do
+ * not name their folder (Gemini CLI's only its hash), so only those filed under `root` itself are
+ * found (a Cursor workspace or a Gemini CLI session started in a folder inside the repository is
+ * not). When OpenCode's database is there but cannot be read, the list's `unreadable` says so.
  */
-export async function findSessions(root: string | string[], env: NodeJS.ProcessEnv = process.env): Promise<SessionFile[]> {
+export async function findSessions(root: string | string[], env: NodeJS.ProcessEnv = process.env): Promise<SessionList> {
   const roots = folderAliases(root);
   const found: SessionFile[] = [];
   const stamp = async (file: string): Promise<number | null> => (await fs.stat(file).catch(() => null))?.mtimeMs ?? null;
@@ -1398,15 +1414,21 @@ export async function findSessions(root: string | string[], env: NodeJS.ProcessE
       }
     }
   }
-  return found.sort((a, b) => b.modified - a.modified);
+
+  // OpenCode: every session names its folder (JSON files in 1.0 and 1.1, opencode.db since).
+  const opencode = await findOpenCodeSessions(roots, env);
+  found.push(...opencode.sessions);
+  const list: SessionList = found.sort((a, b) => b.modified - a.modified);
+  if (opencode.unreadable) list.unreadable = opencode.unreadable;
+  return list;
 }
 
 /**
- * Pick a session: `latest` (or nothing) = the newest; `claude-code` / `codex` / `cursor` / `gemini`
- * = that agent's newest; a path to a `.jsonl` file (or a Gemini CLI `.json` one); or an id, or an
- * id prefix of at least 4 characters.
+ * Pick a session: `latest` (or nothing) = the newest; `claude-code` / `codex` / `cursor` / `gemini` /
+ * `opencode` = that agent's newest; a path to a `.jsonl` file (or a Gemini CLI `.json` one, or an
+ * OpenCode 1.x `storage/session/.../<id>.json`); or an id, or an id prefix of at least 4 characters.
  */
-export async function pickSession(sessions: SessionFile[], wanted: string | undefined, root: string): Promise<SessionFile> {
+export async function pickSession(sessions: SessionList, wanted: string | undefined, root: string): Promise<SessionFile> {
   // `root` only names the folder in messages.
   const w = (wanted ?? 'latest').trim();
   if (w.endsWith('.jsonl') || w.endsWith('.json')) {
@@ -1415,7 +1437,11 @@ export async function pickSession(sessions: SessionFile[], wanted: string | unde
     if (!info?.isFile()) throw new Error(`Session file not found: ${file}`);
     const gemini = await isGeminiFile(file);
     if (gemini) return { agent: 'gemini', id: gemini.id ?? path.basename(file).replace(/\.jsonl?$/, ''), file, modified: info.mtimeMs, cwd: path.resolve(root) };
-    if (w.endsWith('.json')) throw new Error(`${file} is not a Gemini CLI session (the one agent that keeps sessions as .json files).`);
+    if (w.endsWith('.json')) {
+      const opencode = await openCodeSessionFile(file);
+      if (opencode) return { agent: 'opencode', id: opencode.id, file, modified: info.mtimeMs, cwd: opencode.cwd };
+      throw new Error(`${file} is not a Gemini CLI session, nor an OpenCode 1.x one (the agents that keep sessions as .json files).`);
+    }
     const h = await head(file);
     if (!h && (await isCursorFile(file))) return { agent: 'cursor', id: path.basename(file, '.jsonl'), file, modified: info.mtimeMs, cwd: path.resolve(root) };
     return { agent: h?.codex ? 'codex' : 'claude-code', id: h?.id ?? path.basename(file, '.jsonl'), file, modified: info.mtimeMs };
@@ -1423,9 +1449,10 @@ export async function pickSession(sessions: SessionFile[], wanted: string | unde
   const agent = (SESSION_AGENTS as readonly string[]).includes(w) ? (w as SessionAgent) : undefined;
   const pool = agent ? sessions.filter((s) => s.agent === agent) : sessions;
   if (pool.length === 0) {
+    const unreadable = sessions.unreadable && (!agent || agent === 'opencode') ? ` ${sessions.unreadable}` : '';
     throw new Error(
-      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor or Gemini CLI'} session found for ${path.basename(root)}. ` +
-        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects and ~/.gemini/tmp (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, or a Gemini CLI .json one>.',
+      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor, Gemini CLI or OpenCode'} session found for ${path.basename(root)}.${unreadable} ` +
+        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects, ~/.gemini/tmp and ~/.local/share/opencode (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, or a Gemini CLI .json one>.',
     );
   }
   if (w === 'latest' || agent) return pool[0]!;
@@ -1435,8 +1462,9 @@ export async function pickSession(sessions: SessionFile[], wanted: string | unde
   throw new Error(`${matches.length > 1 ? 'More than one session starts with' : 'No session matches'} "${w}". Newest sessions here:\n${list}`);
 }
 
-/** Read a session file, one line at a time (transcripts reach hundreds of MB). */
-export async function readSession(session: SessionFile): Promise<SessionRecord> {
+/** Read a session file, one line at a time (transcripts reach hundreds of MB); an OpenCode session from its files or database rows. */
+export async function readSession(session: SessionFile, env: NodeJS.ProcessEnv = process.env): Promise<SessionRecord> {
+  if (session.agent === 'opencode') return readOpenCodeSession(session, env);
   if (session.agent === 'gemini') {
     const parser = new GeminiSession(session.cwd);
     let parsed = 0;

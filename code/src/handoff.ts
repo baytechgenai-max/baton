@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, renderBriefSection } from './brief.js';
+import { CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
@@ -307,14 +307,17 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * The coding agent this command runs inside, from what it sets for the commands it runs: Claude
  * Code sets `CLAUDECODE=1`; Codex sets `CODEX_THREAD_ID` (and `CODEX_SANDBOX`,
  * `CODEX_SANDBOX_NETWORK_DISABLED` when it runs a command in its sandbox); Gemini CLI sets
- * `GEMINI_CLI=1` (its shell tool's documentation). Undefined when none (a person's terminal) or
- * more than one (one runs inside another: no telling which asked).
+ * `GEMINI_CLI=1` (its shell tool's documentation); OpenCode sets `OPENCODE=1` for the commands it
+ * runs (1.x `packages/opencode/src/index.ts`, 2.x `packages/core/src/tool/plugin/shell.ts`).
+ * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
+ * which asked).
  */
-export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | undefined {
-  const found: ('claude-code' | 'codex' | 'gemini')[] = [];
+export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | undefined {
+  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode')[] = [];
   if (env.CLAUDECODE === '1') found.push('claude-code');
   if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED) found.push('codex');
   if (env.GEMINI_CLI === '1') found.push('gemini');
+  if (env.OPENCODE === '1') found.push('opencode');
   return found.length === 1 ? found[0] : undefined;
 }
 
@@ -329,6 +332,10 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
   if (format === 'gemini') {
     if (callingAgent(env) === 'gemini') return 'The brief is in Gemini CLI\'s context files now: run /memory reload to load it into this session.';
     return 'Next: start Gemini CLI in this folder: it loads the brief with its context files (/memory show lists them). Delete the file once the work is picked up.';
+  }
+  if (format === 'opencode') {
+    if (callingAgent(env) === 'opencode') return 'The brief is in OpenCode\'s instructions now: AGENTS.md is read again with your next message; a file named in opencode.json is read once OpenCode starts again.';
+    return 'Next: start OpenCode in this folder: it reads the brief with its instructions (AGENTS.md, and the files opencode.json names). Delete the file once the work is picked up.';
   }
   if (callingAgent(env)) return undefined;
   const [agent, file] = format === 'claude-code' ? ['Claude Code', 'CLAUDE.md'] : ['Codex', 'AGENTS.md'];
@@ -456,6 +463,92 @@ export async function writeGeminiContext(repoDir: string, text: string, env: Nod
   await writeFile(settingsFile, `${JSON.stringify(settings, null, 2)}\n`);
   if (made) excluded = (await excludeFromGit(repo, settingsRel, 'Gemini CLI settings `baton resume` made to load its handoff brief (never committed)')) && excluded;
   return { file, via: 'settings', excluded, settings: settingsFile };
+}
+
+export interface OpenCodeInstructionsResult {
+  /** The file the brief is in. */
+  file: string;
+  /** How OpenCode finds it: as AGENTS.md, or through the `instructions` setting in opencode.json. */
+  via: 'AGENTS.md' | 'instructions';
+  /** Its path, and a config file Baton made, are listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** The repository's own instruction file the brief was written beside (AGENTS.md, CLAUDE.md or CONTEXT.md). */
+  beside?: string;
+  /** The OpenCode config file Baton changed or made (`via: "instructions"`). */
+  config?: string;
+  /** When the setting could not be added: what the person does instead. */
+  todo?: string;
+}
+
+/** OpenCode's project config files, as Baton may change them: at the top, then in `.opencode/`. */
+const OPENCODE_CONFIGS = ['opencode.json', 'opencode.jsonc', '.opencode/opencode.json', '.opencode/opencode.jsonc'];
+
+/**
+ * Write the brief, in the OpenCode format, where OpenCode reads instructions, and keep it out of
+ * git (`info/exclude`, as for Cursor and Gemini CLI). OpenCode's instruction loader (1.x
+ * `packages/opencode/src/session/instruction.ts`; 2.x `packages/core/src/config/plugin/instruction.ts`
+ * and `session/instructions.ts`, read at v1.1.65 and v2.6.6) reads, in each folder from the one it
+ * starts in up to the top of the checkout, the first of AGENTS.md and CLAUDE.md (1.x also CONTEXT.md)
+ * it finds, plus every file its `instructions` setting names.
+ *
+ * - The top of the checkout has no AGENTS.md (or one Baton wrote: its first line is
+ *   {@link HANDOFF_MARK}) and no CLAUDE.md or CONTEXT.md: the brief is AGENTS.md.
+ * - Otherwise the repository's own file is left alone, and is not displaced either (a new AGENTS.md
+ *   would be read instead of its CLAUDE.md): the brief goes to {@link HANDOFF_FILE}, and that name is
+ *   added to `instructions` in the top `opencode.json` (made if missing, with OpenCode's `$schema`
+ *   so OpenCode does not write it back), else in `.opencode/opencode.json`. OpenCode merges these
+ *   lists across its config files, so a new file beside the repository's `opencode.jsonc` adds to it.
+ *   A config file git tracks, or that is not plain JSON (comments), is not changed: `todo` says
+ *   what to add.
+ */
+export async function writeOpenCodeInstructions(repoDir: string, text: string): Promise<OpenCodeInstructionsResult> {
+  const repo = await topOf(repoDir);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for OpenCode (never committed)';
+  const agents = path.join(repo, OPENCODE_CONTEXT);
+  const existing = await readFile(agents, 'utf8').catch(() => undefined);
+  const ours = existing === undefined || existing.startsWith(HANDOFF_MARK);
+  const others: string[] = [];
+  for (const name of ['CLAUDE.md', 'CONTEXT.md']) if (await readFile(path.join(repo, name)).then(() => true, () => false)) others.push(name);
+  if (ours && others.length === 0 && !(await tracked(repo, OPENCODE_CONTEXT))) {
+    await writeFile(agents, body);
+    return { file: agents, via: 'AGENTS.md', excluded: await excludeFromGit(repo, OPENCODE_CONTEXT, why) };
+  }
+  const beside = ours ? (others[0] ?? OPENCODE_CONTEXT) : OPENCODE_CONTEXT;
+  if (await tracked(repo, HANDOFF_FILE)) {
+    throw new Error(`This repository has its own ${beside} and tracks a ${HANDOFF_FILE}; Baton overwrites neither. The brief is printed below instead.`);
+  }
+  const file = path.join(repo, HANDOFF_FILE);
+  await writeFile(file, body);
+  let excluded = await excludeFromGit(repo, HANDOFF_FILE, why);
+  const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  const read = async (rel: string): Promise<{ text?: string; json?: Record<string, unknown> }> => {
+    const raw = await readFile(path.join(repo, ...rel.split('/')), 'utf8').catch(() => undefined);
+    if (raw === undefined) return {};
+    try {
+      const v = JSON.parse(raw) as unknown;
+      return { text: raw, ...(v && typeof v === 'object' && !Array.isArray(v) ? { json: v as Record<string, unknown> } : {}) };
+    } catch {
+      return { text: raw }; // comments or trailing commas: Baton does not touch it
+    }
+  };
+  for (const rel of OPENCODE_CONFIGS) {
+    if (names((await read(rel)).json?.instructions).includes(HANDOFF_FILE)) return { file, via: 'instructions', excluded, beside };
+  }
+  for (const rel of ['opencode.json', '.opencode/opencode.json']) {
+    if (await tracked(repo, rel)) continue;
+    const target = path.join(repo, ...rel.split('/'));
+    const now = await read(rel);
+    if (now.text !== undefined && !now.json) continue;
+    const config = now.json ?? { $schema: 'https://opencode.ai/config.json' };
+    config.instructions = [...names(config.instructions), HANDOFF_FILE];
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, `${JSON.stringify(config, null, 2)}\n`);
+    if (now.text === undefined) excluded = (await excludeFromGit(repo, rel, 'OpenCode config `baton resume` made to load its handoff brief (never committed)')) && excluded;
+    return { file, via: 'instructions', excluded, beside, config: target };
+  }
+  const todo = `add "${HANDOFF_FILE}" to "instructions" in opencode.json (e.g. "instructions": ["${HANDOFF_FILE}"]), or paste the brief into your first message`;
+  return { file, via: 'instructions', excluded, beside, todo };
 }
 
 const AGENT_NAME = /^[A-Za-z0-9][\w.-]{0,39}$/;

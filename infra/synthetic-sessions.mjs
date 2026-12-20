@@ -1,11 +1,12 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
-// Codex rollout, a Cursor agent transcript and Gemini CLI sessions (both of its shapes), written where
-// those agents keep them (under a sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR and
-// GEMINI_CLI_HOME), in the shapes the real agents write
+// Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes) and an OpenCode
+// session, written where those agents keep them (under a sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME,
+// BATON_CURSOR_DIR, GEMINI_CLI_HOME and XDG_DATA_HOME), in the shapes the real agents write
 // (see code/test/session-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
 // it reads a real session.
 //
 // Used by infra/try-handoff.mjs (`npm run try`) and infra/export-demo.mjs (`npm run demo:static`).
+import { execFileSync } from 'node:child_process';
 import { mkdir, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -212,4 +213,105 @@ export async function writeGeminiSession(geminiHome, cwd, shape) {
   const file = path.join(folder, 'chats', `session-${lines[0].startTime.slice(0, 16).replace(/:/g, '-')}-${id.slice(0, 8)}.jsonl`);
   await writeFile(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
   return file;
+}
+
+/**
+ * A short OpenCode session for `cwd` under `dataDir` (OpenCode's data folder: $XDG_DATA_HOME/opencode),
+ * in the shape OpenCode 2.x keeps it (see code/test/opencode-fixtures.ts): `session_v2`,
+ * `session_message` and `session_part` rows in `opencode.db`, written with Node's node:sqlite (22.13+)
+ * or the sqlite3 command. With neither here (Node 20 with no sqlite3), the same session as OpenCode
+ * 1.0-1.1 kept it, JSON files under storage/, which Baton reads without SQLite. A todowrite plan, an
+ * edit of test.js, two shell runs with their exit codes (one fails) and an open question.
+ * Returns { layout: 'opencode.db' | 'storage/', file }.
+ */
+export async function writeOpenCodeSession(dataDir, cwd) {
+  const id = 'ses_5f1a2b3c4d5eTryHandoff0001';
+  const project = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+  let t = Date.now() - 40_000;
+  const at = () => (t += 3000);
+  const plan = [
+    { content: 'Make test.js expect hello for an empty GREETING', status: 'completed' },
+    { content: 'Cover GREETING=hi in test.js', status: 'in_progress' },
+  ];
+  const ask = 'GREETING=hi still fails: test.js compares against the variable. Should the test set GREETING itself?';
+  const write = sqliteWriter();
+  if (write) {
+    const q = (v) => (v === null || v === undefined ? 'NULL' : typeof v === 'number' ? String(v) : `'${String(v).replaceAll("'", "''")}'`);
+    let call = 0;
+    const tool = (name, input, metadata, content = '') => {
+      const created = at();
+      return { type: 'tool', id: `call_${++call}`, name, state: { status: 'completed', input, content: [{ type: 'text', text: content || 'done' }], metadata }, time: { created, ran: created, completed: created + 400 } };
+    };
+    const messages = [
+      ['user', { text: 'Make test.js pass with and without GREETING.' }, []],
+      ['assistant', { agent: 'build', model: { id: 'm', providerID: 'p' } }, [tool('todowrite', { todos: plan }, { todos: plan }), tool('edit', { path: 'test.js', oldString: "(process.env.GREETING ?? 'hello')", newString: "(process.env.GREETING || 'hello')" }, { files: [{ file: 'test.js', patch: '@@', status: 'modified', additions: 1, deletions: 1 }] })]],
+      ['assistant', { agent: 'build', model: { id: 'm', providerID: 'p' } }, [tool('shell', { command: 'GREETING= node test.js' }, { status: 'completed', exit: 0 }), tool('shell', { command: 'GREETING=hi node test.js' }, { status: 'completed', exit: 1 })]],
+      ['assistant', { agent: 'build', model: { id: 'm', providerID: 'p' } }, [{ type: 'text', text: ask }]],
+    ];
+    const sql = [
+      'CREATE TABLE session_v2 (id text PRIMARY KEY, project_id text NOT NULL, parent_id text, slug text NOT NULL, directory text NOT NULL, title text, version text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);',
+      'CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, seq integer NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);',
+      'CREATE TABLE session_part (message_id text NOT NULL, session_id text NOT NULL, ordinal integer NOT NULL, type text NOT NULL, call_id text, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL, PRIMARY KEY (message_id, ordinal));',
+    ];
+    const start = t;
+    messages.forEach(([type, data, content], i) => {
+      const mid = `msg_5f1a2b3c4d5e${String(i + 1).padStart(4, '0')}`;
+      const created = at();
+      sql.push(`INSERT INTO session_message VALUES (${q(mid)}, ${q(id)}, ${q(type)}, ${i + 1}, ${created}, ${created}, ${q(JSON.stringify({ ...data, ...(type === 'assistant' ? { content: [] } : {}), time: { created } }))});`);
+      content.forEach((item, ordinal) => sql.push(`INSERT INTO session_part VALUES (${q(mid)}, ${q(id)}, ${ordinal}, ${q(item.type)}, ${q(item.id ?? null)}, ${created}, ${created}, ${q(JSON.stringify(item))});`));
+    });
+    sql.push(`INSERT INTO session_v2 VALUES (${q(id)}, ${q(project)}, NULL, 'quiet-heron', ${q(cwd)}, 'GREETING in test.js', '2.6.6', ${start}, ${at()});`);
+    await mkdir(dataDir, { recursive: true });
+    const file = path.join(dataDir, 'opencode.db');
+    write(file, sql.join('\n'));
+    return { layout: 'opencode.db', file };
+  }
+  // OpenCode 1.0-1.1: storage/session/<project>/<id>.json, storage/message/<session>/<id>.json, storage/part/<message>/<id>.json.
+  const storage = path.join(dataDir, 'storage');
+  const put = async (file, value) => {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify(value, null, 2));
+  };
+  const start = t;
+  let n = 0;
+  const message = async (role, parts) => {
+    const mid = `msg_5f1a2b3c4d5e${String(++n).padStart(4, '0')}`;
+    await put(path.join(storage, 'message', id, `${mid}.json`), { id: mid, sessionID: id, role, time: { created: at() } });
+    for (const [i, p] of parts.entries()) await put(path.join(storage, 'part', mid, `prt_${mid.slice(4)}${i}.json`), { id: `prt_${mid.slice(4)}${i}`, sessionID: id, messageID: mid, ...p });
+  };
+  const tool = (name, input, metadata) => ({ type: 'tool', callID: `c${++n}`, tool: name, state: { status: 'completed', input, output: 'done', metadata, time: { start: at(), end: t + 400 } } });
+  await message('user', [{ type: 'text', text: 'Make test.js pass with and without GREETING.' }]);
+  await message('assistant', [tool('todowrite', { todos: plan.map((p, i) => ({ ...p, priority: 'high', id: String(i + 1) })) }, {}), tool('edit', { filePath: path.join(cwd, 'test.js'), oldString: "(process.env.GREETING ?? 'hello')", newString: "(process.env.GREETING || 'hello')" }, {})]);
+  await message('assistant', [tool('bash', { command: 'GREETING= node test.js' }, { exit: 0 }), tool('bash', { command: 'GREETING=hi node test.js' }, { exit: 1 })]);
+  await message('assistant', [{ type: 'text', text: ask }]);
+  const file = path.join(storage, 'session', project, `${id}.json`);
+  await put(file, { id, slug: 'quiet-heron', version: '1.1.65', projectID: project, directory: cwd, title: 'GREETING in test.js', time: { created: start, updated: at() } });
+  return { layout: 'storage/', file };
+}
+
+/** A SQLite writer: Node's node:sqlite (22.13+), else the sqlite3 command; undefined with neither. */
+function sqliteWriter() {
+  const emit = process.emitWarning;
+  process.emitWarning = () => undefined;
+  let mod;
+  try {
+    mod = typeof process.getBuiltinModule === 'function' ? process.getBuiltinModule('node:sqlite') : undefined;
+  } catch {
+    mod = undefined;
+  } finally {
+    process.emitWarning = emit;
+  }
+  if (mod?.DatabaseSync) {
+    return (file, sql) => {
+      const db = new mod.DatabaseSync(file);
+      db.exec(`PRAGMA journal_mode = WAL;\n${sql}`);
+      db.close();
+    };
+  }
+  try {
+    if (!execFileSync('sqlite3', ['-json', ':memory:', 'select 1 as one'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).includes('"one"')) return undefined;
+  } catch {
+    return undefined;
+  }
+  return (file, sql) => void execFileSync('sqlite3', [file], { input: `PRAGMA journal_mode = WAL;\n${sql}\n`, stdio: ['pipe', 'ignore', 'inherit'] });
 }
