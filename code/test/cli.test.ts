@@ -59,7 +59,7 @@ test('init creates a space and saves a private config', async () => {
   // The test hub is on loopback, so init warns that the link works on this machine only.
   assert.ok(res.stdout.includes('only works on this machine'), res.stdout);
   const mode = (await stat(path.join(dir, 'alice.json'))).mode & 0o777;
-  assert.equal(mode, 0o600);
+  if (process.platform !== 'win32') assert.equal(mode, 0o600); // Windows has no POSIX modes (files read 0o666)
   const who = await baton('alice.json', ['whoami']);
   assert.equal(who.code, 0, who.stderr);
   assert.ok(who.stdout.includes('You are alice/cli@a1'), who.stdout);

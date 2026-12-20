@@ -102,6 +102,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # Windows runners convert LF to CRLF on checkout (core.autocrlf=true); the handoff tests compare
+      # files byte for byte across clones the tests create, so use git's own default here.
+      - run: git config --global core.autocrlf false
       - run: npm ci --no-audit --no-fund
       - run: npm run build
       - run: npm run typecheck

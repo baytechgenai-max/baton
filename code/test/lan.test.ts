@@ -110,7 +110,7 @@ test('baton up serves only the LAN address and prints links that name it', { ski
   // Alice's own config points at the hub; Bob has no config yet.
   const cfg = JSON.parse(await readFile(path.join(alice, '.baton', 'config.json'), 'utf8'));
   assert.equal(cfg.hub, info.localHub);
-  assert.equal((await stat(path.join(alice, '.baton', 'config.json'))).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal((await stat(path.join(alice, '.baton', 'config.json'))).mode & 0o777, 0o600); // no POSIX modes on Windows
   await assert.rejects(stat(path.join(bob, '.baton', 'config.json')));
 });
 

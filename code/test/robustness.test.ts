@@ -139,8 +139,11 @@ test('the HTTP gateway caps request bodies, cuts off slow-loris headers, and clo
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { pad: 'x'.repeat(5 * 1024 * 1024) } }),
-    });
-    assert.equal(big.status, 413);
+    }).catch((err: unknown) => err);
+    // On Windows the gateway's 413 and close arrive while the client is still sending, and the
+    // TCP reset discards the reply: the client sees a failed fetch instead. Either way it was refused.
+    if (big instanceof Error) assert.equal(process.platform, 'win32', `the oversized body was refused without a 413: ${big.message}`);
+    else assert.equal((big as Response).status, 413);
 
     const reply = await new Promise<string>((resolve) => {
       let got = '';

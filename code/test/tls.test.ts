@@ -90,7 +90,7 @@ test('the certificate is kept across restarts (the pin stays valid) and renewed 
   const certDir = path.join(dir, 'certs');
   const first = await loadOrCreateCert(certDir, [LOOP]);
   assert.equal(first.created, true);
-  assert.equal((await stat(path.join(certDir, 'key.pem'))).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal((await stat(path.join(certDir, 'key.pem'))).mode & 0o777, 0o600); // no POSIX modes on Windows
   const again = await loadOrCreateCert(certDir, [LOOP]);
   assert.equal(again.created, false);
   assert.equal(again.fingerprint, first.fingerprint);
