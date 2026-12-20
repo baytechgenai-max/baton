@@ -62,7 +62,8 @@ function assertV1(rec: SessionRecord, repo: string): void {
   assert.deepEqual([...rec.files].map(([f, c]) => [rel(repo, f), c]), [
     ['src/server.js', 'edited'],
     ['src/config.js', 'created'],
-    [path.resolve('/elsewhere/notes.txt'), 'edited'],
+    // Resolved against the session's folder, as the reader does: on Windows that takes the folder's drive.
+    [path.resolve(repo, '/elsewhere/notes.txt'), 'edited'],
     ['src/old.js', 'deleted'],
     ['src/legacy.js', 'created'],
     ['docs/PORT.md', 'command'],
