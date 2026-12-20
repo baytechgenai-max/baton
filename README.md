@@ -187,7 +187,7 @@ Baton's MCP server is tested with the MCP SDK's own client over stdio and HTTP (
 
 ## Use it in your chat app
 
-**Not yet run inside Claude, ChatGPT or VS Code themselves.** A robot has run it in two open-source MCP Apps hosts (MCP Inspector and Open WebUI); the real apps are next. The steps below follow each app's
+**Not yet run inside Claude, ChatGPT or VS Code themselves.** [A robot has run it in two open-source MCP Apps hosts (MCP Inspector and Open WebUI)](docs/HOST_RUNS.md); the real apps are next. The steps below follow each app's
 documented way to add an MCP server. Until the check is done, nothing here claims the gallery
 renders in them. First follow the [quick start](#quick-start): a running hub and a space saved by
 `init` (or `join`) on this machine.
@@ -379,7 +379,7 @@ The end-to-end tests start a real hub and two separate MCP server processes with
 
 ## Status
 
-Early (0.1.0). Not yet published to npm; run it from a checkout. The in-chat gallery follows the MCP Apps specification (2026-01-26) and is tested in Chrome inside a sandboxed iframe through the official App Bridge, but it has not yet been verified inside each chat host (Claude, ChatGPT, VS Code and others). CI runs the build, typecheck, every unit and CLI test and `npm run try` on Linux, macOS and Windows; Windows has not been tried across two machines. The closest to two machines is `npm run test:two-machine` (containers on Docker bridges, and on a Mac a macOS host plus a Linux container: two kernels, one computer). Use across two physical machines has not been tried yet.
+Early (0.1.0). Not yet published to npm; run it from a checkout. The in-chat gallery follows the MCP Apps specification (2026-01-26) and is tested in Chrome inside a sandboxed iframe through the official App Bridge, but it has not yet been verified inside each chat host (Claude, ChatGPT, VS Code and others). A robot has run it in two open-source MCP Apps hosts, MCP Inspector and Open WebUI, and through MCPJam's conformance check: dated results and how to repeat them in [docs/HOST_RUNS.md](docs/HOST_RUNS.md). CI runs the build, typecheck, every unit and CLI test and `npm run try` on Linux, macOS and Windows; Windows has not been tried across two machines. The closest to two machines is `npm run test:two-machine` (containers on Docker bridges, and on a Mac a macOS host plus a Linux container: two kernels, one computer). Use across two physical machines has not been tried yet.
 
 ## License
 
