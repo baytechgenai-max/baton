@@ -183,7 +183,7 @@ Baton's MCP server is tested with the MCP SDK's own client over stdio and HTTP (
 
 ## Use it in your chat app
 
-**Not yet run in these apps; the owner's check is in progress.** The steps below follow each app's
+**Not yet run inside Claude, ChatGPT or VS Code themselves.** A robot has run it in two open-source MCP Apps hosts (MCP Inspector and Open WebUI); the real apps are next. The steps below follow each app's
 documented way to add an MCP server. Until the check is done, nothing here claims the gallery
 renders in them. First follow the [quick start](#quick-start): a running hub and a space saved by
 `init` (or `join`) on this machine.
