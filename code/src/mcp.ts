@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { HubClient } from './client.js';
-import { loadConfig } from './config.js';
+import { hubConfigured, loadConfig } from './config.js';
 import { startGateway } from './http.js';
 import { buildServer } from './server.js';
 import { onShutdown } from './shutdown.js';
@@ -54,8 +54,12 @@ if (process.argv.includes('--http')) {
   // Ctrl+C, SIGTERM, and on Windows Ctrl+Break and closing the console.
   onShutdown(gateway.close, { log: (line) => console.error(`baton-mcp: ${line}`) });
 } else {
-  const server = buildServer(new HubClient(cfg));
+  // No hub set up: handoffs between agents on this machine are read from the repository (.git/baton), as `baton resume` does.
+  const local = !(await hubConfigured({ hub: arg('hub'), token: arg('token') }));
+  const server = buildServer(new HubClient(cfg), { local });
   await server.connect(new StdioServerTransport());
   // stdout carries the protocol; diagnostics go to stderr.
-  console.error(`baton-mcp ${VERSION} ready: ${cfg.user}/${cfg.agent}@${cfg.machine} -> ${cfg.hub}${cfg.token ? '' : ' (no token configured)'}`);
+  console.error(
+    `baton-mcp ${VERSION} ready: ${cfg.user}/${cfg.agent}@${cfg.machine} -> ${local ? 'no hub set up: handoffs are read from the repository (.git/baton)' : `${cfg.hub}${cfg.token ? '' : ' (no token configured)'}`}`,
+  );
 }

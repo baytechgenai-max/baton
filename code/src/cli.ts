@@ -9,7 +9,7 @@ import { HubClient, HubError, NO_TOKEN, hubFetch, isLoopbackUrl } from './client
 import type { ArtifactEvent } from 'baton-protocol';
 import type { ArtifactMeta } from './client.js';
 import { configPath, hubConfigured, loadConfig, parseInvite, writeConfigFile } from './config.js';
-import { findLocal, listLocal, localLine, markPickedUp, saveLocal } from './local.js';
+import { listLocal, localLine, resumeLocal, saveLocal } from './local.js';
 import { createInterface } from 'node:readline/promises';
 import { buildBrief, formatBrief, formatFor, parseBrief, renderBriefSection } from './brief.js';
 import type { BriefFormat } from './brief.js';
@@ -510,6 +510,7 @@ async function main(): Promise<void> {
             s.skipped.length ? `  left out (names suggest secrets): ${s.skipped.join(', ')}` : '',
             briefLine,
             `  the next agent runs, in this folder or a worktree of this repository:  baton resume`,
+            `    (or, connected once with \`baton mcp-config\`, it calls baton_resume with this folder as repo)`,
             `    (the newest waiting handoff; \`baton resume ${name}\` names this one, \`baton resume --list\` lists them)`,
             `  for a teammate or another machine: set up a hub (\`baton up\`, or \`baton join <invite>\`) and hand off again`,
           ]
@@ -552,29 +553,25 @@ async function main(): Promise<void> {
       // A hub needs a name; with none (or no hub set up, or --local) the handoff is this repository's.
       if (!rest[0] && values.hub && !values.local) need(rest[0], 'handoff name or id');
       if (!rest[0] || (await localMode())) {
-        const { handoff: h, content } = await findLocal(repoDir, rest[0], values.version === undefined ? undefined : Number(values.version));
-        const captured = parseHandoff(content);
-        if (!captured) throw new Error(`${h.name} v${h.version} in this repository carries no code state.`);
-        const brief = parseBrief(content);
         const me = await localIdentity();
-        if (!values.agent && me.agent === 'cli') me.agent = receivingAgent({ user: me.user, to: h.to, target: brief?.target });
-        const branch = values.branch ?? `baton/${h.name.replace(/^handoff\//, '').replace(/[^\w./-]+/g, '-')}`;
-        const result = await resumeHandoff(repoDir, captured, branch, { fallbackCommitter: fallbackCommitter(me) });
-        const picked = await markPickedUp(repoDir, h.id, me, resumeAckNote(result));
-        const from = whoLabel(h.from);
-        const format: BriefFormat = (values.format as BriefFormat | undefined) ?? formatFor(/^(claude|codex)/i.test(me.agent) ? me.agent : brief?.target);
-        const [first, ...more] = resumeSummary(`${h.name} v${h.version}`, from, result, captured.state.tree);
+        const r = await resumeLocal(repoDir, {
+          ref: rest[0],
+          version: values.version === undefined ? undefined : Number(values.version),
+          branch: values.branch,
+          format: values.format as BriefFormat | undefined,
+          me,
+          agentNamed: Boolean(values.agent),
+        });
+        const [first, ...more] = resumeSummary(`${r.handoff.name} v${r.handoff.version}`, r.from, r.result, r.captured.state.tree);
         show(
-          { handoff: picked, resume: result, ...(brief ? { brief } : {}) },
+          { handoff: r.handoff, resume: r.result, ...(r.brief ? { brief: r.brief } : {}) },
           [
             first!,
             ...more.map((l) => `  ${l}`),
-            ...result.warnings.map((w) => `  warning: ${w}`),
-            `  Pickup recorded as ${whoLabel(me)} in this repository (no hub), so ${from} sees it in \`baton resume --list\`.`,
+            ...r.result.warnings.map((w) => `  warning: ${w}`),
+            `  Pickup recorded as ${whoLabel(r.me)} in this repository (no hub), so ${r.from} sees it in \`baton resume --list\`.`,
             '',
-            ...(brief
-              ? [formatBrief(brief, format, { from, note: handoffNote(content), branch: result.branch, matches: result.matches, in_place: result.in_place }).trimEnd()]
-              : ['The note:', '', handoffNote(content)]),
+            r.text,
           ].join('\n'),
         );
         return;

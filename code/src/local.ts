@@ -2,7 +2,11 @@ import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { formatBrief, formatFor, parseBrief } from './brief.js';
+import type { BriefFormat, SessionBrief } from './brief.js';
 import { replaceFile } from './config.js';
+import { fallbackCommitter, handoffNote, parseHandoff, receivingAgent, resumeAckNote, resumeHandoff } from './handoff.js';
+import type { CapturedState, ResumeResult } from './handoff.js';
 
 /**
  * Handoffs between agents on one machine, kept in the repository itself: no hub, no daemon.
@@ -185,4 +189,50 @@ function label(w: LocalWho): string {
 export function localLine(h: LocalHandoff): string {
   const state = h.picked_up ? `picked up by ${label(h.picked_up.by)} at ${h.picked_up.at}` : 'waiting';
   return `${h.name} v${h.version} id=${h.id} by ${label(h.from)} at ${h.created_at}${h.to ? ` | to: ${h.to}` : ''} | ${state}`;
+}
+
+export interface LocalResume {
+  /** The handoff, with its pickup recorded. */
+  handoff: LocalHandoff;
+  content: string;
+  captured: CapturedState;
+  result: ResumeResult;
+  brief: SessionBrief | null;
+  /** Who picked it up: the given identity, its agent filled in when none was named. */
+  me: LocalWho;
+  /** The sender, as `user/agent@machine`. */
+  from: string;
+  /** How the brief is written for the receiving agent. */
+  format: BriefFormat;
+  /** The brief written for the receiving agent, or the sender's note when there is no brief. */
+  text: string;
+}
+
+/**
+ * Resume a handoff kept in this repository: the one `baton resume` and the `baton_resume` MCP tool
+ * both run when no hub is set up. Finds it ({@link findLocal}), checks or rebuilds the code state
+ * byte for byte, records the pickup and writes the brief for the receiving agent. `me.agent` of
+ * `cli` or `unknown` becomes the receiving agent ({@link receivingAgent}),
+ * unless `agentNamed` (the person named it with --agent).
+ */
+export async function resumeLocal(
+  repoDir: string,
+  o: { ref?: string; version?: number; branch?: string; format?: BriefFormat; me: LocalWho; agentNamed?: boolean },
+): Promise<LocalResume> {
+  const { handoff: h, content } = await findLocal(repoDir, o.ref, o.version);
+  const captured = parseHandoff(content);
+  if (!captured) throw new Error(`${h.name} v${h.version} in this repository carries no code state.`);
+  const brief = parseBrief(content);
+  const me = { ...o.me };
+  if (!o.agentNamed && (me.agent === 'unknown' || me.agent === 'cli')) me.agent = receivingAgent({ user: me.user, to: h.to, target: brief?.target });
+  const branch = o.branch ?? `baton/${h.name.replace(/^handoff\//, '').replace(/[^\w./-]+/g, '-')}`;
+  const result = await resumeHandoff(repoDir, captured, branch, { fallbackCommitter: fallbackCommitter(me) });
+  const handoff = await markPickedUp(repoDir, h.id, me, resumeAckNote(result));
+  const from = label(h.from);
+  const format = o.format ?? formatFor(/^(claude|codex)/i.test(me.agent) ? me.agent : brief?.target);
+  const note = handoffNote(content);
+  const text = brief
+    ? formatBrief(brief, format, { from, note, branch: result.branch, matches: result.matches, in_place: result.in_place }).trimEnd()
+    : ['The note:', '', note].join('\n');
+  return { handoff, content, captured, result, brief, me, from, format, text };
 }

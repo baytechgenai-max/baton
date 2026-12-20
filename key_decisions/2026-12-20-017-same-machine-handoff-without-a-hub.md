@@ -22,12 +22,12 @@ An independent audit (2026-12-20) scored Baton's product-market fit 3 and real p
 ## Consequences
 
 - Easier: two commands, zero daemons, zero setup on one machine; the README and `npm run try` lead with that, and `npm run try` still covers the hub path (a teammate's clone) after it.
-- Harder: a local handoff is invisible to the gallery and the inbox; to send one to a teammate, set up a hub and hand off again. `baton_resume` (MCP) still reads the hub only; without a hub the receiving agent runs `baton resume` in its shell.
+- Harder: a local handoff is invisible to the gallery and the inbox; to send one to a teammate, set up a hub and hand off again. `baton_resume` (MCP) read the hub only at first; since round 7d, with no hub set up (the same rule, checked when `baton-mcp` starts) or no `ref`, it resumes the handoff kept in its `repo` through the same code as `baton resume`, and `baton_inbox` lists the waiting ones.
 - Risk: a handoff in `.git/baton` holds the same patches and brief a hub would hold, on the same disk as the repository; it is removed with the repository, never pushed. Secret-looking files are left out exactly as before.
 
 ## Open questions
 
-- Should `baton_resume` read local handoffs too (an MCP server started in the repository could)?
+- Should `baton_resume` read local handoffs too? Answered in round 7d: yes (`code/test/local-mcp.test.ts`, `logs/2026-12-20-r7d-mcp-local-resume.md`).
 - Should `baton handoff --local` later be promotable to a hub (`baton push` of a local handoff)?
 
 ## Links
