@@ -7,7 +7,7 @@ Thanks for helping with Baton.
 Node.js 20 or newer.
 
 ```bash
-npm install
+npm ci            # npm install only when you change dependencies
 npm run build
 npm test
 ```

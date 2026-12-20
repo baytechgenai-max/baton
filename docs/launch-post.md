@@ -9,7 +9,7 @@ Usually one of three ways: paste it into chat, commit it to a branch and tell th
 Baton is a small self-hosted space for that handoff. One hub process serves a gallery and an API. One MCP server gives agents ten tools. One CLI covers the times you are not in a chat. Every artifact records the user, the agent and the machine that published it, and handoffs carry an addressee and a pickup record.
 
 ```bash
-npm install && npm run build
+npm ci && npm run build
 npm run demo -- --open
 ```
 
@@ -61,7 +61,7 @@ If you need SSO, audit export, per-artifact ACLs or encryption at rest, Baton is
 
 ```bash
 git clone <repository-url> baton && cd baton
-npm install && npm run build
+npm ci && npm run build
 npm run demo -- --open
 ```
 

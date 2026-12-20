@@ -7,7 +7,7 @@ Try it first, with Node.js 20+ and git. It runs the real commands in a sandbox i
 <!-- quickstart -->
 ```bash
 git clone https://github.com/baytechgenai-max/baton.git && cd baton
-npm install && npm run build
+npm ci && npm run build
 npm run try
 ```
 
@@ -19,6 +19,8 @@ baton up --local                 # a second terminal: a hub for this machine onl
 baton handoff --from-session     # in the folder Claude Code worked in: shows the brief, sends it on your yes
 baton resume handoff/main        # Codex, in the same folder: it gets the brief (the name is what handoff printed)
 ```
+
+Without touching your global npm, skip `npm link` and use the build in the checkout: run `alias baton="node $PWD/code/dist/cli.js"` in the baton checkout, once per terminal (on Windows, type `node <checkout>\code\dist\cli.js` where it says `baton`). `baton up --local` prints its next commands in whichever form you started it with.
 
 In the same folder nothing is rebuilt: Baton checks the files are the ones handed off and gives Codex the brief, as an AGENTS.md block (a CLAUDE.md block when the handoff goes the other way). And back: when Codex stops, the same two commands hand its session to Claude Code (`--from-session` takes the newest session in the folder, Claude Code's or Codex's, and addresses the other agent). The pickup is recorded as the agent that ran `baton resume` (Claude Code and Codex mark the commands they run), else the agent the handoff was for; `--agent` names it yourself. In another clone, or on a teammate's machine, `baton resume` rebuilds the code first. Codex can also do it itself: connect it once (`baton mcp-config --client codex`) and ask it to resume the handoff (`baton_resume`). Details: [what the brief carries](#hand-a-claude-code-session-to-codex), [a teammate's machine](#two-machines-in-one-command).
 
@@ -59,7 +61,7 @@ Requires Node.js 20+.
 <!-- quickstart -->
 ```bash
 git clone https://github.com/baytechgenai-max/baton.git && cd baton
-npm install
+npm ci
 npm run build
 
 # 1. Start a hub (http://127.0.0.1:8787, data in ./data/hub)
@@ -87,7 +89,7 @@ npm run demo
 
 ## Two machines in one command
 
-On the machine that should hold the space (after `npm install && npm run build`):
+On the machine that should hold the space (after `npm ci && npm run build`):
 
 ```bash
 node code/dist/cli.js up 'my team' --for bob

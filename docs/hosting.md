@@ -19,7 +19,7 @@ have not yet been deployed end to end.
 ## 1. Try it on one machine
 
 ```bash
-npm install
+npm ci
 npm run build
 npm run demo -- --open      # throwaway hub, seeded space, opens in your browser
 ```

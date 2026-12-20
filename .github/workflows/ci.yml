@@ -80,7 +80,7 @@ jobs:
     # (D4 launch gate). infra/quickstart-check.mjs runs the README code blocks marked
     # <!-- quickstart --> in order (install, build, the hub, init, mcp-config, the demo), then checks
     # the invite link opens the gallery, the printed MCP config starts a server that reaches the
-    # space (publish, then fetch), and the demo link opens. Oldest supported Node, plain `npm install`.
+    # space (publish, then fetch), and the demo link opens. Oldest supported Node, `npm ci` as the README says.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
