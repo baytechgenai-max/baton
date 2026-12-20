@@ -161,7 +161,7 @@ try {
   assert.match(t.output, /\*\*Files the session changed:\*\*[\s\S]*`greet\.js` \(edited\)[\s\S]*`NOTES\.md` \(created\)/, 'the files changed');
   assert.match(t.output, /\*\*Commands whose last run failed:\*\*[\s\S]*`node test\.js` \(exit 1\)/, 'the last failing command');
   assert.match(t.output, /\*\*Open questions the agent asked:\*\*[\s\S]*Should GREETING be empty-string aware\?/, 'the open question');
-  assert.match(t.output, /Nothing handed off/, 'nothing is kept before the yes');
+  assert.match(t.output, /Nothing handed off\. The brief is above and in \.git\/baton\/review\.md/, 'nothing is kept before the yes; the brief is left to read');
   let s = await store();
   assert.equal(s.command, 'baton resume --list');
   assert.match(s.output, /^No handoff in this repository yet/);
@@ -191,6 +191,7 @@ try {
   assert.match(t.output, /Picked up handoff\/main v1 from alice\/claude-code@alice-mbp in place, on main\./);
   assert.match(t.output, /already has the sender's files, byte for byte .*; nothing was rebuilt\./);
   assert.match(t.output, /Pickup recorded as alice\/codex@alice-mbp in this repository \(no hub\), so alice\/claude-code@alice-mbp sees it in `baton resume --list`\./);
+  assert.match(t.output, /Next: start Codex in this folder and give it the AGENTS\.md block below/, 'a person who ran it is told how the brief reaches Codex');
   assert.match(t.output, /# AGENTS\.md: handoff from a Claude Code session/);
   assert.match(t.output, /## Plan[\s\S]*2\. \[in_progress\] Update test\.js for the new default/);
   assert.match(t.output, /`node test\.js` \(exit 1\)/);

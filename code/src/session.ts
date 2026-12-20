@@ -17,7 +17,8 @@ import { createInterface } from 'node:readline';
  *   output and Codex's environment context are skipped);
  * - the plan or todo list: Claude Code's `TodoWrite` (and `TaskCreate` / `TaskUpdate`), Codex's
  *   `update_plan`; the last state wins;
- * - which files the edit tools changed (paths only, never the text written);
+ * - which files the edit tools changed (paths only, never the text written), and the files its
+ *   successful shell commands wrote, as far as the command line shows (`sed -i`, `> file`, ...);
  * - shell command lines and whether each run failed (the exit code only, never the output);
  * - questions the agent asked: `AskUserQuestion` calls left unanswered, and question sentences
  *   in the agent's last message after the user's last prompt.
@@ -44,7 +45,8 @@ export interface PlanStep {
   status: StepStatus;
 }
 
-export type FileChange = 'edited' | 'created' | 'deleted';
+/** How a file changed: by the agent's edit tools (`edited`, `created`, `deleted`), or `command`: written by a shell command it ran (read from the command line). */
+export type FileChange = 'edited' | 'created' | 'deleted' | 'command';
 
 export interface CommandRun {
   command: string;
@@ -64,7 +66,7 @@ export interface SessionRecord {
   plan: PlanStep[];
   /** The tool the plan came from (`TodoWrite`, `update_plan`, ...). */
   planTool?: string;
-  /** Absolute (or as-written) paths the session's edit tools changed, in first-touch order. */
+  /** Absolute (or as-written) paths the session's edit tools (or, as `command`, its shell commands) changed, in first-touch order. */
   files: Map<string, FileChange>;
   /** Every shell command run, in order. */
   commands: CommandRun[];
@@ -136,6 +138,133 @@ function argvCommand(argv: unknown): string | undefined {
 
 function stepStatus(v: unknown): StepStatus {
   return v === 'completed' || v === 'in_progress' ? v : 'pending';
+}
+
+// ---------------------------------------------------------------------------------------------
+// Files a shell command wrote
+
+const SHELL_OPS = new Set(['&&', '||', ';', '|', '&', '\n']);
+
+/** A shell line as words and operators; quotes and backslashes are undone, `$...` is left as written. */
+function shellWords(line: string): string[] {
+  const out: string[] = [];
+  let word = '';
+  let quoted = false;
+  const push = (): void => {
+    if (word !== '' || quoted) out.push(word);
+    word = '';
+    quoted = false;
+  };
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]!;
+    if (c === "'" || c === '"') {
+      const end = line.indexOf(c, i + 1);
+      if (end < 0) return out; // unbalanced: give up on the rest
+      word += line.slice(i + 1, end);
+      quoted = true;
+      i = end;
+    } else if (c === '\\' && i + 1 < line.length) {
+      word += line[++i];
+    } else if (c === ' ' || c === '\t') {
+      push();
+    } else if (c === '\n' || c === ';' || c === '|' || c === '&') {
+      push();
+      const two = line.slice(i, i + 2);
+      if (two === '&&' || two === '||') {
+        out.push(two);
+        i++;
+      } else if (c === '&' && line[i + 1] === '>') {
+        out.push(line[i + 2] === '>' ? '&>>' : '&>');
+        i += line[i + 2] === '>' ? 2 : 1;
+      } else out.push(c);
+    } else if (c === '>' || c === '<') {
+      // `2>`, `>>`, `>&2`, `<<`: the fd number stays with the operator.
+      const fd = /^\d$/.test(word) ? word : '';
+      if (fd) word = '';
+      else push();
+      let op = fd + c;
+      while (line[i + 1] === c || line[i + 1] === '&') op += line[++i];
+      out.push(op);
+    } else word += c;
+  }
+  push();
+  return out;
+}
+
+const NOT_A_FILE = /[*?[\]$`(){}]|^-|^\/dev\//;
+
+/**
+ * The files a successful shell command most likely wrote, by reading the command line only:
+ * redirections (`> f`, `>> f`, `&> f`), `sed -i` / `perl -i` in-place edits, `tee`, `touch`,
+ * `cp` / `mv` targets and `rm` (deleted). A leading `cd dir &&` is followed. Globs, variables and
+ * anything it cannot be sure of are skipped: the brief would rather leave a file out than name a
+ * wrong one.
+ */
+export function commandFiles(command: string, cwd = '.'): { path: string; change: FileChange }[] {
+  const words = shellWords(command);
+  const found: { path: string; change: FileChange }[] = [];
+  let dir = cwd;
+  const add = (file: string | undefined, change: FileChange): void => {
+    if (file && !NOT_A_FILE.test(file)) found.push({ path: path.resolve(dir, file), change });
+  };
+  let start = 0;
+  for (let i = 0; i <= words.length; i++) {
+    if (i < words.length && !SHELL_OPS.has(words[i]!)) continue;
+    const seg = words.slice(start, i);
+    start = i + 1;
+    const argv: string[] = [];
+    for (let k = 0; k < seg.length; k++) {
+      const w = seg[k]!;
+      if (/^(\d?>>?|&>>?)$/.test(w)) add(seg[++k], 'command');
+      else if (/^\d?(<|<<|<<<|>&|<&)/.test(w)) k++; // input, here-docs, fd duplication: no file written
+      else argv.push(w);
+    }
+    while (argv.length && /^[A-Za-z_]\w*=/.test(argv[0]!)) argv.shift();
+    if (argv[0] === 'sudo' || argv[0] === 'command') argv.shift();
+    const [prog = '', ...args] = argv;
+    const name = path.basename(prog);
+    const plain = args.filter((a) => !a.startsWith('-'));
+    if (name === 'cd') {
+      if (plain[0] && !NOT_A_FILE.test(plain[0])) dir = path.resolve(dir, plain[0]);
+    } else if (name === 'sed' || name === 'gsed') {
+      if (!args.some((a) => /^(-i|--in-place)/.test(a) || /^-[a-zA-Z]*i/.test(a))) continue;
+      // The script is the first plain word unless -e / -f gave it.
+      const given = args.some((a) => a === '-e' || a === '-f' || a === '--expression' || a === '--file');
+      const rest: string[] = [];
+      for (let k = 0; k < args.length; k++) {
+        if (args[k] === '-e' || args[k] === '-f') k++;
+        else if (args[k] !== '' && !args[k]!.startsWith('-')) rest.push(args[k]!); // '' is macOS's `-i ''`
+      }
+      for (const f of given ? rest : rest.slice(1)) add(f, 'command');
+    } else if (name === 'perl') {
+      if (!args.some((a) => /^-[a-zA-Z]*i/.test(a))) continue;
+      const rest: string[] = [];
+      for (let k = 0; k < args.length; k++) {
+        if (/^-[a-zA-Z]*e$/.test(args[k]!)) k++;
+        else if (!args[k]!.startsWith('-')) rest.push(args[k]!);
+      }
+      for (const f of rest) add(f, 'command');
+    } else if (name === 'tee' || name === 'touch') {
+      for (const f of plain) add(f, 'command');
+    } else if (name === 'rm') {
+      for (const f of plain) add(f, 'deleted');
+    } else if ((name === 'cp' || name === 'mv') && plain.length >= 2 && !args.some((a) => a === '-t' || a.startsWith('--target-directory'))) {
+      add(plain[plain.length - 1], 'command');
+    }
+  }
+  return found;
+}
+
+/** Add the files successful commands wrote, after what the edit tools recorded (which wins). */
+function addCommandFiles(rec: SessionRecord): void {
+  for (const run of rec.commands) {
+    if (run.failed) continue;
+    for (const f of commandFiles(run.command, rec.cwd ?? '.')) {
+      const had = rec.files.get(f.path);
+      if (f.change === 'deleted') rec.files.set(f.path, 'deleted');
+      else if (had === undefined || had === 'deleted') rec.files.set(f.path, 'command');
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -275,6 +404,7 @@ export class ClaudeSession {
   finish(): SessionRecord {
     // Calls with no result yet: the session ended while they ran.
     for (const cmd of this.pendingRuns.values()) this.rec.commands.push({ command: cmd, failed: false });
+    addCommandFiles(this.rec);
     this.rec.questions = [...[...this.asks.values()].flat(), ...questionsIn(this.lastAssistantText)].slice(-5);
     return this.rec;
   }
@@ -487,6 +617,7 @@ export class CodexSession {
       // Created then edited stays created; anything then deleted is deleted.
       rec.files.set(file, f.change === 'deleted' ? 'deleted' : had === 'created' ? 'created' : (had ?? f.change));
     }
+    addCommandFiles(rec);
     rec.questions = questionsIn(this.lastAssistantText);
     return rec;
   }

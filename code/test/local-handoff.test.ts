@@ -80,7 +80,15 @@ test('no hub set up: handoff --from-session keeps brief and code in .git/baton, 
   const refused = await baton(['handoff', '--from-session'], repo);
   assert.equal(refused.code, 1);
   assert.match(refused.stderr, /Brief from your Claude Code session 7a1b2c3d .* for codex:/);
-  assert.match(refused.stderr, /Nothing handed off\. Check the brief above, then run again with --yes to hand it off/);
+  assert.match(refused.stderr, /Nothing handed off\. The brief is above and in \.git\/baton\/review\.md \(inside \.git: never committed or sent\)\. Read it, then run again with --yes to hand it off/);
+  // With no terminal to answer in, the brief is also kept where the sender can read it.
+  const review = await readFile(path.join(repo, '.git', 'baton', 'review.md'), 'utf8');
+  assert.match(review, /^Brief from your Claude Code session 7a1b2c3d [\s\S]*## Session brief/);
+  // The heading states the session's own times, the same the brief states (not when its file was last written).
+  const span = /^Brief from your Claude Code session 7a1b2c3d \((\d{4}-\d\d-\d\d \d\d:\d\d to \S+ UTC)\), for codex:/m.exec(refused.stderr)?.[1];
+  assert.ok(span, refused.stderr);
+  assert.ok(refused.stderr.includes(`session (\`7a1b2c3d\`, ${span};`), 'the brief states the same times');
+  assert.equal(git(repo, 'status', '--porcelain'), before, 'the review copy is inside .git: nothing new in the working tree');
 
   const sent = await baton(['handoff', '--from-session', '--yes', '-m', 'Over to Codex, no hub.'], repo);
   assert.equal(sent.code, 0, sent.stderr);
@@ -114,6 +122,8 @@ test('Codex in the same folder: `baton resume` with no name takes it, in place, 
   assert.match(resumed.stdout, /already has the sender's files, byte for byte .*nothing was rebuilt/);
   assert.match(resumed.stdout, /Pickup recorded as alice\/codex@a1 in this repository \(no hub\)/);
   assert.match(resumed.stdout, /# AGENTS\.md: handoff from a Claude Code session/);
+  // Run by a person (no agent marks this terminal): it says how the brief reaches Codex.
+  assert.match(resumed.stdout, /Next: start Codex in this folder and give it the AGENTS\.md block below/);
   assert.equal(git(repo, 'status', '--porcelain'), before, 'the folder is untouched');
   assert.equal(git(repo, 'branch', '--list', 'baton/*'), '', 'no branch made');
 

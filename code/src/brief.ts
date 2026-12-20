@@ -46,6 +46,12 @@ export interface SessionBrief {
   files: { path: string; change: FileChange }[];
   /** Files the session changed outside the repository: counted, not named. */
   files_outside: number;
+  /**
+   * Uncommitted files in the sender's working tree that the session's record does not show it
+   * changing (changed by hand, before the session, or by a command whose line did not show it).
+   * They travel with the code all the same. Absent when there are none.
+   */
+  files_untraced?: string[];
   /** Commands whose most recent run failed, oldest first. */
   failed: BriefCommand[];
   questions: string[];
@@ -82,6 +88,8 @@ export interface BriefOptions {
   /** Leave the prompts out even when `prompts` is set (the old `--no-prompt`; now the default). */
   noPrompts?: boolean;
   target?: string;
+  /** The working tree's uncommitted files (repository-relative, `/`-separated): any the session did not change are listed apart. */
+  uncommitted?: string[];
 }
 
 /** Build a brief from a parsed session: relative paths, masked and capped text. */
@@ -142,6 +150,12 @@ export function buildBrief(rec: SessionRecord, opts: BriefOptions): SessionBrief
     }
     brief.files.push({ path: clean(rel.split(path.sep).join('/'), B.step), change });
   }
+  if (opts.uncommitted?.length) {
+    const named = new Set(brief.files.map((f) => f.path));
+    const untraced = opts.uncommitted.filter((f) => !named.has(f));
+    if (untraced.length > B.files) truncated = true;
+    if (untraced.length) brief.files_untraced = untraced.slice(0, B.files).map((f) => clean(f, B.step));
+  }
 
   // A command's most recent run decides: one that failed and then passed is not listed.
   const last = new Map<string, { failed: boolean; exit?: number; order: number }>();
@@ -162,6 +176,10 @@ export function buildBrief(rec: SessionRecord, opts: BriefOptions): SessionBrief
 /** Drop the least useful parts until the brief's JSON fits {@link BRIEF_LIMITS.bytes}. */
 function fitBrief(brief: SessionBrief): SessionBrief {
   const size = (): number => Buffer.byteLength(JSON.stringify(brief));
+  while (size() > B.bytes && (brief.files_untraced?.length ?? 0) > 10) {
+    brief.files_untraced!.pop();
+    brief.truncated = true;
+  }
   while (size() > B.bytes && brief.files.length > 10) {
     brief.files.pop();
     brief.truncated = true;
@@ -201,13 +219,24 @@ function inline(text: string): string {
 }
 
 function when(b: SessionBrief): string {
+  const span = sessionSpan(b);
+  return span ? `, ${span}` : '';
+}
+
+/** When the session ran, from its own record: "2026-12-20 08:05 to 08:06 UTC"; empty when it has no times. */
+export function sessionSpan(b: Pick<SessionBrief, 'started' | 'ended'>): string {
   const fmt = (iso?: string): string => (iso ? iso.slice(0, 16).replace('T', ' ') : '');
   if (!b.started) return '';
   const end = b.ended && b.ended.slice(0, 10) === b.started.slice(0, 10) ? b.ended.slice(11, 16) : fmt(b.ended);
-  return `, ${fmt(b.started)}${end ? ` to ${end}` : ''} UTC`;
+  return `${fmt(b.started)}${end ? ` to ${end}` : ''} UTC`;
 }
 
 const STATUS_MARK: Record<StepStatus, string> = { completed: '[x]', in_progress: '[~]', pending: '[ ]' };
+
+/** How a file changed, as the brief says it. */
+const CHANGE_TEXT: Record<FileChange, string> = { edited: 'edited', created: 'created', deleted: 'deleted', command: 'changed by a command' };
+const changed = (f: { path: string; change: FileChange }): string => `${code(f.path)} (${CHANGE_TEXT[f.change] ?? f.change})`;
+const UNTRACED = 'uncommitted, not traced to the session (changed by hand, earlier, or by a command Baton could not read)';
 
 /**
  * The brief as it sits in the handoff artifact: a machine-readable comment, then a section any
@@ -226,10 +255,11 @@ export function renderBriefSection(b: SessionBrief): string {
   if (b.latest) lines.push('**Latest request:**', '', quote(b.latest), '');
   if (b.plan.length) lines.push(`**Plan**${b.plan_tool ? ` (from ${b.plan_tool})` : ''}:`, '', ...b.plan.map((s) => `- ${STATUS_MARK[s.status]} ${inline(s.step)}`), '');
   if (b.files.length || b.files_outside) {
-    lines.push('**Files the session changed:**', '', ...b.files.map((f) => `- ${code(f.path)} (${f.change})`));
+    lines.push('**Files the session changed:**', '', ...b.files.map((f) => `- ${changed(f)}`));
     if (b.files_outside) lines.push(`- and ${b.files_outside} file(s) outside the repository (not named)`);
     lines.push('');
   }
+  if (b.files_untraced?.length) lines.push(`**Also ${UNTRACED}:**`, '', ...b.files_untraced.map((f) => `- ${code(f)}`), '');
   if (b.failed.length) lines.push('**Commands whose last run failed:**', '', ...b.failed.map((c) => `- ${code(c.command)}${c.exit !== undefined ? ` (exit ${c.exit})` : ''}`), '');
   if (b.questions.length) lines.push('**Open questions the agent asked:**', '', ...b.questions.map((q) => `- ${inline(q)}`), '');
   return lines.join('\n');
@@ -254,7 +284,7 @@ export function parseBrief(md: string): SessionBrief | null {
   if (!raw || raw.v !== 1 || (raw.agent !== 'claude-code' && raw.agent !== 'codex')) return null;
   const list = (v: unknown, cap: number): unknown[] => (Array.isArray(v) ? v.slice(0, cap) : []);
   const status = (v: unknown): StepStatus => (v === 'completed' || v === 'in_progress' ? v : 'pending');
-  const change = (v: unknown): FileChange => (v === 'created' || v === 'deleted' ? v : 'edited');
+  const change = (v: unknown): FileChange => (v === 'created' || v === 'deleted' || v === 'command' ? v : 'edited');
   const brief: SessionBrief = {
     v: 1,
     agent: raw.agent,
@@ -269,6 +299,7 @@ export function parseBrief(md: string): SessionBrief | null {
       return p ? [{ path: p, change: change((x as Record<string, unknown>).change) }] : [];
     }),
     files_outside: n(raw.files_outside),
+    ...(Array.isArray(raw.files_untraced) ? { files_untraced: list(raw.files_untraced, B.files).flatMap((f) => (typeof f === 'string' && f ? [f.slice(0, B.step)] : [])) } : {}),
     failed: list(raw.failed, B.failed).flatMap((x) => {
       const c = s((x as Record<string, unknown>)?.command, B.command);
       const exit = (x as Record<string, unknown>).exit;
@@ -344,7 +375,8 @@ export function formatBrief(b: SessionBrief, format: BriefFormat, ctx: BriefCont
   out.push(claude ? '## Code state' : '## Working tree', '');
   if (ctx.branch && ctx.in_place) out.push(`- Same folder as the previous agent, on branch ${code(ctx.branch)}: its files are already here, byte for byte; nothing was rebuilt.`);
   else if (ctx.branch) out.push(`- Rebuilt on branch ${code(ctx.branch)}; ${ctx.matches === false ? 'the working tree does NOT match the sender\'s: check before building on it' : 'the working tree matches the sender\'s byte for byte'}.`);
-  if (b.files.length) out.push(`- Files the session changed: ${b.files.map((f) => `${code(f.path)} (${f.change})`).join(', ')}.`);
+  if (b.files.length) out.push(`- Files the session changed: ${b.files.map(changed).join(', ')}.`);
+  if (b.files_untraced?.length) out.push(`- Also ${UNTRACED}: ${b.files_untraced.map((f) => code(f)).join(', ')}.`);
   if (b.files_outside) out.push(`- It also changed ${b.files_outside} file(s) outside the repository; those did not travel.`);
   if (!ctx.branch && !b.files.length && !b.files_outside) out.push('- The session changed no files in the repository.');
   out.push('');

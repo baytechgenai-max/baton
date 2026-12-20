@@ -110,7 +110,7 @@ test('handoff --from-session shows the brief and publishes nothing without a yes
   // Prompts are opt-in (decision 015, amended after QA): by default the preview has none.
   assert.ok(!res.stderr.includes('--port flag to the server'), res.stderr);
   assert.match(res.stderr, /The sender left the prompts out\./);
-  assert.match(res.stderr, /Nothing published\. Check the brief above, then run again with --yes to publish it \(add --prompts to send your first and latest prompt too\)/);
+  assert.match(res.stderr, /Nothing published\. The brief is above and in \S*review\.md \(inside \.git: never committed or sent\)\. Read it, then run again with --yes to publish it \(add --prompts to send your first and latest prompt too\)/);
   const withPrompts = await baton(alice, 'alice', ['handoff', '--from-session', '--prompts', '--to', 'codex', '--repo', aliceRepo]);
   assert.equal(withPrompts.code, 1, withPrompts.stdout);
   assert.match(withPrompts.stderr, /> Add a --port flag to the server, default 8080, and make the tests pass\./);

@@ -9,11 +9,11 @@ import { HubClient, HubError, NO_TOKEN, hubFetch, isLoopbackUrl } from './client
 import type { ArtifactEvent } from 'baton-protocol';
 import type { ArtifactMeta } from './client.js';
 import { configPath, hubConfigured, loadConfig, parseInvite, writeConfigFile } from './config.js';
-import { listLocal, localLine, resumeLocal, saveLocal } from './local.js';
+import { listLocal, localDir, localLine, resumeLocal, saveLocal } from './local.js';
 import { createInterface } from 'node:readline/promises';
-import { buildBrief, formatBrief, formatFor, parseBrief, renderBriefSection } from './brief.js';
+import { buildBrief, formatBrief, formatFor, parseBrief, renderBriefSection, sessionSpan } from './brief.js';
 import type { BriefFormat } from './brief.js';
-import { captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary } from './handoff.js';
+import { briefNextStep, captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary } from './handoff.js';
 import type { CodeState } from './handoff.js';
 import { AGENT_LABEL, findSessions, pickSession, readSession } from './session.js';
 import { joinSnippets, up } from './up.js';
@@ -471,19 +471,23 @@ async function main(): Promise<void> {
         const target = values.to ?? (session.agent === 'claude-code' ? 'codex' : 'claude-code');
         // Published as the agent whose session this is (alice/claude-code), unless --agent or the config names one.
         if (!values.agent && ident.agent === 'cli') ident.agent = session.agent;
-        brief = buildBrief(rec, { root, prompts: values.prompts === true, target });
+        brief = buildBrief(rec, { root, prompts: values.prompts === true, target, uncommitted: captured.state.files });
         to = values['to-user'] ? `${values['to-user']}/${target}` : target;
-        // The sender sees exactly what leaves this machine before it is published.
-        console.error(
-          [
-            `Brief from your ${AGENT_LABEL[session.agent]} session ${session.id.slice(0, 8)} (${new Date(session.modified).toISOString().slice(0, 16).replace('T', ' ')} UTC), for ${to}:`,
-            '',
-            renderBriefSection(brief).replace(/^<!--.*?-->\n/, ''),
-          ].join('\n'),
-        );
+        // The sender sees exactly what leaves this machine before it is published. The time is the
+        // session's own (from its record), the same the brief states; else when its file was last written.
+        const ran = sessionSpan(brief) || `last written ${new Date(session.modified).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+        const preview = [`Brief from your ${AGENT_LABEL[session.agent]} session ${session.id.slice(0, 8)} (${ran}), for ${to}:`, '', renderBriefSection(brief).replace(/^<!--.*?-->\n/, '')].join('\n');
+        console.error(preview);
         if (!values.yes) {
           if (!process.stdin.isTTY || rest[0] === '-') {
-            throw new Error(`Nothing ${local ? 'handed off' : 'published'}. Check the brief above, then run again with --yes to ${local ? 'hand it off' : 'publish it'}${brief.prompts_omitted ? ' (add --prompts to send your first and latest prompt too)' : ' (drop --prompts to leave your prompts out)'}.`);
+            // No terminal to answer in: keep the brief where the sender can read it (inside .git, so
+            // never committed or sent), for when standard error is not shown.
+            const review = path.join(path.dirname(await localDir(repo)), 'review.md');
+            await mkdir(path.dirname(review), { recursive: true });
+            await writeFile(review, `${preview.trimEnd()}\n`);
+            throw new Error(
+              `Nothing ${local ? 'handed off' : 'published'}. The brief is above and in ${shortPath(review)} (inside .git: never committed or sent). Read it, then run again with --yes to ${local ? 'hand it off' : 'publish it'}${brief.prompts_omitted ? ' (add --prompts to send your first and latest prompt too)' : ' (drop --prompts to leave your prompts out)'}.`,
+            );
           }
           const rl = createInterface({ input: process.stdin, output: process.stderr });
           const answer = (await rl.question(`${local ? 'Hand off' : 'Publish'} this brief${brief.prompts_omitted ? '' : ' (it includes your prompts)'} with the code? [y/N] `)).trim().toLowerCase();
@@ -570,6 +574,7 @@ async function main(): Promise<void> {
             ...more.map((l) => `  ${l}`),
             ...r.result.warnings.map((w) => `  warning: ${w}`),
             `  Pickup recorded as ${whoLabel(r.me)} in this repository (no hub), so ${r.from} sees it in \`baton resume --list\`.`,
+            ...(r.brief && r.format ? [briefNextStep(r.format)].filter((l): l is string => Boolean(l)).map((l) => `  ${l}`) : []),
             '',
             r.text,
           ].join('\n'),
@@ -599,6 +604,7 @@ async function main(): Promise<void> {
           ...more.map((l) => `  ${l}`),
           ...result.warnings.map((w) => `  warning: ${w}`),
           `  Acknowledged as ${whoLabel(c.identity)}, so ${whoLabel(a.author)} sees the pickup.`,
+          ...(brief ? [briefNextStep(format)].filter((l): l is string => Boolean(l)).map((l) => `  ${l}`) : []),
           '',
           ...(brief
             ? [formatBrief(brief, format, { from: whoLabel(a.author), note: sent, branch: result.branch, matches: result.matches, in_place: result.in_place }).trimEnd()]

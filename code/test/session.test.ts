@@ -6,9 +6,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { after, before, test } from 'node:test';
 import { BRIEF_LIMITS, buildBrief, formatBrief, formatFor, parseBrief, renderBriefSection } from '../src/brief.js';
 import type { SessionBrief } from '../src/brief.js';
-import { handoffNote, renderHandoff } from '../src/handoff.js';
+import { briefNextStep, handoffNote, renderHandoff } from '../src/handoff.js';
 import { maskSecrets } from '../src/mask.js';
-import { findSessions, parseSession, pickSession, promptText, questionsIn, readSession } from '../src/session.js';
+import { commandFiles, findSessions, parseSession, pickSession, promptText, questionsIn, readSession } from '../src/session.js';
+import type { SessionRecord } from '../src/session.js';
 import { LEAKS, claudeSession, codexCliSession, codexDesktopSession, codexExecSession, codexSubagentSession, writeClaude, writeCodex } from './session-fixtures.js';
 
 /**
@@ -285,6 +286,70 @@ before(async () => {
 });
 after(async () => {
   if (dir) await rm(dir, { recursive: true, force: true });
+});
+
+test('files a command wrote: sed -i, perl -i, redirections, tee, touch, cp/mv targets and rm; nothing it cannot be sure of', () => {
+  const at = (cmd: string, cwd = ROOT) => commandFiles(cmd, cwd).map((f) => `${path.relative(ROOT, f.path).split(path.sep).join('/')}:${f.change}`);
+  assert.deepEqual(at("sed -i 's/hello/hi/' test.js"), ['test.js:command']);
+  assert.deepEqual(at("sed -i '' -e 's/a/b/' src/a.js src/b.js"), ['src/a.js:command', 'src/b.js:command'], "macOS's -i '' and -e");
+  assert.deepEqual(at('sed --in-place=.bak "s/x/y/" lib/x.js'), ['lib/x.js:command']);
+  assert.deepEqual(at("perl -pi -e 's/a/b/g' README.md"), ['README.md:command']);
+  assert.deepEqual(at('node gen.js > out/data.json 2>/dev/null && echo ok >> log.txt'), ['out/data.json:command', 'log.txt:command']);
+  assert.deepEqual(at('printf x | tee -a notes.md'), ['notes.md:command']);
+  assert.deepEqual(at('cd web && touch .keep && rm -f old.js'), ['web/.keep:command', 'web/old.js:deleted']);
+  assert.deepEqual(at('cp tmpl.json config.json; mv a.txt b.txt'), ['config.json:command', 'b.txt:command']);
+  assert.deepEqual(at('npm test 2>&1 >&2'), [], 'fd duplication writes no file');
+  // Reading, globs, variables and unquoted-to-the-end lines name nothing.
+  assert.deepEqual(at("sed 's/a/b/' x.js; cat a > /dev/null; rm *.log; echo $X > $OUT; grep -n foo src"), []);
+  assert.deepEqual(at("sed -i 's/a/b/ x.js"), [], 'an unbalanced quote: give up');
+});
+
+test('the brief lists files changed by a command, and uncommitted ones not traced to the session apart', () => {
+  const rec: SessionRecord = {
+    agent: 'claude-code',
+    id: 'abcdef12-0000',
+    cwd: ROOT,
+    prompts: [],
+    plan: [],
+    files: new Map([[path.join(ROOT, 'greet.js'), 'edited' as const]]),
+    commands: [
+      { command: "sed -i 's/hello/hi/' test.js", failed: false },
+      { command: 'sed -i "s/a/b/" broken.js', failed: true, exit: 1 },
+      { command: 'echo x > greet.js', failed: false },
+    ],
+    questions: [],
+    toolCalls: 3,
+  };
+  // The parser adds what the commands wrote (the edit tools win for a file they also touched).
+  const parsed = parseSession('claude-code', [
+    JSON.stringify({ type: 'assistant', sessionId: 's', cwd: ROOT, message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: "sed -i 's/hello/hi/' test.js" } }] } }),
+    JSON.stringify({ type: 'user', sessionId: 's', cwd: ROOT, message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: '' }] } }),
+    JSON.stringify({ type: 'assistant', sessionId: 's', cwd: ROOT, message: { content: [{ type: 'tool_use', id: 't2', name: 'Bash', input: { command: "sed -i 's/x/y/' never.js" } }] } }),
+    JSON.stringify({ type: 'user', sessionId: 's', cwd: ROOT, message: { content: [{ type: 'tool_result', tool_use_id: 't2', is_error: true, content: 'Error: Exit code 2' }] } }),
+  ].join('\n'));
+  assert.deepEqual([...parsed.files], [[path.join(ROOT, 'test.js'), 'command']], 'a failed command changed nothing');
+  rec.files.set(path.join(ROOT, 'test.js'), 'command');
+  const b = buildBrief(rec, { root: ROOT, uncommitted: ['greet.js', 'test.js', 'NOTES.md'] });
+  assert.deepEqual(b.files, [{ path: 'greet.js', change: 'edited' }, { path: 'test.js', change: 'command' }]);
+  assert.deepEqual(b.files_untraced, ['NOTES.md']);
+  const section = renderBriefSection(b);
+  assert.match(section, /- `test\.js` \(changed by a command\)/);
+  assert.match(section, /\*\*Also uncommitted, not traced to the session \(changed by hand, earlier, or by a command Baton could not read\):\*\*\n\n- `NOTES\.md`/);
+  const back = parseBrief(`note\n\n${section}`);
+  assert.deepEqual(back?.files, b.files);
+  assert.deepEqual(back?.files_untraced, ['NOTES.md']);
+  const agents = formatBrief(b, 'codex', { from: 'alice/claude-code@m' });
+  assert.match(agents, /Files the session changed: `greet\.js` \(edited\), `test\.js` \(changed by a command\)\./);
+  assert.match(agents, /- Also uncommitted, not traced to the session .*: `NOTES\.md`\./);
+  // Nothing untraced: no such line.
+  assert.equal(buildBrief(rec, { root: ROOT, uncommitted: ['greet.js', 'test.js'] }).files_untraced, undefined);
+});
+
+test('resume in a terminal says how the brief reaches the agent; inside the agent it does not', () => {
+  assert.match(briefNextStep('codex', {}) ?? '', /^Next: start Codex in this folder and give it the AGENTS\.md block below/);
+  assert.match(briefNextStep('claude-code', {}) ?? '', /^Next: start Claude Code in this folder and give it the CLAUDE\.md block below/);
+  assert.equal(briefNextStep('codex', { CODEX_THREAD_ID: 't' }), undefined);
+  assert.equal(briefNextStep('claude-code', { CLAUDECODE: '1' }), undefined);
 });
 
 test('finding sessions: by folder for Claude Code (subfolders too), by session_meta for Codex, sub-agents left out', async () => {

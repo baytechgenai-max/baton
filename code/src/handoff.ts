@@ -315,6 +315,16 @@ export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code
   return claude === codex ? undefined : claude ? 'claude-code' : 'codex';
 }
 
+/**
+ * For a person who ran `baton resume` in a terminal: how the brief reaches the agent. Nothing when
+ * the agent itself ran the command ({@link callingAgent}): it has just read the brief.
+ */
+export function briefNextStep(format: 'codex' | 'claude-code', env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (callingAgent(env)) return undefined;
+  const [agent, file] = format === 'claude-code' ? ['Claude Code', 'CLAUDE.md'] : ['Codex', 'AGENTS.md'];
+  return `Next: start ${agent} in this folder and give it the ${file} block below (paste it as your first message, or add it to ${file}); ${agent} running \`baton resume\` itself, or the baton_resume tool, gets it directly.`;
+}
+
 const AGENT_NAME = /^[A-Za-z0-9][\w.-]{0,39}$/;
 
 /**
