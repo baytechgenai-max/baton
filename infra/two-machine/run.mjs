@@ -751,7 +751,8 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
     const binDir = path.join(app, 'node_modules', '.bin');
     const person = (name) => {
       const env = {};
-      for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && k !== 'CLAUDE_CONFIG_DIR' && k !== 'CODEX_HOME') env[k] = v;
+      // CLAUDECODE / CODEX_*: the agent running this harness, if any, is not Alice's or Bob's.
+      for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !/^(CLAUDECODE|CODEX_THREAD_ID|CODEX_SANDBOX(_NETWORK_DISABLED)?)$/.test(k) && k !== 'CLAUDE_CONFIG_DIR' && k !== 'CODEX_HOME') env[k] = v;
       const home = path.join(base, `home-${name}`);
       return {
         home,

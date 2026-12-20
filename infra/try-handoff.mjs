@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Try the main job before pointing it at your own work: hand a Claude Code session to Codex on this
-// machine, with the real `baton` commands, in a sandbox that is removed afterwards.
+// machine and back again, with the real `baton` commands, in a sandbox that is removed afterwards.
 //
 // It starts `baton up --local` on a free port, makes a scratch git project with an origin, puts a
 // short Claude Code session transcript for it where Claude Code keeps them (in the sandbox, not in
@@ -8,11 +8,14 @@
 //   1. baton handoff --from-session --yes -m   in the project (the brief is printed before it is sent)
 //   2. baton resume handoff/main               Codex, in the same folder: picked up in place
 //   3. baton resume handoff/main               in a separate clone (another folder or machine): rebuilt
+// and back: Codex works on (its rollout goes where Codex keeps them, in the sandbox's CODEX_HOME), then
+//   4. baton handoff --from-session --yes -m   the newest session is now Codex's: published as <you>/codex
+//   5. baton resume handoff/main               Claude Code, in the same folder: a CLAUDE.md brief for TodoWrite
 // Nothing touches your ~/.baton, ~/.claude, ~/.codex or git config, and nothing listens beyond 127.0.0.1.
 //
 //   npm run build && npm run try          (add -- --keep to keep the sandbox and print its path)
 import { execFile, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,7 +39,9 @@ const env = {
   GIT_COMMITTER_NAME: 'You',
   GIT_COMMITTER_EMAIL: 'you@example.invalid',
 };
-for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT']) delete env[name];
+// BATON_* would point at your own hub; CLAUDECODE / CODEX_* say which agent runs the command (when you
+// run this inside one), and the try plays both agents itself.
+for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED']) delete env[name];
 
 let hub;
 async function cleanup() {
@@ -116,7 +121,61 @@ async function writeSession(cwd) {
   ];
   const dir = path.join(env.CLAUDE_CONFIG_DIR, 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
   await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, `${id}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  const file = path.join(dir, `${id}.jsonl`);
+  await writeFile(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  const then = new Date(t);
+  await utimes(file, then, then);
+}
+
+/**
+ * A short Codex rollout for `cwd`, in the shape current Codex releases write under
+ * $CODEX_HOME/sessions/YYYY/MM/DD (see codexSession in code/test/session-fixtures.ts): session_meta,
+ * turn_context, the prompt, `update_plan`, `exec_command` calls (one of them `apply_patch`), and the
+ * `item_completed` events for the prompt, commands, file change and final answer.
+ */
+async function writeCodexRollout(cwd) {
+  const id = '01a2b3c4-d5e6-7f80-9a1b-2c3d4e5f6a7b';
+  let t = Date.now() - 60_000;
+  const at = () => new Date((t += 4000)).toISOString();
+  const item = (payload) => ({ timestamp: at(), type: 'response_item', payload });
+  const done = (it) => ({ timestamp: at(), type: 'event_msg', payload: { type: 'item_completed', item: it } });
+  const call = (call_id, name, args) => item({ type: 'function_call', name, arguments: JSON.stringify(args), call_id });
+  const out = (call_id, code) => item({ type: 'function_call_output', call_id, output: `Chunk ID: ${call_id}\nWall time: 0.1 seconds\nProcess exited with code ${code}\nOutput:\n` });
+  const ran = (cmd, code) => done({ type: 'CommandExecution', id: `cmd-${t}`, command: ['/bin/zsh', '-lc', cmd], cwd, exit_code: code, status: code === 0 ? 'completed' : 'failed', aggregated_output: '', source: 'agent' });
+  const prompt = 'Finish what Claude Code started: test.js should pass with and without GREETING.';
+  const patch = "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: test.js\n@@\n-if (greeting() !== 'hello') process.exit(1);\n+if (greeting() !== (process.env.GREETING ?? 'hello')) process.exit(1);\n*** End Patch\nEOF";
+  const lines = [
+    { timestamp: at(), type: 'session_meta', payload: { id, timestamp: at(), cwd, originator: 'codex_cli_rs', cli_version: '0.177.0', source: 'cli', thread_source: 'user' } },
+    { timestamp: at(), type: 'turn_context', payload: { cwd, approval_policy: 'on-request', model: 'gpt' } },
+    item({ type: 'message', role: 'user', content: [{ type: 'input_text', text: `<environment_context>\n  <cwd>${cwd}</cwd>\n</environment_context>` }] }),
+    item({ type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] }),
+    done({ type: 'UserMessage', id: 'u1', content: [{ type: 'text', text: prompt, text_elements: [] }] }),
+    call('c1', 'update_plan', {
+      plan: [
+        { step: 'Update test.js for the new default', status: 'completed' },
+        { step: 'Decide what an empty GREETING means', status: 'in_progress' },
+        { step: 'Mention GREETING in README.md', status: 'pending' },
+      ],
+    }),
+    item({ type: 'function_call_output', call_id: 'c1', output: 'Plan updated' }),
+    call('c2', 'exec_command', { cmd: 'node test.js' }),
+    out('c2', 1),
+    ran('node test.js', 1),
+    call('c3', 'exec_command', { cmd: patch }),
+    out('c3', 0),
+    done({ type: 'FileChange', id: 'f1', status: 'completed', changes: { [path.join(cwd, 'test.js')]: { type: 'update', unified_diff: '@@', move_path: null } } }),
+    call('c4', 'exec_command', { cmd: 'node test.js' }),
+    out('c4', 0),
+    ran('node test.js', 0),
+    call('c5', 'exec_command', { cmd: 'GREETING= node test.js' }),
+    out('c5', 1),
+    ran('GREETING= node test.js', 1),
+    done({ type: 'AgentMessage', id: 'a1', phase: 'final_answer', content: [{ type: 'Text', text: 'test.js passes now. An empty GREETING prints an empty line. Should an empty GREETING fall back to hello?' }] }),
+  ];
+  const day = new Date();
+  const dir = path.join(env.CODEX_HOME, 'sessions', String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0'));
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, `rollout-${day.toISOString().slice(0, 19).replace(/:/g, '-')}-${id}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
 }
 
 let ok = false;
@@ -167,22 +226,30 @@ try {
     /Handed off: handoff\/main/,
   );
   const name = /Handed off: (\S+)/.exec(handed)[1];
-  await baton('2. Codex, in the same folder (or ask Codex to call baton_resume):', ['resume', name], project, /in place.*\n.*byte for byte/);
+  await baton('2. Codex, in the same folder (or ask Codex to call baton_resume):', ['resume', name], project, /in place.*\n.*byte for byte[\s\S]*Acknowledged as \S+\/codex@/);
   const clone = path.join(sandbox, 'greeter-codex');
   await git(sandbox, 'clone', '--quiet', origin, clone);
   console.log(`\n   (Another folder, or a teammate's machine, works too: a clean clone, ${path.basename(clone)}/, gets the code rebuilt.)`);
   await baton('3. In that clone:', ['resume', name], clone, /matches the sender's byte for byte/, { headOnly: 4 });
 
+  // And back: Codex works on in the first folder, then hands its session to Claude Code.
+  await writeFile(path.join(project, 'test.js'), "import { greeting } from './greet.js';\nif (greeting() !== (process.env.GREETING ?? 'hello')) process.exit(1);\n");
+  await writeCodexRollout(project);
+  console.log(`\n   (Codex works on in ${path.basename(project)}/: it fixes test.js and leaves its own session record.)`);
+  await baton('4. Codex stops. In the same folder, the newest session is now Codex\'s:', ['handoff', '--from-session', '--yes', '-m', 'Back to Claude Code: decide the empty GREETING case.'], project, /Handed off: handoff\/main v2 .* by \S+\/codex@/);
+  await baton('5. Claude Code, in the same folder:', ['resume', name], project, /in place[\s\S]*as \S+\/claude-code@[\s\S]*# CLAUDE\.md: handoff from a Codex session[\s\S]*TodoWrite[\s\S]*\[ \] Decide what an empty GREETING means \(in progress\)[\s\S]*`test\.js` \(edited\)[\s\S]*`GREETING= node test\.js` \(exit 1\)[\s\S]*Should an empty GREETING fall back to hello\?/);
+
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
   console.log(
     [
       '',
-      `Done in ${seconds} s: one handoff from a Claude Code session, picked up twice, each checked byte for byte.`,
+      `Done in ${seconds} s: Claude Code to Codex (picked up twice) and back to Claude Code, each pickup checked byte for byte.`,
       '',
       'Your turn, with your own project (after `npm link -w code` puts baton and baton-mcp on your PATH):',
       '  terminal 2:                                baton up --local',
       '  in the folder Claude Code worked in:       baton handoff --from-session',
       `  Codex, in the same folder:                 baton resume ${name.startsWith('handoff/') ? 'handoff/<your branch>' : name}`,
+      '  and back: the same two commands; the newest session (Claude Code or Codex) is the one handed off.',
     ].join('\n'),
   );
   ok = true;

@@ -12,7 +12,7 @@ import { configPath, loadConfig, parseInvite, writeConfigFile } from './config.j
 import { createInterface } from 'node:readline/promises';
 import { buildBrief, formatBrief, formatFor, parseBrief, renderBriefSection } from './brief.js';
 import type { BriefFormat } from './brief.js';
-import { captureCodeState, fallbackCommitter, handoffNote, parseHandoff, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary } from './handoff.js';
+import { captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary } from './handoff.js';
 import type { CodeState } from './handoff.js';
 import { AGENT_LABEL, findSessions, pickSession, readSession } from './session.js';
 import { joinSnippets, up } from './up.js';
@@ -495,12 +495,16 @@ async function main(): Promise<void> {
       const a = await c.fetchRef(ref, values.version === undefined ? undefined : Number(values.version), { content: true, max_bytes: 16 * 1024 * 1024 });
       const captured = a.text && a.content ? parseHandoff(a.content) : null;
       if (!captured) throw new Error(`${a.name} v${a.version} carries no code state (it was not made with \`baton handoff\`). Use \`baton pull\` to read it.`);
+      const brief = parseBrief(a.content!);
+      // Picked up as the agent running this, or the one the handoff was for (alice/claude-code), not alice/cli.
+      if (!values.agent && c.cfg.agent === 'cli') c.cfg.agent = receivingAgent({ user: c.cfg.user, to: a.to, target: brief?.target });
       const branch = values.branch ?? `baton/${a.name.replace(/^handoff\//, '').replace(/[^\w./-]+/g, '-')}`;
       const result = await resumeHandoff(path.resolve(values.repo ?? '.'), captured, branch, { fallbackCommitter: fallbackCommitter(c.identity) });
       const acked = await c.ack(a.id, resumeAckNote(result));
-      const brief = parseBrief(a.content!);
       const sent = handoffNote(a.content!);
-      const format: BriefFormat = (values.format as BriefFormat | undefined) ?? formatFor(brief?.target);
+      // The brief is written for the agent picking it up when that is known, as baton_resume does.
+      const me = c.cfg.agent;
+      const format: BriefFormat = (values.format as BriefFormat | undefined) ?? formatFor(/^(claude|codex)/i.test(me) ? me : brief?.target);
       const [first, ...more] = resumeSummary(`${a.name} v${a.version}`, whoLabel(a.author), result, captured.state.tree);
       show(
         { artifact: acked, resume: result, ...(brief ? { brief } : {}) },
@@ -508,7 +512,7 @@ async function main(): Promise<void> {
           first!,
           ...more.map((l) => `  ${l}`),
           ...result.warnings.map((w) => `  warning: ${w}`),
-          `  Acknowledged, so ${whoLabel(a.author)} sees the pickup.`,
+          `  Acknowledged as ${whoLabel(c.identity)}, so ${whoLabel(a.author)} sees the pickup.`,
           '',
           ...(brief
             ? [formatBrief(brief, format, { from: whoLabel(a.author), note: sent, branch: result.branch, matches: result.matches, in_place: result.in_place }).trimEnd()]

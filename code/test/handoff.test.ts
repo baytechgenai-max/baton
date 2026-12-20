@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { captureCodeState, cleanRemote, fallbackCommitter, parseHandoff, renderHandoff, resumeHandoff, sameRemote } from '../src/handoff.js';
+import { callingAgent, captureCodeState, cleanRemote, fallbackCommitter, parseHandoff, receivingAgent, renderHandoff, resumeHandoff, sameRemote } from '../src/handoff.js';
 
 /**
  * Resumable handoffs against real git: a bare "origin", the sender's clone with pushed,
@@ -117,6 +117,28 @@ test('resume refuses a dirty checkout and an unknown base, and leaves the checko
   assert.equal(git(receiver, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
   assert.equal(git(receiver, 'branch', '--list', 'baton/z'), '');
   assert.equal(git(receiver, 'status', '--porcelain'), '');
+});
+
+test('who picks up: the agent running the command, else the agent the handoff was for, else cli', () => {
+  // Claude Code sets CLAUDECODE=1 for the commands it runs; Codex sets CODEX_THREAD_ID (and CODEX_SANDBOX*).
+  assert.equal(callingAgent({ CLAUDECODE: '1' }), 'claude-code');
+  assert.equal(callingAgent({ CODEX_THREAD_ID: '019b' }), 'codex');
+  assert.equal(callingAgent({ CODEX_SANDBOX: 'seatbelt' }), 'codex');
+  assert.equal(callingAgent({}), undefined);
+  assert.equal(callingAgent({ CLAUDECODE: '1', CODEX_THREAD_ID: '019b' }), undefined, 'one inside the other: no telling which');
+  const none = {};
+  // A same-person handoff from a Codex session (`--to` defaults to claude-code): Claude Code picks it up.
+  assert.equal(receivingAgent({ user: 'alice', to: 'claude-code', target: 'claude-code', env: none }), 'claude-code');
+  // The agent running the command wins over the address.
+  assert.equal(receivingAgent({ user: 'alice', to: 'claude-code', target: 'claude-code', env: { CODEX_THREAD_ID: 'x' } }), 'codex');
+  // --to-user bob: addressed to bob/codex.
+  assert.equal(receivingAgent({ user: 'bob', to: 'bob/codex', target: 'codex', env: none }), 'codex');
+  assert.equal(receivingAgent({ user: 'Bob', to: 'carol/cursor, bob/codex@desk', env: none }), 'codex');
+  // Someone else's handoff, a person rather than an agent, or no handoff brief: still the CLI.
+  assert.equal(receivingAgent({ user: 'alice', to: 'bob/codex', target: 'codex', env: none }), 'cli');
+  assert.equal(receivingAgent({ user: 'alice', to: 'alice', env: none }), 'cli');
+  assert.equal(receivingAgent({ user: 'alice', env: none }), 'cli');
+  assert.equal(receivingAgent({ user: 'alice', to: 'x', target: 'not an agent!', env: none }), 'cli');
 });
 
 test('remote URLs lose their credentials and compare by host and path', () => {

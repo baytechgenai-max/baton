@@ -9,7 +9,7 @@ import type { SessionBrief } from '../src/brief.js';
 import { handoffNote, renderHandoff } from '../src/handoff.js';
 import { maskSecrets } from '../src/mask.js';
 import { findSessions, parseSession, pickSession, promptText, questionsIn, readSession } from '../src/session.js';
-import { LEAKS, claudeSession, codexCliSession, codexDesktopSession, codexSubagentSession, writeClaude, writeCodex } from './session-fixtures.js';
+import { LEAKS, claudeSession, codexCliSession, codexDesktopSession, codexExecSession, codexSubagentSession, writeClaude, writeCodex } from './session-fixtures.js';
 
 /**
  * Session briefs: the Claude Code and Codex parsers on synthetic transcripts (shapes checked
@@ -112,6 +112,19 @@ test('Codex Desktop: item_completed UserMessage, CommandExecution, FileChange an
   assert.deepEqual(brief.failed, [{ command: 'npm run build', exit: 2 }]);
   assert.deepEqual(brief.questions, ['Which name do you prefer, --output or --dest?']);
   noLeaks(JSON.stringify(brief));
+});
+
+test('Codex as current releases write it: exec_command patches, and one that exited 1 changed nothing', () => {
+  const rec = parseSession('codex', codexExecSession(ROOT));
+  assert.deepEqual(rec.prompts, ['Make the cache size configurable.']);
+  const brief = buildBrief(rec, { root: ROOT, target: 'claude-code' });
+  // Only the patch that applied; `src/missing.js` was refused ("Process exited with code 1").
+  assert.deepEqual(brief.files, [{ path: 'src/cache.js', change: 'edited' }]);
+  // Commands come from the CommandExecution events; the patches are not commands.
+  assert.deepEqual(brief.failed, [{ command: 'npm test', exit: 1 }]);
+  assert.equal(brief.commands, 1);
+  assert.deepEqual(brief.questions, ['Should 0 turn the cache off?']);
+  noLeaks(JSON.stringify(brief) + formatBrief(brief, 'claude-code', { from: 'a/codex@m' }));
 });
 
 test('prompts: harness notes are skipped, slash commands keep their arguments, reminders are cut out', () => {

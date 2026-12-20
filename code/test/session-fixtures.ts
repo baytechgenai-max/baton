@@ -161,6 +161,43 @@ export function codexDesktopSession(cwd: string, id = '0193aaaa-bbbb-7ccc-8ddd-e
   ]);
 }
 
+/**
+ * A Codex rollout as current releases (`codex_exec`, the CLI) write it: `session_meta` with
+ * `source`, prompts as `item_completed` `UserMessage`, commands through `exec_command` (`cmd`)
+ * with "Process exited with code N" outputs and `CommandExecution` events, and patches as
+ * `apply_patch <<'EOF'` commands with no `FileChange` event. The second patch exits 1: it did not
+ * apply, and the output says nothing but the exit code.
+ */
+export function codexExecSession(cwd: string, id = '0193aaaa-bbbb-7ccc-8ddd-eeeeffff0003'): string {
+  let t = Date.parse('2026-12-19T12:00:00.000Z');
+  const at = () => new Date((t += 1000)).toISOString();
+  const item = (payload: unknown) => ({ timestamp: at(), type: 'response_item', payload });
+  const done = (it: Record<string, unknown>) => ({ timestamp: at(), type: 'event_msg', payload: { type: 'item_completed', item: it } });
+  const exec = (call_id: string, cmd: string) => item({ type: 'function_call', name: 'exec_command', arguments: JSON.stringify({ cmd, yield_time_ms: 10000 }), call_id });
+  const exited = (call_id: string, code: number) =>
+    item({ type: 'function_call_output', call_id, output: `Chunk ID: ${call_id}\nWall time: 0.2 seconds\nProcess exited with code ${code}\nOriginal token count: 9\nOutput:\nLEAK-TOOL-OUTPUT` });
+  const ran = (cmd: string, code: number) =>
+    done({ type: 'CommandExecution', id: `i${t}`, command: ['/bin/zsh', '-lc', cmd], cwd, exit_code: code, status: code === 0 ? 'completed' : 'failed', aggregated_output: 'LEAK-TOOL-OUTPUT', source: 'agent' });
+  const patch = (file: string) => `apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: ${file}\n@@\n-LEAK-FILE-BODY\n+LEAK-FILE-BODY\n*** End Patch\nEOF`;
+  return jsonl([
+    { timestamp: at(), type: 'session_meta', payload: { id, timestamp: at(), cwd, originator: 'codex_exec', cli_version: '0.0.0', source: 'exec', thread_source: 'user', base_instructions: { text: 'LEAK-AGENT-CHATTER' } } },
+    { timestamp: at(), type: 'turn_context', payload: { cwd, approval_policy: 'never', model: 'x' } },
+    item({ type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'LEAK-AGENT-CHATTER' }] }),
+    item({ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Make the cache size configurable.' }] }),
+    done({ type: 'UserMessage', id: 'u1', content: [{ type: 'text', text: 'Make the cache size configurable.', text_elements: [] }] }),
+    item({ type: 'reasoning', summary: [], encrypted_content: 'LEAK-REASONING' }),
+    exec('e1', patch('src/cache.js')),
+    exited('e1', 0),
+    exec('e2', patch('src/missing.js')),
+    exited('e2', 1),
+    exec('e3', 'npm test'),
+    exited('e3', 1),
+    ran('npm test', 1),
+    done({ type: 'AgentMessage', id: 'a1', phase: 'commentary', content: [{ type: 'Text', text: 'LEAK-AGENT-CHATTER: is that right?' }] }),
+    done({ type: 'AgentMessage', id: 'a2', phase: 'final_answer', content: [{ type: 'Text', text: 'The size is read from CACHE_SIZE now. Should 0 turn the cache off?' }] }),
+  ]);
+}
+
 /** Codex sub-agent rollout: its own file, naming the parent. Never listed as a session. */
 export function codexSubagentSession(cwd: string, parent: string): string {
   return jsonl([{ timestamp: '2026-12-19T12:00:00.000Z', type: 'session_meta', payload: { id: '0193aaaa-bbbb-7ccc-8ddd-eeeeffff0099', cwd, parent_thread_id: parent } }]);

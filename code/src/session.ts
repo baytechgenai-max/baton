@@ -392,7 +392,10 @@ export class CodexSession {
       if (!call) return;
       this.pendingCalls.delete(id!);
       const exit = exitCodeOf(p.output);
-      const patchFailed = /apply_patch verification failed|failed to apply patch|invalid patch|invalid hunk/i.test(JSON.stringify(p.output ?? ''));
+      // A patch run as a command (`apply_patch <<'EOF'` through exec_command) that exited non-zero
+      // changed nothing; current Codex often says so only by "Process exited with code 1".
+      const patchFailed =
+        (exit !== undefined && exit !== 0) || /apply_patch verification failed|failed to apply patch|invalid patch|invalid hunk/i.test(JSON.stringify(p.output ?? ''));
       if (!patchFailed) this.patchEdits.push(...call.files);
       if (call.command !== undefined) this.callRuns.push({ command: call.command, failed: exit !== undefined && exit !== 0, ...(exit !== undefined ? { exit } : {}) });
       return;

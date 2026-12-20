@@ -13,6 +13,14 @@ import { fileURLToPath } from 'node:url';
  * thread per child (about 0.2 s each, more on a busy machine), and the CLI suite starts
  * about thirty children. `BATON_TEST_SOURCE=1` forces the tsx path.
  */
+/**
+ * Variables a coding agent sets for the commands it runs (`callingAgent` reads them). The suites
+ * run inside Claude Code or Codex as often as in CI; the children they start must not take that
+ * agent's name, so the variables are cleared here, once, for every test that starts a program.
+ */
+export const AGENT_ENV = ['CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'] as const;
+for (const name of AGENT_ENV) delete process.env[name];
+
 export function programArgs(name: 'cli' | 'mcp'): string[] {
   const pkg = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
   const source = path.join(pkg, 'src', `${name}.ts`);

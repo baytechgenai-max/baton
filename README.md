@@ -20,7 +20,7 @@ baton handoff --from-session     # in the folder Claude Code worked in: shows th
 baton resume handoff/main        # Codex, in the same folder: it gets the brief (the name is what handoff printed)
 ```
 
-In the same folder nothing is rebuilt: Baton checks the files are the ones handed off and gives Codex the brief, as an AGENTS.md block (a CLAUDE.md block when the handoff goes the other way). In another clone, or on a teammate's machine, `baton resume` rebuilds the code first. Codex can also do it itself: connect it once (`baton mcp-config --client codex`) and ask it to resume the handoff (`baton_resume`). Details: [what the brief carries](#hand-a-claude-code-session-to-codex), [a teammate's machine](#two-machines-in-one-command).
+In the same folder nothing is rebuilt: Baton checks the files are the ones handed off and gives Codex the brief, as an AGENTS.md block (a CLAUDE.md block when the handoff goes the other way). And back: when Codex stops, the same two commands hand its session to Claude Code (`--from-session` takes the newest session in the folder, Claude Code's or Codex's, and addresses the other agent). The pickup is recorded as the agent that ran `baton resume` (Claude Code and Codex mark the commands they run), else the agent the handoff was for; `--agent` names it yourself. In another clone, or on a teammate's machine, `baton resume` rebuilds the code first. Codex can also do it itself: connect it once (`baton mcp-config --client codex`) and ask it to resume the handoff (`baton_resume`). Details: [what the brief carries](#hand-a-claude-code-session-to-codex), [a teammate's machine](#two-machines-in-one-command).
 
 ## A shared space for people and agents
 

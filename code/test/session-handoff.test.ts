@@ -8,7 +8,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { startHub } from 'baton-hub';
 import type { RunningHub } from 'baton-hub';
-import { LEAKS, claudeSession, writeClaude } from './session-fixtures.js';
+import { LEAKS, claudeSession, codexExecSession, writeClaude, writeCodex } from './session-fixtures.js';
 import { programArgs } from './entry.js';
 
 /**
@@ -282,6 +282,43 @@ test('a session handoff from a CLI with no agent configured is published as the 
   // An explicit --agent still wins.
   const named = await baton(carol, 'carol', ['handoff', '--from-session', '--yes', '--name', 'handoff/carol-2', '--agent', 'laptop-cli', '--json'], repo);
   assert.equal(JSON.parse(named.stdout).artifact.author.agent, 'laptop-cli');
+});
+
+test('and back: a Codex session to Claude Code in the same folder, published as codex and picked up as claude-code', async () => {
+  const erin = path.join(dir, 'home-erin');
+  await mkdir(erin, { recursive: true });
+  const { token } = JSON.parse(await readFile(path.join(alice, '.baton', 'config.json'), 'utf8')) as { token: string };
+  // No --agent: her CLI is erin/cli, as for anyone who joins by CLI.
+  const joined = await baton(erin, 'erin', ['join', `${hub.url}/#t=${token}`, '--user', 'erin', '--machine', 'e1']);
+  assert.equal(joined.code, 0, joined.stderr);
+  const repo = await clone(erin, 'erin', 'app');
+  await writeFile(path.join(repo, 'src', 'cache.js'), 'export const size = Number(process.env.CACHE_SIZE ?? 100);\n');
+  // Codex's record of the session, where Codex keeps it (~/.codex/sessions/YYYY/MM/DD).
+  const id = '0193aaaa-bbbb-7ccc-8ddd-eeeeffff0003';
+  await writeCodex(path.join(erin, '.codex'), id, codexExecSession(repo, id));
+
+  const sent = await baton(erin, 'erin', ['handoff', '--from-session', '--yes', '--name', 'handoff/erin', '-m', 'Back to Claude Code.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Codex session 0193aaaa .* for claude-code:/);
+  assert.match(sent.stdout, /Handed off: handoff\/erin v1 .* by erin\/codex@e1 .*\| to: claude-code/);
+
+  // Claude Code, in the same folder, with nothing configured: the pickup is Claude Code's, not erin/cli.
+  const resumed = await baton(erin, 'erin', ['resume', 'handoff/erin'], repo);
+  assert.equal(resumed.code, 0, resumed.stderr);
+  const text = resumed.stdout;
+  assert.match(text, /Picked up handoff\/erin v1 from erin\/codex@e1 in place, on main\./);
+  assert.match(text, /Acknowledged as erin\/claude-code@e1, so erin\/codex@e1 sees the pickup\./);
+  assert.match(text, /# CLAUDE\.md: handoff from a Codex session/);
+  assert.match(text, /Handoff note from erin\/codex@e1:\n\n> Back to Claude Code\./);
+  assert.match(text, /Files the session changed: `src\/cache\.js` \(edited\)\./);
+  assert.ok(!text.includes('missing.js'), 'a patch that exited 1 changed nothing');
+  assert.match(text, /- `npm test` \(exit 1\)/);
+  assert.match(text, /- Should 0 turn the cache off\?/);
+  for (const leak of LEAKS) assert.ok(!text.includes(leak), `"${leak}" in the resume output`);
+  const history = await baton(erin, 'erin', ['history', 'handoff/erin', '--json']);
+  const v1 = JSON.parse(history.stdout).versions[0];
+  const pulled = await baton(erin, 'erin', ['pull', v1.id, '--json']);
+  assert.deepEqual(JSON.parse(pulled.stdout).acks[0].by, { user: 'erin', agent: 'claude-code', machine: 'e1' });
 });
 
 test('no hub running on this machine: handoff fails before the brief, and says how to start one', async () => {

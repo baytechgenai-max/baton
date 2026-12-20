@@ -303,6 +303,40 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
   return { name: `${label} via Baton`, email: `${local || 'baton'}@baton.invalid` };
 }
 
+/**
+ * The coding agent this command runs inside, from what it sets for the commands it runs: Claude
+ * Code sets `CLAUDECODE=1`; Codex sets `CODEX_THREAD_ID` (and `CODEX_SANDBOX`,
+ * `CODEX_SANDBOX_NETWORK_DISABLED` when it runs a command in its sandbox). Undefined when neither
+ * (a person's terminal) or both (one runs inside the other: no telling which asked).
+ */
+export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | undefined {
+  const claude = env.CLAUDECODE === '1';
+  const codex = Boolean(env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED);
+  return claude === codex ? undefined : claude ? 'claude-code' : 'codex';
+}
+
+const AGENT_NAME = /^[A-Za-z0-9][\w.-]{0,39}$/;
+
+/**
+ * The agent a pickup is recorded as when the person named none (no `--agent`, BATON_AGENT or
+ * agent in the config): the agent running the command ({@link callingAgent}); else the agent the
+ * handoff was addressed to for this user (`me/codex` in its address), or, when the address names
+ * no person, the agent its brief was meant for (`--to codex`); else `cli`. A handoff addressed to
+ * someone else's agent says nothing about who picked it up.
+ */
+export function receivingAgent(o: { user: string; to?: string; target?: string; env?: NodeJS.ProcessEnv }): string {
+  const calling = callingAgent(o.env);
+  if (calling) return calling;
+  const entries = (o.to ?? '').split(',').map((t) => t.trim()).filter(Boolean);
+  const me = o.user.toLowerCase();
+  for (const e of entries) {
+    const m = /^([^/@]+)\/([^/@]+)/.exec(e);
+    if (m && m[1]!.toLowerCase() === me && AGENT_NAME.test(m[2]!)) return m[2]!;
+  }
+  if (o.target && AGENT_NAME.test(o.target) && !entries.some((e) => e.includes('/'))) return o.target;
+  return 'cli';
+}
+
 /** The note a resume acknowledges the handoff with, so the sender sees how it went. */
 export function resumeAckNote(result: ResumeResult): string {
   if (result.in_place) return `picked up in place on ${result.branch}: the checkout already had the sender's files (working tree matches the sender)`;
