@@ -9,6 +9,8 @@ COPY protocol/package.json protocol/
 COPY backend/package.json backend/
 COPY frontend/package.json frontend/
 COPY code/package.json code/
+# The root `prepare` script (builds only for a git install; a no-op here) must exist when npm ci runs it.
+COPY infra/git-install-prepare.mjs infra/git-install-prepare.mjs
 RUN npm ci --no-audit --no-fund
 COPY protocol protocol
 COPY backend backend
