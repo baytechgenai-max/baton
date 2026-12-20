@@ -376,6 +376,7 @@ async function run(install, scenario, scratch, calls, chromium) {
       let clicked;
       let found = [];
       let lastError;
+      let unfolded = false;
       let before = out.calls.length;
       for (const limit = Date.now() + 20_000; !clicked && Date.now() < limit; ) {
         found = await readViews();
@@ -393,20 +394,18 @@ async function run(install, scenario, scratch, calls, chromium) {
             break;
           }
         }
-        const shown = async () => {
-          for (const v of found) {
-            const box = await (await v.frame.frameElement().catch(() => null))?.boundingBox().catch(() => null);
-            if (box && box.height > 0 && box.width > 0) return true;
+        if (!clicked && !unfolded) {
+          // A long turn ends folded: "Completed in 40s", and inside it "Called tools". Open each
+          // once if it is closed, as a person would, to reach the cards (a second click closes it).
+          unfolded = true;
+          const visible = async (re) => (await page.getByText(re).count()) > 0 && (await page.getByText(re).first().isVisible().catch(() => false));
+          if ((await visible(/^Completed in /)) && !(await visible(/^Called tools/))) {
+            await page.getByText(/^Completed in /).last().click({ timeout: 3000 }).catch(() => {});
+            out.unfolded = true;
+            await sleep(800);
           }
-          return false;
-        };
-        if (!clicked && !(await shown())) {
-          // A long turn ends folded ("Completed in 40s"): open it, as a person would, to reach the cards.
-          for (const label of [/^Completed in /, /^Called tools/]) {
-            const folded = page.getByText(label).last();
-            if ((await folded.count()) === 0) continue;
-            if (await folded.evaluate((el) => el.closest('[aria-expanded]')?.getAttribute('aria-expanded') === 'true').catch(() => false)) continue;
-            await folded.click({ timeout: 3000 }).catch(() => {});
+          if ((await visible(/^Called tools/)) && !(await visible(/^Context injection/))) {
+            await page.getByText(/^Called tools/).last().click({ timeout: 3000 }).catch(() => {});
             out.unfolded = true;
             await sleep(800);
           }
