@@ -1,5 +1,7 @@
 # Baton
 
+[![CI: Linux, macOS, Windows](https://github.com/baytechgenai-max/baton/actions/workflows/ci.yml/badge.svg)](https://github.com/baytechgenai-max/baton/actions/workflows/ci.yml)
+
 **Hand a Claude Code session to Codex (or back), on your machine or a teammate's.** The next agent gets your code rebuilt and checked byte for byte against yours, and a short brief it reads first: the plan as it stood, the files changed, the commands that last failed, the questions nobody answered. Your prompts and the agent's reasoning stay on your machine.
 
 Try it first, with Node.js 20+ and git. It runs the real commands in a sandbox it removes afterwards (it reads nothing of yours and listens on 127.0.0.1 only), in about 3 seconds after the build:
