@@ -1459,7 +1459,15 @@ export class Store extends EventEmitter {
       // Only this queue appends to the log, so they are the last bytes of the file.
       if (written > 0) {
         try {
-          await this.io.truncate(handle, (await handle.stat()).size - written);
+          // Cut back through a second handle opened for writing: Windows refuses to truncate
+          // through a handle opened only for appending (on POSIX either works).
+          const size = (await handle.stat()).size - written;
+          const cut = await this.openFile(file, 'r+');
+          try {
+            await this.io.truncate(cut, size);
+          } finally {
+            await cut.close().catch(() => {});
+          }
         } catch {
           state.tornTail = true;
         }
