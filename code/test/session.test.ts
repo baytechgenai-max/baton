@@ -327,7 +327,7 @@ test('the brief lists files changed by a command, and uncommitted ones not trace
     JSON.stringify({ type: 'assistant', sessionId: 's', cwd: ROOT, message: { content: [{ type: 'tool_use', id: 't2', name: 'Bash', input: { command: "sed -i 's/x/y/' never.js" } }] } }),
     JSON.stringify({ type: 'user', sessionId: 's', cwd: ROOT, message: { content: [{ type: 'tool_result', tool_use_id: 't2', is_error: true, content: 'Error: Exit code 2' }] } }),
   ].join('\n'));
-  assert.deepEqual([...parsed.files], [[path.join(ROOT, 'test.js'), 'command']], 'a failed command changed nothing');
+  assert.deepEqual([...parsed.files], [[path.resolve(ROOT, 'test.js'), 'command']], 'a failed command changed nothing');
   rec.files.set(path.join(ROOT, 'test.js'), 'command');
   const b = buildBrief(rec, { root: ROOT, uncommitted: ['greet.js', 'test.js', 'NOTES.md'] });
   assert.deepEqual(b.files, [{ path: 'greet.js', change: 'edited' }, { path: 'test.js', change: 'command' }]);

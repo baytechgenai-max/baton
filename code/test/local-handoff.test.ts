@@ -80,7 +80,7 @@ test('no hub set up: handoff --from-session keeps brief and code in .git/baton, 
   const refused = await baton(['handoff', '--from-session'], repo);
   assert.equal(refused.code, 1);
   assert.match(refused.stderr, /Brief from your Claude Code session 7a1b2c3d .* for codex:/);
-  assert.match(refused.stderr, /Nothing handed off\. The brief is above and in \.git\/baton\/review\.md \(inside \.git: never committed or sent\)\. Read it, then run again with --yes to hand it off/);
+  assert.match(refused.stderr, /Nothing handed off\. The brief is above and in \.git[\\/]baton[\\/]review\.md \(inside \.git: never committed or sent\)\. Read it, then run again with --yes to hand it off/);
   // With no terminal to answer in, the brief is also kept where the sender can read it.
   const review = await readFile(path.join(repo, '.git', 'baton', 'review.md'), 'utf8');
   assert.match(review, /^Brief from your Claude Code session 7a1b2c3d [\s\S]*## Session brief/);
