@@ -19,8 +19,9 @@
 // gallery and lists that handoff with no hub; and `npm run try`'s whole walk passes with the
 // installed `baton` (its last steps start a hub with `baton up --local`, which finds the hub's
 // build beside the CLI). Prints the times and sizes. Only the commit is installed, so commit
-// first when running it by hand. POSIX (it stops npx by its process group). The scratch folder is
-// removed unless `KEEP=1`.
+// first when running it by hand. Linux, macOS and Windows (npx is npx.cmd there, started through
+// cmd.exe and stopped with its process tree: infra/commands.mjs). The scratch folder is removed
+// unless `KEEP=1`.
 //
 //   npm run check:git-install
 import { execFile, execFileSync, spawn } from 'node:child_process';
@@ -28,14 +29,13 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { command, stop, windows } from './commands.mjs';
 import { writeClaudeSession } from './synthetic-sessions.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const scratch = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'baton-git-install-')));
 const sha = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 const spec = `git+${pathToFileURL(root).href}#${sha}`;
-const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-const shell = process.platform === 'win32';
 
 let failures = 0;
 function check(ok, label, detail) {
@@ -69,7 +69,7 @@ writeFileSync(env.GIT_CONFIG_GLOBAL, '');
 function run(file, args, cwd, timeout = 10 * 60_000) {
   return new Promise((resolve) => {
     const started = Date.now();
-    execFile(file, args, { cwd, env, encoding: 'utf8', timeout, maxBuffer: 16 * 1024 * 1024, shell }, (err, stdout, stderr) => {
+    execFile(...command(file, args, { cwd, env, encoding: 'utf8', timeout, maxBuffer: 16 * 1024 * 1024 }), (err, stdout, stderr) => {
       resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout, stderr, ms: Date.now() - started });
     });
   });
@@ -78,7 +78,7 @@ const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 const dirty = execFileSync('git', ['-C', root, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8' }).trim();
-const npmVersion = execFileSync(npx, ['--version'], { encoding: 'utf8', env, shell }).trim();
+const npmVersion = execFileSync(...command('npx', ['--version'], { encoding: 'utf8', env })).trim();
 console.log(`Node ${process.version}, npm ${npmVersion}; installing ${spec}${dirty ? '\n(uncommitted changes in this checkout are not part of the install)' : ''}`);
 
 try {
@@ -96,14 +96,14 @@ try {
   await writeClaudeSession(env.CLAUDE_CONFIG_DIR, project);
 
   // 1. The first command: clone, install, build, pack, install, run.
-  const handoff = await run(npx, ['-y', spec, 'handoff', '--from-session', '--yes', '-m', 'GREETING should override the default greeting.'], project);
+  const handoff = await run('npx', ['-y', spec, 'handoff', '--from-session', '--yes', '-m', 'GREETING should override the default greeting.'], project);
   const cacheBytes = existsSync(env.npm_config_cache) ? walk(env.npm_config_cache).reduce((n, f) => n + statSync(f).size, 0) : 0;
   if (!check(handoff.code === 0 && /Handed off, in this repository \(no hub\): handoff\/main v1 .*\| to: codex/.test(handoff.stdout), 'npx <repo> handoff --from-session: the first command installs and hands the session off, no hub', `${seconds(handoff.ms)} from an empty npm cache, which then holds ${mb(cacheBytes)} (the clone's build tools included)`)) {
     console.log(handoff.stdout, handoff.stderr);
   }
 
   // 2. Codex, in the same folder, from the same (now cached) install.
-  const resume = await run(npx, ['-y', spec, 'resume'], project);
+  const resume = await run('npx', ['-y', spec, 'resume'], project);
   if (!check(resume.code === 0 && /in place[\s\S]*byte for byte[\s\S]*# AGENTS\.md: handoff from a Claude Code session/.test(resume.stdout), 'npx <repo> resume: picked up in place, byte for byte, an AGENTS.md brief', `${seconds(resume.ms)}, cached`)) {
     console.log(resume.stdout, resume.stderr);
   }
@@ -145,7 +145,7 @@ process.exit(failures === 0 ? 0 : 1);
 /** `npx -y -p <from> baton-mcp` over stdio: initialize, tools/list, the gallery resource, baton_list. */
 async function mcpSession(cwd, from, cache) {
   const started = Date.now();
-  const child = spawn(npx, ['-y', '-p', from, 'baton-mcp'], { cwd, env: { ...env, npm_config_cache: cache }, stdio: ['pipe', 'pipe', 'pipe'], detached: !shell, shell });
+  const child = spawn(...command('npx', ['-y', '-p', from, 'baton-mcp'], { cwd, env: { ...env, npm_config_cache: cache }, stdio: ['pipe', 'pipe', 'pipe'], detached: !windows }));
   let stderr = '';
   child.stderr.on('data', (d) => (stderr += d));
   const waiting = new Map();
@@ -204,11 +204,6 @@ async function mcpSession(cwd, from, cache) {
     };
   } finally {
     child.stdin.end();
-    try {
-      if (shell) child.kill();
-      else process.kill(-child.pid, 'SIGTERM');
-    } catch {
-      // already gone
-    }
+    await stop(child, { group: !windows });
   }
 }

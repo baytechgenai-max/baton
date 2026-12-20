@@ -6,10 +6,10 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
+import { command, tar } from './commands.mjs';
 
 /** The workspaces that become npm packages, by directory. */
 export const WORKSPACES = ['protocol', 'backend', 'code'];
-const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 
 /** Each publishable workspace's package.json, keyed by directory. */
@@ -20,11 +20,13 @@ export function readManifests(root) {
 /** `npm pack` each publishable workspace into `dest`; returns the tarball paths. Needs `npm run build`. */
 export function packWorkspaces(root, dest) {
   return WORKSPACES.map((ws) => {
-    const out = execFileSync(npm, ['pack', '--json', '--ignore-scripts', '--pack-destination', dest], {
-      cwd: path.join(root, ws),
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const out = execFileSync(
+      ...command('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', dest], {
+        cwd: path.join(root, ws),
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }),
+    );
     return path.join(dest, JSON.parse(out)[0].filename);
   });
 }
@@ -54,9 +56,9 @@ export async function vendorThirdParty(root, dir) {
   const out = [];
   for (const name of [...seen].sort()) {
     const file = path.join(dir, `${name.replace('/', '__')}.tgz`);
-    // bsdtar (macOS, Windows) renames with -s, GNU tar with --transform.
+    // bsdtar (macOS, Windows' own tar.exe) renames with -s, GNU tar with --transform.
     const rename = process.platform === 'linux' ? [`--transform=s,^${name.split('/').pop()},package,`] : ['-s', `,^${name.split('/').pop()},package,`];
-    execFileSync('tar', ['-czf', file, ...rename, '-C', path.join(root, 'node_modules', path.dirname(name)), name.split('/').pop()]);
+    execFileSync(tar, ['-czf', file, ...rename, '-C', path.join(root, 'node_modules', path.dirname(name)), name.split('/').pop()]);
     out.push(file);
   }
   return out;

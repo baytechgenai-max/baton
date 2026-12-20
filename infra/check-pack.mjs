@@ -29,17 +29,18 @@
 // three need at runtime (dependencies and required peers, from package-lock.json) is
 // tarred from this repository's node_modules and installed next to them, so the npm cache
 // does not have to hold them. That tests our manifests, not the registry. Exit code 0
-// means every check passed.
+// means every check passed. Linux, macOS and Windows: npm and the installed bins are batch
+// files on Windows, started through cmd.exe (infra/commands.mjs).
 import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { binPath, command, stop } from './commands.mjs';
 import { WORKSPACES, packWorkspaces, readManifests, vendorThirdParty } from './pack-lib.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const FORBIDDEN = [/(^|\/)(test|tests|fixtures|e2e|src|scripts)\//, /\.test\./, /(^|\/)tsconfig[^/]*\.json$/, /\.map$/, /(?<!\.d)\.ts$/];
 const SHEBANG = '#!/usr/bin/env node';
 /** Stands in for the GitHub organization in package metadata until the owner names it. */
@@ -82,7 +83,7 @@ function importsOf(source) {
 function checkPackage(ws) {
   const dir = path.join(root, ws);
   const pkg = manifests[ws];
-  const [info] = JSON.parse(execFileSync(npm, ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+  const [info] = JSON.parse(execFileSync(...command('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })));
   const files = new Set(info.files.map((f) => f.path));
   for (const required of ['package.json', 'README.md', 'LICENSE', ...(REQUIRED[ws] ?? [])]) {
     if (!files.has(required)) fail(pkg.name, `${required} is not in the tarball`);
@@ -155,7 +156,7 @@ console.log('\npackaging checks passed');
 // ------------------------------------------------------------------ install
 
 function run(cmd, args, opts = {}) {
-  return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+  return execFileSync(...command(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }));
 }
 
 async function rehearseInstall() {
@@ -172,11 +173,11 @@ async function rehearseInstall() {
       tarballs.push(...vendored);
     }
     const started = Date.now();
-    run(npm, ['install', '--offline', '--no-audit', '--no-fund', '--ignore-scripts', ...tarballs], { cwd: app });
+    run('npm', ['install', '--offline', '--no-audit', '--no-fund', '--ignore-scripts', ...tarballs], { cwd: app });
     const installed = readJson(path.join(app, 'package-lock.json'));
     const count = Object.keys(installed.packages).filter((k) => k.startsWith('node_modules/')).length;
     console.log(`\ninstalled the three tarballs offline in ${((Date.now() - started) / 1000).toFixed(1)} s: ${count} packages`);
-    const bin = (name) => path.join(app, 'node_modules', '.bin', process.platform === 'win32' ? `${name}.cmd` : name);
+    const bin = (name) => binPath(app, name);
     const env = { ...process.env, BATON_CONFIG: path.join(tmp, 'config.json'), BATON_USER: 'rehearsal', BATON_AGENT: 'check-pack', BATON_MACHINE: 'ci' };
     delete env.BATON_HUB;
     delete env.BATON_TOKEN;
@@ -189,7 +190,7 @@ async function rehearseInstall() {
     else console.log('baton-hub --help: ok');
 
     // A hub on a free port, from the installed package.
-    hub = spawn(bin('baton-hub'), ['--port', '0', '--data', path.join(tmp, 'hub')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    hub = spawn(...command(bin('baton-hub'), ['--port', '0', '--data', path.join(tmp, 'hub')], { env, stdio: ['ignore', 'pipe', 'pipe'] }));
     const url = await new Promise((resolve, reject) => {
       let out = '';
       hub.stdout.on('data', (d) => {
@@ -224,10 +225,12 @@ async function rehearseInstall() {
 
     // `baton up` from the installed agent loads the installed hub (baton-agent -> baton-hub).
     const upHome = path.join(tmp, 'up-home');
-    const up = spawn(bin('baton'), ['up', 'rehearsal', '--json', '--port', '0', '--mcp-port', '0', '--host', '127.0.0.1', '--data', path.join(tmp, 'up-hub')], {
-      env: { ...env, HOME: upHome, USERPROFILE: upHome },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const up = spawn(
+      ...command(bin('baton'), ['up', 'rehearsal', '--json', '--port', '0', '--mcp-port', '0', '--host', '127.0.0.1', '--data', path.join(tmp, 'up-hub')], {
+        env: { ...env, HOME: upHome, USERPROFILE: upHome },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }),
+    );
     try {
       const info = await new Promise((resolve, reject) => {
         let out = '';
@@ -247,11 +250,7 @@ async function rehearseInstall() {
     } catch (err) {
       fail('baton-agent', `\`baton up\` failed: ${err.message}`);
     } finally {
-      if (up.exitCode === null) {
-        const exited = new Promise((resolve) => up.once('exit', resolve));
-        up.kill('SIGINT');
-        await exited;
-      }
+      await stop(up, { signal: 'SIGINT' });
     }
 
     // The declarations resolve for a consumer (types condition, the baton-protocol dependency).
@@ -291,19 +290,15 @@ async function rehearseInstall() {
       fail('types', `a consumer project does not typecheck:\n${err.stdout || err.message}`);
     }
   } finally {
-    if (hub && hub.exitCode === null) {
-      const exited = new Promise((resolve) => hub.once('exit', resolve));
-      hub.kill('SIGTERM');
-      await exited;
-    }
+    if (hub) await stop(hub);
     if (process.argv.includes('--keep')) console.log(`kept ${tmp}`);
-    else await rm(tmp, { recursive: true, force: true });
+    else await rm(tmp, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
 /** Speak newline-delimited JSON-RPC to an MCP server over stdio. */
-async function mcpSession(command, env) {
-  const child = spawn(command, [], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+async function mcpSession(bin, env) {
+  const child = spawn(...command(bin, [], { env, stdio: ['pipe', 'pipe', 'pipe'] }));
   let buffer = '';
   const waiting = new Map();
   child.stdout.on('data', (d) => {
@@ -345,6 +340,6 @@ async function mcpSession(command, env) {
     };
   } finally {
     child.stdin.end();
-    child.kill('SIGTERM');
+    await stop(child);
   }
 }
