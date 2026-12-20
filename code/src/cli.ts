@@ -145,7 +145,9 @@ function isText(data: Buffer): boolean {
  */
 function selfCommand(): string {
   const entry = process.argv[1] ?? '';
-  if (path.basename(entry) === 'baton') return 'baton';
+  // POSIX bins are symlinks named `baton`; Windows' `baton.cmd` shim passes the package's own
+  // path (`...\node_modules\baton-agent\dist\cli.js`), global install or `npm link` alike.
+  if (path.basename(entry) === 'baton' || /[\\/]node_modules[\\/]baton-agent[\\/]/.test(entry)) return 'baton';
   // Absolute: the next steps run in other folders (the project), not where this one ran.
   const shown = path.resolve(entry);
   return `node ${/\s/.test(shown) ? JSON.stringify(shown) : shown}`;

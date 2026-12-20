@@ -492,7 +492,8 @@ export async function runTwoMachine({ keep = false, log = () => {} } = {}) {
     check(
       "Bob's join says what is waiting and the command to pick it up",
       /Waiting for you: 1 handoff/.test(bobJoin.stdout) &&
-        bobJoin.stdout.includes('from alice/cli@alice-laptop to bob/codex') &&
+        // A --from-session handoff is published as the session's agent (round 6), not as alice/cli.
+        bobJoin.stdout.includes('from alice/claude-code@alice-laptop to bob/codex') &&
         bobJoin.stdout.includes('carries code: branch feat/port, 1 unpushed commit, 4 changed files, from git://git-host/app.git') &&
         bobJoin.stdout.includes('baton resume handoff/feat/port') &&
         bobJoin.stdout.includes('no clone yet:  git clone git://git-host/app.git') &&
