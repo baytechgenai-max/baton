@@ -167,6 +167,17 @@ body.demo #app {
   overflow-wrap: anywhere;
 }
 
+/* A step with no hub: in place of the gallery, the handoffs the repository keeps. */
+.replay-store {
+  border-bottom: 0;
+  background: var(--baton-color-bg);
+}
+
+.replay-store .replay-terminal-body {
+  max-height: none;
+  background: var(--baton-color-surface);
+}
+
 .replay-terminal-cmd {
   color: var(--baton-color-accent);
   font-weight: 600;

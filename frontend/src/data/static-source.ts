@@ -1,11 +1,12 @@
 /**
  * The static demo's data adapter: a recorded replay behind the `Source` port.
  *
- * `infra/export-demo.mjs` runs a real hub, plays a short story against it
- * (a Claude Code session handed to Codex with the real CLI, then agents
- * publish, hand off to a person, a new version lands) and saves what the web
- * UI would have read after each step, plus each CLI step's command and
- * output, as `replay.json`.
+ * `infra/export-demo.mjs` records two stories with the real CLI: a Claude
+ * Code session handed to Codex on one machine with no hub (kept in the
+ * repository's .git/baton/), then through a real hub to a teammate's machine,
+ * with the shared space under it (agents publish, hand off to a person, a new
+ * version lands). It saves each CLI step's command and output, and what the
+ * web UI would have read after each hub step, as `replay.json`.
  * This adapter answers the gallery from that file, for the step on screen.
  *
  * Read-only by construction: there is no `ack` and no `share`, so the gallery
@@ -20,6 +21,8 @@ import type { GalleryRoute } from '../ui/route';
 export interface ReplayTerminal {
   /** The folder it ran in, by name only (e.g. "greeter"). */
   cwd: string;
+  /** The machine label it ran under (e.g. "alice-mbp"), when recorded. */
+  machine?: string;
   /** The command line, starting with `baton`. */
   command: string;
   output: string;
@@ -29,14 +32,8 @@ export interface ReplayTerminal {
   stream?: 'stdout';
 }
 
-/** One recorded moment of the story, as the viewer saw it. */
-export interface ReplayStep {
-  /** Short label for the step strip, e.g. "Handoff". */
-  title: string;
-  /** One sentence under the strip: what just happened. */
-  caption: string;
-  /** The command behind this step and its output, when it was a terminal step. */
-  terminal?: ReplayTerminal;
+/** A step recorded with a hub: what the web UI showed the viewer. */
+export interface HubView {
   /** What the gallery opens for this step (selection, compare, tab). */
   route: GalleryRoute;
   /** The viewer's listing, inbox and space overview after the step. */
@@ -45,6 +42,22 @@ export interface ReplayStep {
   history: Record<string, Artifact[]>;
   /** Full records (with pickups) by artifact id, for single reads. */
   records: Record<string, ArtifactFull>;
+}
+
+/**
+ * One recorded moment of the story, as the viewer saw it. A step with no hub
+ * has no web UI to show: it carries `store`, what the repository keeps after
+ * it (`baton resume --list`), instead of the gallery's data.
+ */
+export type ReplayStep = ReplayStepBase & ((HubView & { store?: undefined }) | ({ store: ReplayTerminal } & { [K in keyof HubView]?: undefined }));
+
+interface ReplayStepBase {
+  /** Short label for the step strip, e.g. "Handoff". */
+  title: string;
+  /** One sentence under the strip: what just happened. */
+  caption: string;
+  /** The command behind this step and its output, when it was a terminal step. */
+  terminal?: ReplayTerminal;
 }
 
 export interface Replay {
@@ -78,15 +91,17 @@ export function parseReplay(raw: unknown): Replay {
   if (!r || r.format !== 1 || !Array.isArray(r.steps) || r.steps.length === 0 || !r.bodies || typeof r.story_end !== 'string') {
     throw new Error('This demo recording is missing or in an unknown format.');
   }
+  const badTerminal = (t: ReplayTerminal | undefined): boolean => !t || typeof t.command !== 'string' || typeof t.output !== 'string' || typeof t.cwd !== 'string';
   for (const step of r.steps) {
-    if (!step || !step.snapshot || !Array.isArray(step.snapshot.artifacts) || !step.history || !step.records) {
-      throw new Error('This demo recording has a malformed step.');
-    }
-    const t = step.terminal;
-    if (t !== undefined && (!t || typeof t.command !== 'string' || typeof t.output !== 'string' || typeof t.cwd !== 'string')) {
+    const hubView = Boolean(step && step.snapshot && Array.isArray(step.snapshot.artifacts) && step.history && step.records);
+    // A no-hub step has the repository's list in place of the gallery's data, and nothing else.
+    const noHub = Boolean(step && step.store !== undefined && !step.snapshot && !step.history && !step.records);
+    if (!hubView && !noHub) throw new Error('This demo recording has a malformed step.');
+    if ((step.terminal !== undefined && badTerminal(step.terminal)) || (noHub && badTerminal(step.store))) {
       throw new Error('This demo recording has a malformed terminal step.');
     }
   }
+  if (!r.steps.some((s) => s.snapshot)) throw new Error('This demo recording has no step with a hub.');
   return r as Replay;
 }
 
@@ -101,7 +116,14 @@ function matches(a: Artifact, q: string): boolean {
  * read on every call, so moving through the story needs no new source.
  */
 export function staticSource(replay: Replay, step: () => number): Source {
-  const at = (): ReplayStep => replay.steps[Math.min(Math.max(step(), 0), replay.steps.length - 1)]!;
+  // A no-hub step has no gallery; a gallery still answering (a late refresh from the step before)
+  // reads the nearest hub step instead.
+  const hubSteps = replay.steps.flatMap((s, i) => (s.snapshot ? [i] : []));
+  const at = (): HubView => {
+    const i = Math.min(Math.max(step(), 0), replay.steps.length - 1);
+    const j = [...hubSteps].reverse().find((k) => k <= i) ?? hubSteps[0]!;
+    return replay.steps[j] as HubView;
+  };
   const body = (a: Artifact): Body => {
     const content = replay.bodies[a.id];
     return content === undefined ? {} : { content };

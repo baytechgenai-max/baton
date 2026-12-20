@@ -8,9 +8,12 @@
 // header, an invite link, a loopback hub address, a local absolute path, this machine's
 // user name or host name, or any --secret value given.
 // Story: when <dir> holds a replay.json, it must open on the handoff the README leads with,
-// recorded from the real CLI: the brief the sender reviews (plan, files changed, a failing
-// command, an open question; nothing sent), the handoff in the space from <user>/claude-code to
-// codex, and Codex's `baton resume` with its AGENTS.md brief and the pickup.
+// recorded from the real CLI on one machine with no hub: the brief the sender reviews (plan, files
+// changed, a failing command, an open question; nothing kept), the handoff kept in the
+// repository's .git/baton/ for codex, and Codex's `baton resume` in the same folder (in place,
+// its AGENTS.md brief, the pickup recorded in the repository). Then the teammate story through a
+// hub: the same handoff in the space from <user>/claude-code to a teammate's codex, and the
+// teammate's `baton resume handoff/main` on another machine, picked up by codex in the space.
 // Run by infra/export-demo.mjs after it writes.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import os from 'node:os';
@@ -73,9 +76,10 @@ export function findLeaks(dir, secrets = []) {
 }
 
 /**
- * What is missing from the replay's opening story, as sentences (empty when it tells the handoff).
+ * What is missing from the replay's story, as sentences (empty when it tells the handoff).
  * Checks the recorded data, not the page: the first three steps are the brief, the handoff and
- * the resume, each with the real command and its output.
+ * the resume with no hub, each with the real command, its output and what the repository keeps
+ * after it; the next two are the handoff to a teammate through a hub and the teammate's resume.
  */
 export function findStoryProblems(dir) {
   const file = path.join(dir, 'replay.json');
@@ -90,34 +94,53 @@ export function findStoryProblems(dir) {
   const need = (ok, what) => {
     if (!ok) problems.push(what);
   };
-  const [brief, sent, resumed] = replay.steps ?? [];
+  const [brief, kept, resumed, toTeammate, teammate] = replay.steps ?? [];
   const out = (step) => String(step?.terminal?.output ?? '');
-  // 1. The brief as the sender reviews it, before anything is sent.
-  need(/^baton handoff --from-session\b/.test(brief?.terminal?.command ?? '') && !/--yes/.test(brief?.terminal?.command ?? ''), 'step 1 is not `baton handoff --from-session` without --yes (the sender reviewing the brief)');
+  const cmd = (step) => String(step?.terminal?.command ?? '');
+  const store = (step) => String(step?.store?.output ?? '');
+  // Story 1, no hub: each step has the repository's list and no gallery (nothing went to a space).
+  [brief, kept, resumed].forEach((step, i) => {
+    need(Boolean(step?.store) && /^baton resume --list$/.test(String(step?.store?.command ?? '')), `step ${i + 1} does not show what the repository keeps (baton resume --list)`);
+    need(!step?.snapshot && !step?.records, `step ${i + 1} shows a space: the first story runs with no hub`);
+  });
+  // 1. The brief as the sender reviews it, before anything is kept.
+  need(/^baton handoff --from-session\b/.test(cmd(brief)) && !/--yes/.test(cmd(brief)), 'step 1 is not `baton handoff --from-session` without --yes (the sender reviewing the brief)');
   for (const [what, re] of [
     ['the brief', /## Session brief/],
     ['a plan', /\*\*Plan\*\* \(from TodoWrite\)/],
     ['the files changed', /\*\*Files the session changed:\*\*/],
     ['a failing command', /\*\*Commands whose last run failed:\*\*\s*\n\s*- `[^`]+` \(exit [1-9]/],
     ['an open question', /\*\*Open questions the agent asked:\*\*\s*\n\s*- \S/],
-    ['that nothing was sent', /Nothing published/],
+    ['that nothing was kept', /Nothing handed off/],
   ]) need(re.test(out(brief)), `step 1's output has no ${what}`);
-  need((brief?.snapshot?.artifacts ?? []).length === 0, 'step 1 already shows artifacts in the space (the brief is reviewed before anything is sent)');
-  // 2. In the space as a handoff from <user>/claude-code to codex.
-  need(/^baton handoff --from-session\b.*--yes/.test(sent?.terminal?.command ?? ''), 'step 2 is not `baton handoff --from-session --yes`');
-  const id = sent?.route?.artifact;
-  const record = id ? sent?.records?.[id] : undefined;
-  need(record?.name === 'handoff/main', 'step 2 does not open handoff/main');
-  need(record?.author?.agent === 'claude-code' && Boolean(record?.author?.user), 'the handoff is not from <user>/claude-code');
-  need(record?.to === 'codex', 'the handoff is not addressed to codex');
-  need(Boolean(record?.tags?.includes('handoff') && record?.tags?.includes('session')), 'the handoff is not tagged handoff and session');
-  need(/## Session brief/.test(String(replay.bodies?.[id] ?? '')), 'the handoff in the space carries no session brief');
-  // 3. Codex resumes it: the AGENTS.md brief and the pickup.
-  need(/^baton resume handoff\/main$/.test(resumed?.terminal?.command ?? ''), 'step 3 is not `baton resume handoff/main`');
+  need(/^No handoff in this repository yet/.test(store(brief)), 'step 1: the repository already keeps a handoff (the brief is reviewed first)');
+  // 2. Kept in the repository, from <user>/claude-code to codex, with no hub.
+  need(/^baton handoff --from-session\b.*--yes/.test(cmd(kept)), 'step 2 is not `baton handoff --from-session --yes`');
+  need(/Handed off, in this repository \(no hub\): handoff\/main v1 .* by \S+\/claude-code@\S+ .*\| to: codex\b/.test(out(kept)), "step 2's output is not a handoff kept in the repository (no hub) from <user>/claude-code to codex");
+  need(/\.git\/baton\//.test(out(kept)), "step 2's output does not say it is kept in .git/baton/");
+  need(/^handoff\/main v1 .*\| to: codex \| waiting$/m.test(store(kept)), 'step 2: the repository does not list handoff/main v1 waiting for codex');
+  // 3. Codex resumes it in the same folder: in place, the AGENTS.md brief, the pickup recorded.
+  need(/^baton resume$/.test(cmd(resumed)), 'step 3 is not a bare `baton resume` (the README\'s second command)');
+  need(/ in place\b/.test(out(resumed)) && /byte for byte/.test(out(resumed)), "step 3's output does not check the files in place, byte for byte");
   need(/# AGENTS\.md: handoff from a Claude Code session/.test(out(resumed)), "step 3's output has no AGENTS.md brief");
-  need(/Acknowledged as \S+\/codex@/.test(out(resumed)), "step 3's output has no acknowledgement as <user>/codex");
-  const acks = (id ? resumed?.records?.[id]?.acks : undefined) ?? [];
-  need(acks.some((a) => a.by?.agent === 'codex'), 'step 3 shows no pickup by codex in the space');
+  need(/Pickup recorded as \S+\/codex@\S+ in this repository \(no hub\)/.test(out(resumed)), "step 3's output records no pickup as <user>/codex in the repository");
+  need(/^handoff\/main v1 .*\| to: codex \| picked up by \S+\/codex@/m.test(store(resumed)), 'step 3: the repository does not list the pickup by codex');
+  // Story 2: through a hub, to a teammate's codex on another machine.
+  need(/^baton handoff --from-session\b.*--yes/.test(cmd(toTeammate)), 'step 4 is not `baton handoff --from-session --yes` (to a teammate, through a hub)');
+  const id = toTeammate?.route?.artifact;
+  const record = id ? toTeammate?.records?.[id] : undefined;
+  need(record?.name === 'handoff/main', 'step 4 does not open handoff/main in the space');
+  need(record?.author?.agent === 'claude-code' && Boolean(record?.author?.user), 'the hub handoff is not from <user>/claude-code');
+  const [toUser, toAgent] = String(record?.to ?? '').split('/');
+  need(toAgent === 'codex' && Boolean(toUser) && toUser !== record?.author?.user, "the hub handoff is not addressed to a teammate's codex (<user>/codex)");
+  need(Boolean(record?.tags?.includes('handoff') && record?.tags?.includes('session')), 'the hub handoff is not tagged handoff and session');
+  need(/## Session brief/.test(String(replay.bodies?.[id] ?? '')), 'the hub handoff carries no session brief');
+  need(/^baton resume handoff\/main$/.test(cmd(teammate)), 'step 5 is not `baton resume handoff/main` (the teammate)');
+  need(Boolean(teammate?.terminal?.machine) && teammate?.terminal?.machine !== record?.author?.machine, 'step 5 does not run on another machine label');
+  need(/matches the sender's byte for byte/.test(out(teammate)), "step 5's output does not check the rebuilt files byte for byte");
+  need(out(teammate).includes(`Acknowledged as ${toUser || '-'}/codex@`), "step 5's output has no acknowledgement as the teammate's codex");
+  const acks = (id ? teammate?.records?.[id]?.acks : undefined) ?? [];
+  need(acks.some((a) => a.by?.agent === 'codex' && a.by?.user === toUser), "step 5 shows no pickup by the teammate's codex in the space");
   return problems;
 }
 
@@ -140,5 +163,5 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
     console.error(`Story check failed for ${path.basename(path.resolve(dir))}:\n  ${story.join('\n  ')}`);
     process.exit(1);
   }
-  if (existsSync(path.join(dir, 'replay.json'))) console.log('story check: ok (opens on the handoff: brief, sent to codex, resumed with AGENTS.md and the pickup)');
+  if (existsSync(path.join(dir, 'replay.json'))) console.log('story check: ok (opens on the no-hub handoff: brief, kept in .git/baton for codex, resumed in place with AGENTS.md and the pickup; then to a teammate through a hub)');
 }

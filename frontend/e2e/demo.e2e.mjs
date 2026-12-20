@@ -81,16 +81,24 @@ try {
     if (!u.startsWith(origin) && !u.startsWith('data:') && !u.startsWith('blob:')) foreign.push(u);
   });
 
-  const open = async (step, { empty = false } = {}) => {
+  const open = async (step, { local = false } = {}) => {
     await page.goto(`${base}?step=${step}&play=0`);
     await page.waitForSelector(`body[data-step="${step}"]`);
-    if (empty) return;
+    if (local) {
+      // A no-hub step: what the repository keeps, in place of the gallery.
+      await page.waitForSelector('body[data-no-hub] [data-role="replay-store"]');
+      return;
+    }
     await page.waitForSelector('[data-role="artifact-item"]');
     await page.waitForSelector('[data-role="detail-title"]');
   };
   const terminal = async () => ({
     command: (await text('[data-role="replay-terminal"] [data-role="terminal-command"]')).replace(/^\$ /, ''),
     output: await text('[data-role="replay-terminal"] [data-role="terminal-output"]'),
+  });
+  const store = async () => ({
+    command: (await text('[data-role="replay-store"] [data-role="terminal-command"]')).replace(/^\$ /, ''),
+    output: await text('[data-role="replay-store"] [data-role="terminal-output"]'),
   });
   const text = async (sel) => ((await page.locator(sel).first().textContent()) ?? '').trim();
   const inbox = async () => text('[data-role="inbox-count"]');
@@ -111,7 +119,7 @@ try {
     const title = squash(await page.locator('.demo-intro-title').innerText());
     assert.ok(title.endsWith(readmeTitle), `${where}: the headline is the README's first line ("${readmeTitle}"), got "${title}"`);
     assert.equal(squash(await page.locator('[data-role="demo-intro-what"]').innerText()), readmeWhat, `${where}: the next sentences are the README's`);
-    assert.match(said, /read-only replay of the real baton handoff --from-session and baton resume on a sample Claude Code session, recorded from a real hub/, `${where}: says what the replay is`);
+    assert.match(said, /read-only replay of the real baton handoff --from-session and baton resume on a sample Claude Code session \(no real agent ran; names are labels\): first on one machine with no hub, then to a teammate's machine through a real hub/, `${where}: says what the replay is`);
     assert.match(said, /names are labels/, `${where}: names are labels`);
     assert.match(said, /How to get it: clone Baton on GitHub and run npm run try: the same handoff on your machine, in a sandbox\. Not on npm yet\./, `${where}: says how to get it`);
     assert.doesNotMatch(said, /npm (i|install)\b|npx /, `${where}: no install line before there is a package`);
@@ -125,7 +133,7 @@ try {
     const term = await page.locator('[data-role="replay-terminal"]').boundingBox();
     assert.ok(term && term.y + 80 <= page.viewportSize().height, `${where}: the handoff's terminal starts in the first screen (top ${term?.y})`);
   };
-  await open(1, { empty: true });
+  await open(1, { local: true });
   await intro('desktop');
   // At phone width the gallery shows the open artifact alone (the list is one tap back).
   const openPhone = async (query) => {
@@ -142,9 +150,10 @@ try {
   if (shots) await page.screenshot({ path: path.join(shots, 'demo-phone-dark.png') });
   await page.setViewportSize({ width: 1280, height: 800 });
 
-  // 1. The brief, as the sender reviews it: the real `baton handoff --from-session`, nothing sent yet.
-  await open(1, { empty: true });
+  // 1. The brief, as the sender reviews it, with no hub: the real `baton handoff --from-session`, nothing kept yet.
+  await open(1, { local: true });
   let t = await terminal();
+  assert.match(await text('[data-role="replay-terminal"] .replay-terminal-where'), /^Terminal on alice-mbp, in greeter\/$/);
   assert.match(t.command, /^baton handoff --from-session -m /);
   assert.doesNotMatch(t.command, /--yes/);
   assert.match(t.output, /Brief from your Claude Code session \w{8} .*, for codex:/);
@@ -152,102 +161,133 @@ try {
   assert.match(t.output, /\*\*Files the session changed:\*\*[\s\S]*`greet\.js` \(edited\)[\s\S]*`NOTES\.md` \(created\)/, 'the files changed');
   assert.match(t.output, /\*\*Commands whose last run failed:\*\*[\s\S]*`node test\.js` \(exit 1\)/, 'the last failing command');
   assert.match(t.output, /\*\*Open questions the agent asked:\*\*[\s\S]*Should GREETING be empty-string aware\?/, 'the open question');
-  assert.match(t.output, /Nothing published/, 'nothing is sent before the yes');
-  assert.equal(await page.locator('[data-role="artifact-item"]').count(), 0, 'the space is still empty');
-  assert.match(await text('[data-role="replay-caption"]'), /shows her the brief/);
+  assert.match(t.output, /Nothing handed off/, 'nothing is kept before the yes');
+  let s = await store();
+  assert.equal(s.command, 'baton resume --list');
+  assert.match(s.output, /^No handoff in this repository yet/);
+  assert.match(await text('[data-role="replay-store"] .replay-terminal-where'), /No hub, so no web UI/);
+  assert.equal(await page.locator('[data-role="gallery"], [data-role="artifact-item"]').count(), 0, 'no gallery: there is no hub');
+  assert.match(await text('[data-role="replay-caption"]'), /No hub, no daemon[\s\S]*shows her the brief/);
   await noWrites(1);
   await shot(1);
 
-  // 2. Sent: in the space as a handoff from alice/claude-code to codex.
-  await open(2);
+  // 2. Kept in the repository, in .git/baton/, for codex. No hub.
+  await open(2, { local: true });
   t = await terminal();
   assert.match(t.command, /^baton handoff --from-session --yes -m /);
-  assert.match(t.output, /Handed off: handoff\/main v1 .* by alice\/claude-code@alice-mbp .*\| to: codex/);
-  assert.equal(await page.locator('[data-role="artifact-item"]').count(), 1);
-  assert.match(await text('[data-role="detail-title"]'), /handoff\/main/);
-  const detail2 = await text('[data-role="detail"]');
-  for (const bit of ['alice', 'claude-code', 'alice-mbp', 'codex', 'Session brief']) assert.ok(detail2.includes(bit), `step 2: the handoff shows ${bit}`);
-  assert.equal(await page.locator('[data-role="ack"]').count(), 0, 'not picked up yet');
+  assert.match(t.output, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by alice\/claude-code@alice-mbp .*\| to: codex \| waiting/);
+  assert.match(t.output, /kept in \.git\/baton\/handoffs: inside \.git, so never committed or pushed/);
+  assert.match(t.output, /the next agent runs, in this folder or a worktree of this repository: +baton resume/);
+  s = await store();
+  assert.match(s.output, /^handoff\/main v1 .* by alice\/claude-code@alice-mbp .*\| to: codex \| waiting$/);
+  assert.equal(await page.locator('[data-role="artifact-item"]').count(), 0, 'nothing in any space');
   await noWrites(2);
   await shot(2);
 
-  // 3. Codex resumes it in the same folder: the AGENTS.md brief it reads, the acknowledgement, the pickup in the space.
-  await open(3);
+  // 3. Codex resumes it in the same folder: in place, the AGENTS.md brief it reads, the pickup recorded in the repository.
+  await open(3, { local: true });
   t = await terminal();
-  assert.equal(t.command, 'baton resume handoff/main');
-  assert.match(t.output, /Picked up handoff\/main v1 from alice\/claude-code@alice-mbp in place/);
-  assert.match(t.output, /Acknowledged as alice\/codex@alice-mbp, so alice\/claude-code@alice-mbp sees the pickup\./);
+  assert.equal(t.command, 'baton resume');
+  assert.match(t.output, /Picked up handoff\/main v1 from alice\/claude-code@alice-mbp in place, on main\./);
+  assert.match(t.output, /already has the sender's files, byte for byte .*; nothing was rebuilt\./);
+  assert.match(t.output, /Pickup recorded as alice\/codex@alice-mbp in this repository \(no hub\), so alice\/claude-code@alice-mbp sees it in `baton resume --list`\./);
   assert.match(t.output, /# AGENTS\.md: handoff from a Claude Code session/);
   assert.match(t.output, /## Plan[\s\S]*2\. \[in_progress\] Update test\.js for the new default/);
   assert.match(t.output, /`node test\.js` \(exit 1\)/);
-  await page.waitForSelector('[data-role="ack"]');
-  assert.match(await text('[data-role="ack"]'), /codex/);
+  s = await store();
+  assert.match(s.output, /^handoff\/main v1 .*\| to: codex \| picked up by alice\/codex@alice-mbp at /);
   await noWrites(3);
   await shot(3);
 
-  // 4. Publish: the plan, with its provenance.
+  // 4. The teammate story: with a hub set up, the same command puts the handoff in the space, for bob's Codex.
   await open(4);
-  assert.equal(await page.locator('[data-role="artifact-item"]').count(), 2, 'the plan joins the handoff in the space');
-  assert.match(await text('[data-role="detail-title"]'), /plans\/auth-refactor\.md/);
-  assert.match(await text('[data-role="detail"]'), /alice/);
-  assert.match(await text('[data-role="detail"]'), /claude-code/);
-  assert.match(await text('[data-role="detail"]'), /alice-mbp/);
-  assert.match(await text('[data-role="replay-caption"]'), /publishes a plan/);
+  t = await terminal();
+  assert.match(t.command, /^baton handoff --from-session --yes --to-user bob -m /);
+  assert.match(t.output, /Handed off: handoff\/main v1 .* by alice\/claude-code@alice-mbp .*\| to: bob\/codex/);
+  assert.equal(await page.locator('[data-role="replay-store"]').count(), 0, 'a hub step shows the gallery, not the repository list');
+  assert.equal(await page.locator('[data-role="artifact-item"]').count(), 1);
+  assert.match(await text('[data-role="detail-title"]'), /handoff\/main/);
+  const detail4 = await text('[data-role="detail"]');
+  for (const bit of ['alice', 'claude-code', 'alice-mbp', 'bob', 'codex', 'Session brief']) assert.ok(detail4.includes(bit), `step 4: the handoff shows ${bit}`);
+  assert.equal(await page.locator('[data-role="ack"]').count(), 0, 'not picked up yet');
+  assert.match(await text('[data-role="replay-caption"]'), /sets up a hub once/);
   await noWrites(4);
   await shot(4);
 
-  // 5. To a person: in maya's inbox, from another agent on another machine.
+  // 5. Bob, on his own machine, resumes it in his clone: rebuilt, checked, picked up in the space.
   await open(5);
+  t = await terminal();
+  assert.match(await text('[data-role="replay-terminal"] .replay-terminal-where'), /^Terminal on bob-linux, in greeter\/$/);
+  assert.equal(t.command, 'baton resume handoff/main');
+  assert.match(t.output, /Resumed handoff\/main v1 from alice\/claude-code@alice-mbp on branch baton\/main\./);
+  assert.match(t.output, /The working tree matches the sender's byte for byte/);
+  assert.match(t.output, /Acknowledged as bob\/codex@bob-linux, so alice\/claude-code@alice-mbp sees the pickup\./);
+  assert.match(t.output, /# AGENTS\.md: handoff from a Claude Code session/);
+  await page.waitForSelector('[data-role="ack"]');
+  assert.match(await text('[data-role="ack"]'), /bob/);
+  assert.match(await text('[data-role="ack"]'), /codex/);
+  await noWrites(5);
+  await shot(5);
+
+  // 6. The space under it: a plan published, a diff in maya's inbox from another agent on another machine.
+  await open(6);
+  assert.equal(await page.locator('[data-role="replay-terminal"]').count(), 0, 'no terminal on the space steps');
   assert.equal(await inbox(), '1');
   assert.match(await text('[data-role="detail-title"]'), /review\/session-store\.diff/);
   assert.match(await text('[data-role="detail"]'), /bob-linux/);
   assert.match(await text('[data-role="detail"]'), /maya/);
-  await noWrites(5);
-  await shot(5);
-
-  // 6. Pickup: out of the inbox, the pickup record shown.
-  await open(6);
-  assert.equal(await page.locator('[data-role="inbox-count"]:visible').count(), 0, 'inbox count hidden once empty');
-  assert.equal(await page.locator('[data-role="replay-terminal"]').count(), 0, 'no terminal on the space steps');
-  await page.waitForSelector('[data-role="ack"]');
-  assert.match(await text('[data-role="ack"]'), /maya/);
+  assert.match(await text('[data-role="replay-caption"]'), /publishes a plan/);
   await noWrites(6);
   await shot(6);
 
-  // 7. New version: v2 handed to maya.
+  // 7. Pickup: out of the inbox, the pickup record shown.
   await open(7);
-  assert.equal(await inbox(), '1');
-  assert.match(await text('[data-role="detail-title"]'), /v2/);
-  await page.waitForSelector('[data-role="version-bar"]');
+  assert.equal(await page.locator('[data-role="inbox-count"]:visible').count(), 0, 'inbox count hidden once empty');
+  await page.waitForSelector('[data-role="ack"]');
+  assert.match(await text('[data-role="ack"]'), /maya/);
   await noWrites(7);
   await shot(7);
 
-  // 8. Compare: v1 (an older version, opened by id) against v2, the new line marked as added.
+  // 8. New version: v2 handed to maya.
   await open(8);
+  assert.equal(await inbox(), '1');
+  assert.match(await text('[data-role="detail-title"]'), /v2/);
+  await page.waitForSelector('[data-role="version-bar"]');
+  await noWrites(8);
+  await shot(8);
+
+  // 9. Compare: v1 (an older version, opened by id) against v2, the new line marked as added.
+  await open(9);
   await page.waitForSelector('[data-role="compare-bar"]');
   assert.match(await text('[data-role="compare-bar"]'), /v1 → v2/);
   assert.match(await text('[data-role="detail-title"]'), /v1/);
   const added = page.locator('[data-role="detail-body"] .add', { hasText: 'Redis session TTL matches the cookie max-age' });
   assert.equal(await added.count(), 1, 'the new constraint is marked as added');
-  await noWrites(8);
-  await shot(8);
+  await noWrites(9);
+  await shot(9);
 
   // Back and Next move through the story; the controls say where the ends are.
   await page.click('[data-action="replay-prev"]');
-  await page.waitForSelector('body[data-step="7"]');
+  await page.waitForSelector('body[data-step="8"]');
   assert.equal(await page.locator('[data-action="replay-next"]').isDisabled(), false);
+  // From a hub step back to a no-hub one: the gallery gives way to the repository's list.
+  await page.click('[data-step="2"]');
+  await page.waitForSelector('body[data-step="3"][data-no-hub]');
+  await page.waitForSelector('[data-role="replay-store"]');
+  assert.equal(await page.locator('[data-role="gallery"]').count(), 0);
   await page.click('[data-step="0"]');
   await page.waitForSelector('body[data-step="1"]');
   assert.equal(await page.locator('[data-action="replay-prev"]').isDisabled(), true);
+  assert.match(await text('[data-role="replay"]'), /Steps 1–3: a Claude Code session handed to Codex on one machine, no hub\. Steps 4–9: to a teammate's machine through a hub/);
 
   // Autoplay: a plain visit plays on to step 2 by itself (8 s on a terminal step).
   await page.goto(base);
   await page.waitForSelector('body[data-step="1"]');
   await page.waitForSelector('body[data-step="2"]', { timeout: 15_000 });
-  await page.waitForSelector('[data-role="detail-title"]');
+  await page.waitForSelector('[data-role="replay-store"]');
 
   // The recording reads as recent, whenever it is opened.
-  await open(8);
+  await open(9);
   assert.doesNotMatch(await text('[data-role="gallery"]'), /days? ago|months? ago|years? ago/);
 
   assert.deepEqual(foreign, [], 'the demo requests nothing outside its own origin');

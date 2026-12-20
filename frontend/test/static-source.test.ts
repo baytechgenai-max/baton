@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { parseReplay, shiftTimes, staticSource, type Replay, type ReplayStep } from '../src/data/static-source';
+import { parseReplay, shiftTimes, staticSource, type HubView, type Replay, type ReplayStep } from '../src/data/static-source';
 import { capabilities } from '../src/ui/policy';
 import type { Artifact } from '../src/types';
 
@@ -31,7 +31,7 @@ function artifact(over: Partial<Artifact> = {}): Artifact {
 
 const you = { user: 'maya', agent: 'web', machine: 'browser' };
 
-function step(artifacts: Artifact[], inbox: Artifact[] = []): ReplayStep {
+function step(artifacts: Artifact[], inbox: Artifact[] = []): ReplayStep & HubView {
   const space = {
     space: { id: 'spc_1', name: 'demo', created_at: '2026-01-01T10:00:00.000Z' },
     role: 'write' as const,
@@ -80,6 +80,25 @@ test('static source: answers for the step on screen, without a new source', asyn
   assert.equal((await source.load('')).artifacts.length, 2);
 });
 
+test('static source: a no-hub step has no gallery data; a late refresh reads the nearest hub step', async () => {
+  const store = { cwd: 'greeter', command: 'baton resume --list', output: 'No handoff in this repository yet.' };
+  const r = replay();
+  r.steps.unshift({ title: 'Brief', caption: 'c', store });
+  assert.ok(parseReplay(r));
+  let at = 0;
+  const source = staticSource(r, () => at);
+  assert.deepEqual((await source.load('')).artifacts.map((a) => a.id), ['art_1'], 'before any hub step: the first one');
+  at = 2;
+  assert.deepEqual((await source.load('')).artifacts.map((a) => a.id), ['art_2', 'art_3']);
+  r.steps.push({ title: 'After', caption: 'c', store });
+  at = 3;
+  assert.deepEqual((await source.load('')).artifacts.map((a) => a.id), ['art_2', 'art_3'], 'after it: the last hub step before');
+  // A no-hub step carries only the list; one with half a gallery, or no list, is malformed.
+  assert.throws(() => parseReplay({ ...r, steps: [{ title: 'x', caption: 'c', store, snapshot: step([]).snapshot }, ...r.steps] }), /malformed step/);
+  assert.throws(() => parseReplay({ ...r, steps: [{ title: 'x', caption: 'c', store: { cwd: 'g', command: 'baton resume --list' } }, ...r.steps] }), /malformed terminal step/);
+  assert.throws(() => parseReplay({ ...r, steps: [{ title: 'x', caption: 'c', store }] }), /no step with a hub/);
+});
+
 test('static source: search filters the listing and the inbox, and the inbox total follows', async () => {
   const source = staticSource(replay(), () => 1);
   const byTag = await source.load('review');
@@ -120,7 +139,7 @@ test('parseReplay rejects a missing or malformed recording', () => {
   assert.throws(() => parseReplay(withTerminal(null)), /malformed terminal step/);
 });
 
-test('story check: the replay must open on the handoff (brief, sent to codex, resumed with AGENTS.md and the pickup)', async () => {
+test('story check: the replay must open on the no-hub handoff, then go to a teammate through a hub', async () => {
   const mod = '../../infra/check-demo.mjs';
   const { findStoryProblems } = (await import(mod)) as { findStoryProblems(dir: string): string[] };
   const dir = await mkdtemp(path.join(os.tmpdir(), 'baton-story-'));
@@ -129,28 +148,48 @@ test('story check: the replay must open on the handoff (brief, sent to codex, re
     // The old gallery-only story fails.
     await writeFile(path.join(dir, 'replay.json'), JSON.stringify(replay()));
     assert.ok(findStoryProblems(dir).length >= 5);
-    // The handoff story, in the shape export-demo.mjs records it.
+    // The story, in the shape export-demo.mjs records it.
     const brief = '## Session brief\n\n**Plan** (from TodoWrite):\n\n- [~] a\n\n**Files the session changed:**\n\n- `a.js` (edited)\n\n**Commands whose last run failed:**\n\n- `node test.js` (exit 1)\n\n**Open questions the agent asked:**\n\n- Why?\n';
-    const h = artifact({ id: 'art_h', name: 'handoff/main', to: 'codex', tags: ['handoff', 'session'], author: { user: 'alice', agent: 'claude-code', machine: 'm' } });
+    const list = (output: string) => ({ cwd: 'g', command: 'baton resume --list', output });
+    const line = 'handoff/main v1 id=lh_1 by alice/claude-code@m at 2026-01-01T11:00:00.000Z | to: codex';
+    const h = artifact({ id: 'art_h', name: 'handoff/main', to: 'bob/codex', tags: ['handoff', 'session'], author: { user: 'alice', agent: 'claude-code', machine: 'm' } });
     const record = (acks: unknown[]) => ({ art_h: { ...h, acks, ack_count: acks.length } });
-    const story = {
+    type Loose = { terminal?: { command: string; machine?: string; [k: string]: unknown }; store?: unknown; records?: unknown; [k: string]: unknown };
+    const story: { steps: Loose[]; [k: string]: unknown } = {
       ...replay(),
       bodies: { art_h: `note\n\n${brief}` },
       steps: [
-        { ...step([]), terminal: { cwd: 'g', command: 'baton handoff --from-session -m note', output: `${brief}\nbaton: Nothing published.`, exit: 1 } },
-        { ...step([h]), route: { artifact: 'art_h' }, records: record([]), terminal: { cwd: 'g', command: 'baton handoff --from-session --yes -m note', output: 'Handed off' } },
-        { ...step([h]), route: { artifact: 'art_h' }, records: record([{ by: { user: 'alice', agent: 'codex', machine: 'm' }, at: v1.created_at }]), terminal: { cwd: 'g', command: 'baton resume handoff/main', output: 'Acknowledged as alice/codex@m.\n\n# AGENTS.md: handoff from a Claude Code session\n' } },
+        { title: 'Brief', caption: 'c', terminal: { cwd: 'g', command: 'baton handoff --from-session -m note', output: `${brief}\nbaton: Nothing handed off.`, exit: 1 }, store: list('No handoff in this repository yet.') },
+        { title: 'Handoff', caption: 'c', terminal: { cwd: 'g', command: 'baton handoff --from-session --yes -m note', output: `Handed off, in this repository (no hub): ${line} | waiting\n  kept in .git/baton/handoffs` }, store: list(`${line} | waiting`) },
+        { title: 'Resume', caption: 'c', terminal: { cwd: 'g', command: 'baton resume', output: 'Picked up handoff/main v1 in place, on main.\n  byte for byte\n  Pickup recorded as alice/codex@m in this repository (no hub).\n\n# AGENTS.md: handoff from a Claude Code session\n' }, store: list(`${line} | picked up by alice/codex@m at 2026-01-01T11:01:00.000Z`) },
+        { ...step([h]), route: { artifact: 'art_h' }, records: record([]), terminal: { cwd: 'g', command: 'baton handoff --from-session --yes --to-user bob -m note', output: 'Handed off' } },
+        { ...step([h]), route: { artifact: 'art_h' }, records: record([{ by: { user: 'bob', agent: 'codex', machine: 'b' }, at: v1.created_at }]), terminal: { cwd: 'g', machine: 'b', command: 'baton resume handoff/main', output: "The working tree matches the sender's byte for byte.\nAcknowledged as bob/codex@b.\n" } },
       ],
     };
-    await writeFile(path.join(dir, 'replay.json'), JSON.stringify(story));
-    assert.deepEqual(findStoryProblems(dir), []);
-    // Addressed to someone else, or never picked up by codex: named.
-    story.steps[1]!.records = { art_h: { ...h, to: 'maya', acks: [], ack_count: 0 } } as never;
-    story.steps[2]!.records = record([]) as never;
-    await writeFile(path.join(dir, 'replay.json'), JSON.stringify(story));
-    const problems = findStoryProblems(dir).join('\n');
-    assert.match(problems, /not addressed to codex/);
-    assert.match(problems, /no pickup by codex/);
+    const check = async () => {
+      await writeFile(path.join(dir, 'replay.json'), JSON.stringify(story));
+      return findStoryProblems(dir).join('\n');
+    };
+    assert.equal(await check(), '');
+    // Recorded through a hub from the start, resumed by name, or never picked up by codex: named.
+    const kept = story.steps[1]!;
+    story.steps[1] = { ...step([h]), title: 'Handoff', caption: 'c', terminal: kept.terminal };
+    story.steps[2]!.terminal!.command = 'baton resume handoff/main';
+    story.steps[2]!.store = list(`${line} | waiting`);
+    let problems = await check();
+    assert.match(problems, /step 2 does not show what the repository keeps/);
+    assert.match(problems, /step 2 shows a space/);
+    assert.match(problems, /step 3 is not a bare `baton resume`/);
+    assert.match(problems, /does not list the pickup by codex/);
+    story.steps[1] = kept;
+    // The hub part: to the sender's own codex, or on the same machine: named.
+    story.steps[3]!.records = { art_h: { ...h, to: 'codex', acks: [], ack_count: 0 } };
+    story.steps[4]!.terminal!.machine = 'm';
+    story.steps[4]!.records = record([]);
+    problems = await check();
+    assert.match(problems, /not addressed to a teammate's codex/);
+    assert.match(problems, /does not run on another machine label/);
+    assert.match(problems, /no pickup by the teammate's codex/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

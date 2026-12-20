@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="referrer" content="no-referrer" />
-    <meta name="description" content="Baton: hand a Claude Code session to Codex (or back), on your machine or a teammate's. A read-only replay recorded from a real Baton hub and the real baton handoff and resume commands on a sample session, then the shared space under it." />
+    <meta name="description" content="Baton: hand a Claude Code session to Codex (or back), on your machine or a teammate's. A read-only replay of the real baton handoff and resume commands on a sample session: on one machine with no hub, then to a teammate through a real Baton hub, and the shared space under it." />
     <title>Baton demo: hand a Claude Code session to Codex</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Cpath d='M8 12h14l-4-4M24 20H10l4 4' fill='none' stroke='%23fff' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   </head>
@@ -17,7 +17,7 @@
         The next agent gets your code rebuilt and checked byte for byte against yours, and a short brief it reads first: the plan as it stood, the files changed, the commands that last failed, the questions nobody answered. Your prompts and the agent's reasoning stay on your machine.
       </p>
       <p class="demo-intro-replay" data-role="demo-intro-replay">
-        Below: a read-only replay of the real <code>baton handoff --from-session</code> and <code>baton resume</code> on a sample Claude Code session, recorded from a real hub (no real agent ran; names are labels), then the shared space under it. Nothing here writes or sends anything.
+        Below: a read-only replay of the real <code>baton handoff --from-session</code> and <code>baton resume</code> on a sample Claude Code session (no real agent ran; names are labels): first on one machine with no hub, then to a teammate's machine through a real hub, and the shared space under it. Nothing here writes or sends anything.
       </p>
       <p class="demo-intro-get" data-role="demo-intro-get">
         <strong>How to get it:</strong> clone <a href="https://github.com/baytechgenai-max/baton" rel="noopener">Baton on GitHub</a> and run <code>npm run try</code>: the same handoff on your machine, in a sandbox. Not on npm yet.

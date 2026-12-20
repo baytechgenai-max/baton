@@ -39,8 +39,8 @@ Follow-ups:
 
 1. **Minute 0–2.** Ask the question's first half before showing anything: which agents, which
    machines, and how work moves between them today (git, gists, Slack, copy-paste).
-2. **Minute 2–5.** They open https://baton-hub-demo.pages.dev/ and watch the eight-step replay
-   (about 45 seconds: a Claude Code session handed to Codex, then the space under it), then click around the gallery. It is read-only; nothing they click is sent.
+2. **Minute 2–5.** They open https://baton-hub-demo.pages.dev/ and watch the nine-step replay
+   (about a minute: a Claude Code session handed to Codex on one machine with no hub, then to a teammate through a hub, and the space under it), then click around the gallery. It is read-only; nothing they click is sent.
    Say nothing; note what they look at.
 3. **Minute 5–7.** Point at the user, agent and machine on each artifact, and the handoff they
    acknowledged. Mention it runs as one small hub they host themselves.

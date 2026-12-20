@@ -7,14 +7,16 @@ import { errorText } from './render';
 import { applyTheme, readUiConfig } from './ui/config';
 import { PRESETS } from './ui/presets';
 import { replayBar } from './ui/replay-bar';
-import { replayTerminal } from './ui/replay-terminal';
+import { replayStore, replayTerminal } from './ui/replay-terminal';
 
 /**
  * The static, read-only demo: the real gallery reading a recorded replay
- * (`replay.json`, made by `infra/export-demo.mjs` from a real hub). Steps
- * recorded from the CLI also show their command and output in a terminal
- * panel above the gallery. There is no hub behind this page and no token in
- * it; nothing here writes anywhere.
+ * (`replay.json`, made by `infra/export-demo.mjs` with the real CLI and a real
+ * hub). Steps recorded from the CLI also show their command and output in a
+ * terminal panel above the gallery. The first story runs with no hub, so its
+ * steps show what the repository keeps (`baton resume --list`) where the
+ * gallery would be. There is no hub behind this page and no token in it;
+ * nothing here writes anywhere.
  *
  * Query: `?step=<1..n>` opens a step, `?play=0` starts paused, `?theme=dark`.
  */
@@ -64,11 +66,12 @@ async function boot(): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const source = staticSource(replay, () => step);
 
-  // The CLI steps come first (the handoff); the rest is the shared space under it.
-  const cliSteps = replay.steps.findIndex((s) => !s.terminal);
+  // The no-hub steps come first (the handoff on one machine); then a teammate's machine through a
+  // hub, and the shared space under it.
+  const noHub = replay.steps.findIndex((s) => !s.store);
   const intro =
-    cliSteps > 0 && cliSteps < replay.steps.length
-      ? `Steps 1–${cliSteps}: a Claude Code session handed to Codex. Steps ${cliSteps + 1}–${replay.steps.length}: the shared space under it. Pick one, or use Back, Play and Next.`
+    noHub > 0
+      ? `Steps 1–${noHub}: a Claude Code session handed to Codex on one machine, no hub. Steps ${noHub + 1}–${replay.steps.length}: to a teammate's machine through a hub, and the shared space under it. Pick one, or use Back, Play and Next.`
       : `The story in ${replay.steps.length} steps: pick one, or use Back, Play and Next.`;
   const bar = replayBar({
     titles: replay.steps.map((s) => s.title),
@@ -97,11 +100,17 @@ async function boot(): Promise<void> {
     bar.show(step, s.caption, playing);
     document.body.setAttribute('data-step', String(step + 1));
     document.body.toggleAttribute('data-terminal', Boolean(s.terminal));
+    document.body.toggleAttribute('data-no-hub', Boolean(s.store));
     terminalSlot.replaceChildren(...(s.terminal ? [replayTerminal(s.terminal)] : []));
-    // A fresh gallery per step opens the step's route (selection, compare, tab)
-    // exactly as a deep link would; the source answers for this step.
-    const gallery = new Gallery(root, source, { env, ui, preset: PRESETS.web, route: s.route });
-    void gallery.refresh();
+    if (s.store) {
+      // No hub, so no gallery: what the repository keeps instead.
+      root.replaceChildren(replayStore(s.store));
+    } else {
+      // A fresh gallery per step opens the step's route (selection, compare, tab)
+      // exactly as a deep link would; the source answers for this step.
+      const gallery = new Gallery(root, source, { env, ui, preset: PRESETS.web, route: s.route });
+      void gallery.refresh();
+    }
     if (playing) timer = setTimeout(() => go(step + 1), s.terminal ? TERMINAL_STEP_MS : STEP_MS);
   }
 

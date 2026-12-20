@@ -4,23 +4,26 @@
 //   npm run build && npm run demo:static            # writes frontend/dist-demo/site/
 //   node infra/export-demo.mjs [--out <dir>]
 //
-// It starts a throwaway hub and records two parts against it.
+// It records two stories, each step with the real CLI or the real REST API.
 //
-// 1. The handoff the README leads with, with the real CLI (as `npm run try` does): a scratch git
-//    project with uncommitted edits and a synthetic Claude Code session transcript for it (no real
-//    agent, no account), then `baton handoff --from-session` (the brief the sender reviews; nothing
-//    is sent), the same with --yes (the handoff lands in the space for codex), and
-//    `baton resume handoff/main` in the same folder (the AGENTS.md brief Codex reads, the pickup).
-//    Each step keeps the command and what it printed, word for word.
-// 2. The space under it, through the real REST API: an agent publishes a plan, another agent under
-//    a different machine label hands work to a person, she picks it up, a new version lands, she
-//    compares.
+// 1. The handoff the README leads with, on one machine with no hub (as `npm run try` does): a
+//    scratch git project with uncommitted edits and a synthetic Claude Code session transcript for
+//    it (no real agent, no account), then `baton handoff --from-session` (the brief the sender
+//    reviews; nothing is kept), the same with --yes (kept in the project's .git/baton/, for codex),
+//    and `baton resume` in the same folder (checked in place, the AGENTS.md brief, the pickup). No
+//    hub is running yet. After each step it also runs `baton resume --list`, which shows what the
+//    repository keeps: these steps have no web UI to show.
+// 2. A teammate's machine, through a hub (a throwaway one, started after story 1): `baton handoff
+//    --from-session --yes`, now to bob's Codex in the space, and bob's `baton resume handoff/main`
+//    in his own clone under another machine label. Then the space under it, through the real REST
+//    API: a plan, a diff handed to a person, her pickup, a new version, a comparison.
+// Each CLI step keeps the command and what it printed, word for word.
 //
-// After each step it saves what the web UI reads for the viewer: the listing, the inbox, version
-// lists, full records and bodies. The result is replay.json next to the demo page (index.html,
-// from `vite build --mode demo`). No token, hub address or local path is kept; check-demo.mjs
-// scans the folder (and checks the story is the handoff) before it is declared done. The hub and
-// its temporary data are removed on exit.
+// After each hub step it saves what the web UI reads for the viewer: the listing, the inbox,
+// version lists, full records and bodies. The result is replay.json next to the demo page
+// (index.html, from `vite build --mode demo`). No token, hub address or local path is kept;
+// check-demo.mjs scans the folder (and checks the story opens on the no-hub handoff) before it is
+// declared done. The hub and its temporary data are removed on exit.
 import { execFile } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -38,16 +41,17 @@ const page = path.join(root, 'frontend', 'dist-demo', 'build', 'demo.html');
 
 const cli = path.join(root, 'code', 'dist', 'cli.js');
 
-/** Who the replay is seen as: alice in part 1 (her own handoff), maya in part 2. */
+/** Who the replay is seen as: alice in the hub handoff (her own), maya in the space under it. */
 const ALICE = { user: 'alice', agent: 'web', machine: 'alice-mbp' };
 const VIEWER = { user: 'maya', agent: 'web', machine: 'browser' };
-/** The handoff note alice writes, and the repository her project says it came from. */
+/** The handoff notes alice writes, and the repository her project says it came from. */
 const NOTE = 'GREETING should override the default greeting; test.js is still red.';
+const TEAM_NOTE = 'For bob: the empty GREETING case is still open.';
 const REMOTE = 'https://git.example.com/alice/greeter.git';
 const LIST_LIMIT = 200;
 const MAX_BYTES = 400_000;
 /** Minutes before the end of the story at which each step happened (the recording takes milliseconds). */
-const STEP_MINUTES = [-58, -57, -55, -48, -31, -27, -9, -2];
+const STEP_MINUTES = [-58, -57, -55, -41, -33, -20, -12, -4, -2];
 const BEFORE_MINUTES = -60;
 
 try {
@@ -59,11 +63,119 @@ try {
 }
 
 const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'baton-export-')));
-const hub = await startHub({ dataDir: dir, port: 0 });
+/** The hub, started only for the second story: the first runs with none. */
+let hub;
+const secrets = [dir];
 let failed = false;
 try {
+  const marks = [];
+  const steps = [];
+  const sample = (file) => readFile(path.join(root, 'data', 'samples', file), 'utf8');
+
+  // Story 1: the handoff on one machine, with the real CLI on a synthetic session and no hub.
+  const sandbox = path.join(dir, 'sandbox');
+  const env = {
+    ...process.env,
+    BATON_CONFIG: path.join(sandbox, 'baton', 'config.json'),
+    BATON_USER: 'alice',
+    BATON_MACHINE: 'alice-mbp',
+    CLAUDE_CONFIG_DIR: path.join(sandbox, 'claude'),
+    CODEX_HOME: path.join(sandbox, 'codex'),
+    GIT_CONFIG_GLOBAL: path.join(sandbox, 'gitconfig'),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'alice',
+    GIT_AUTHOR_EMAIL: 'alice@example.com',
+    GIT_COMMITTER_NAME: 'alice',
+    GIT_COMMITTER_EMAIL: 'alice@example.com',
+  };
+  // No hub is set up for story 1 (no BATON_HUB, no saved config); the agent is read from the session
+  // and from who runs `resume`, not from the shell this runs in.
+  for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED']) delete env[name];
+  const exec = (file, args, cwd, extra = {}) =>
+    new Promise((resolve) => {
+      execFile(file, args, { cwd, env: { ...env, ...extra }, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+        resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout, stderr });
+      });
+    });
+  const git = async (cwd, ...args) => {
+    const r = await exec('git', args, cwd);
+    if (r.code !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr.trim()}`);
+  };
+  const project = path.join(sandbox, 'greeter');
+  /**
+   * Run `baton <args>` in `cwd` (alice's project unless named) with `extra` environment; keep the
+   * command and what it printed, as the terminal showed it, and the machine label it ran under.
+   */
+  const baton = async (args, { stream = 'both', expect, cwd = project, extra = {} }) => {
+    const r = await exec(process.execPath, [cli, ...args], cwd, extra);
+    if (!expect(r)) throw new Error(`\`baton ${args.join(' ')}\` did not do what it should (exit ${r.code}):\n${r.stderr}${r.stdout}`);
+    const output = (stream === 'stdout' ? [r.stdout] : [r.stderr, r.stdout]).filter((x) => x.trim()).join('\n').trimEnd();
+    const shown = args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
+    const machine = extra.BATON_MACHINE ?? env.BATON_MACHINE;
+    return { cwd: path.basename(cwd), machine, command: `baton ${shown}`, output, ...(r.code ? { exit: r.code } : {}), ...(stream === 'stdout' ? { stream } : {}) };
+  };
+  /** What the repository keeps after a no-hub step, as `baton resume --list` prints it. */
+  const kept = (expect) => baton(['resume', '--list'], { stream: 'stdout', expect: (r) => r.code === 0 && expect.test(r.stdout) });
+
+  // A project Claude Code has been working in: pushed once, then edited and not committed.
+  const origin = path.join(sandbox, 'origin.git');
+  await mkdir(sandbox, { recursive: true });
+  await git(sandbox, 'init', '--quiet', '--bare', '-b', 'main', origin);
+  await git(sandbox, 'clone', '--quiet', origin, project);
+  await writeFile(path.join(project, 'greet.js'), "export const greeting = () => 'hello';\n");
+  await writeFile(path.join(project, 'test.js'), "import { greeting } from './greet.js';\nif (greeting() !== 'hello') process.exit(1);\n");
+  await git(project, 'add', '-A');
+  await git(project, 'commit', '--quiet', '-m', 'greeter');
+  await git(project, 'push', '--quiet', 'origin', 'HEAD:main');
+  // The handoff names the project's remote; a public-looking one, not the sandbox's folder.
+  await git(project, 'remote', 'set-url', 'origin', REMOTE);
+  await writeFile(path.join(project, 'greet.js'), "export const greeting = () => process.env.GREETING ?? 'hello';\n");
+  await writeFile(path.join(project, 'NOTES.md'), 'GREETING overrides the default greeting.\n');
+  await writeClaudeSession(env.CLAUDE_CONFIG_DIR, project);
+
+  // 1. The brief, as the sender reviews it. Without --yes (and no terminal to answer in) nothing is kept.
+  marks.push(Date.now());
+  const review = await baton(['handoff', '--from-session', '-m', NOTE], { expect: (r) => r.code !== 0 && /## Session brief/.test(r.stderr) && /Nothing handed off/.test(r.stderr) });
+  steps.push({
+    title: 'Brief',
+    caption: "Claude Code stopped halfway in alice's greeter/ folder. No hub, no daemon: baton handoff --from-session reads the session and shows her the brief (the plan, the files changed, the command that last failed, the open question) before anything is kept.",
+    terminal: review,
+    store: await kept(/^No handoff in this repository yet/),
+  });
+
+  // 2. Kept: the brief and the state of the uncommitted code, in .git/baton/, addressed to codex.
+  marks.push(Date.now());
+  const sent = await baton(['handoff', '--from-session', '--yes', '-m', NOTE], {
+    stream: 'stdout',
+    expect: (r) => r.code === 0 && /Handed off, in this repository \(no hub\): handoff\/main v1 .* by alice\/claude-code@alice-mbp .*\| to: codex/.test(r.stdout) && /\.git\/baton\//.test(r.stdout),
+  });
+  steps.push({
+    title: 'Handoff',
+    caption: 'She says yes. The brief and her uncommitted code are kept in the repository, in .git/baton/ (never committed), for codex. Nothing is sent anywhere: no hub is running.',
+    terminal: sent,
+    store: await kept(/^handoff\/main v1 .* by alice\/claude-code@alice-mbp .*\| to: codex \| waiting$/m),
+  });
+
+  // 3. Codex resumes in the same folder: nothing rebuilt, the brief as AGENTS.md, the pickup recorded.
+  marks.push(Date.now());
+  const resumed = await baton(['resume'], {
+    stream: 'stdout',
+    expect: (r) =>
+      r.code === 0 && /in place/.test(r.stdout) && /byte for byte/.test(r.stdout) && /Pickup recorded as alice\/codex@alice-mbp in this repository \(no hub\)/.test(r.stdout) && /# AGENTS\.md: handoff from a Claude Code session/.test(r.stdout),
+  });
+  steps.push({
+    title: 'Resume',
+    caption: "Codex runs baton resume in the same folder: the files are checked byte for byte (nothing is rebuilt), it gets the brief as an AGENTS.md block, and the pickup is recorded in the repository, where alice's Claude Code sees it.",
+    terminal: resumed,
+    store: await kept(/^handoff\/main v1 .*\| to: codex \| picked up by alice\/codex@alice-mbp/m),
+  });
+
+  // Story 2: a teammate's machine, through a hub. `baton up` would start one; a throwaway hub stands in.
+  hub = await startHub({ dataDir: path.join(dir, 'hub'), port: 0 });
   const made = await HubClient.createSpace(hub.url, 'demo team');
   const token = made.token;
+  secrets.push(token, made.read_token, hub.url);
+  const withHub = { BATON_HUB: hub.url, BATON_TOKEN: token };
   const as = (user, agent, machine) => new HubClient({ hub: hub.url, token, user, agent, machine });
   const alice = as('alice', 'claude-code', 'alice-mbp');
   const bob = as('bob', 'codex', 'bob-linux');
@@ -113,117 +225,53 @@ try {
     };
   };
 
-  const marks = [];
-  const steps = [];
-  const sample = (file) => readFile(path.join(root, 'data', 'samples', file), 'utf8');
-
-  // Part 1: the handoff, with the real CLI on a synthetic session (what `npm run try` runs).
-  const sandbox = path.join(dir, 'sandbox');
-  const env = {
-    ...process.env,
-    BATON_CONFIG: path.join(sandbox, 'baton', 'config.json'),
-    BATON_HUB: hub.url,
-    BATON_TOKEN: token,
-    BATON_USER: 'alice',
-    BATON_MACHINE: 'alice-mbp',
-    CLAUDE_CONFIG_DIR: path.join(sandbox, 'claude'),
-    CODEX_HOME: path.join(sandbox, 'codex'),
-    GIT_CONFIG_GLOBAL: path.join(sandbox, 'gitconfig'),
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_AUTHOR_NAME: 'alice',
-    GIT_AUTHOR_EMAIL: 'alice@example.com',
-    GIT_COMMITTER_NAME: 'alice',
-    GIT_COMMITTER_EMAIL: 'alice@example.com',
-  };
-  // The agent is read from the session and from who runs `resume`, not from the shell this runs in.
-  for (const name of ['BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED']) delete env[name];
-  const exec = (file, args, cwd) =>
-    new Promise((resolve) => {
-      execFile(file, args, { cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
-        resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout, stderr });
-      });
-    });
-  const git = async (cwd, ...args) => {
-    const r = await exec('git', args, cwd);
-    if (r.code !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr.trim()}`);
-  };
-  const project = path.join(sandbox, 'greeter');
-  /** Run `baton <args>` in the project; keep the command and what it printed, as the terminal showed it. */
-  const baton = async (args, { stream = 'both', expect }) => {
-    const r = await exec(process.execPath, [cli, ...args], project);
-    if (!expect(r)) throw new Error(`\`baton ${args.join(' ')}\` did not do what it should (exit ${r.code}):\n${r.stderr}${r.stdout}`);
-    const output = (stream === 'stdout' ? [r.stdout] : [r.stderr, r.stdout]).filter((x) => x.trim()).join('\n').trimEnd();
-    const shown = args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
-    return { cwd: path.basename(project), command: `baton ${shown}`, output, ...(r.code ? { exit: r.code } : {}), ...(stream === 'stdout' ? { stream } : {}) };
-  };
-
-  // A project Claude Code has been working in: pushed once, then edited and not committed.
-  const origin = path.join(sandbox, 'origin.git');
-  await mkdir(sandbox, { recursive: true });
-  await git(sandbox, 'init', '--quiet', '--bare', '-b', 'main', origin);
-  await git(sandbox, 'clone', '--quiet', origin, project);
-  await writeFile(path.join(project, 'greet.js'), "export const greeting = () => 'hello';\n");
-  await writeFile(path.join(project, 'test.js'), "import { greeting } from './greet.js';\nif (greeting() !== 'hello') process.exit(1);\n");
-  await git(project, 'add', '-A');
-  await git(project, 'commit', '--quiet', '-m', 'greeter');
-  await git(project, 'push', '--quiet', 'origin', 'HEAD:main');
-  // The handoff names the project's remote; a public-looking one, not the sandbox's folder.
-  await git(project, 'remote', 'set-url', 'origin', REMOTE);
-  await writeFile(path.join(project, 'greet.js'), "export const greeting = () => process.env.GREETING ?? 'hello';\n");
-  await writeFile(path.join(project, 'NOTES.md'), 'GREETING overrides the default greeting.\n');
-  await writeClaudeSession(env.CLAUDE_CONFIG_DIR, project);
-
-  // 1. The brief, as the sender reviews it. Without --yes (and no terminal to answer in) nothing is sent.
+  // 4. The same command, with a hub set up: the brief and the code go to the space, for bob's Codex.
   marks.push(Date.now());
-  const review = await baton(['handoff', '--from-session', '-m', NOTE], { expect: (r) => r.code !== 0 && /## Session brief/.test(r.stderr) && /Nothing published/.test(r.stderr) });
-  steps.push({
-    title: 'Brief',
-    caption: "Claude Code stopped halfway in alice's greeter/ folder. Before anything leaves her machine, baton handoff --from-session reads the session and shows her the brief: the plan, the files changed, the command that last failed, the open question.",
-    terminal: review,
-    route: {},
-    ...(await snap(ALICE)),
+  const toBob = await baton(['handoff', '--from-session', '--yes', '--to-user', 'bob', '-m', TEAM_NOTE], {
+    stream: 'stdout',
+    extra: withHub,
+    expect: (r) => r.code === 0 && /Handed off: handoff\/main v1 .* by alice\/claude-code@alice-mbp .*\| to: bob\/codex/.test(r.stdout),
   });
-
-  // 2. Sent: the brief and the uncommitted code land in the space, addressed to codex.
-  marks.push(Date.now());
-  const sent = await baton(['handoff', '--from-session', '--yes', '-m', NOTE], { stream: 'stdout', expect: (r) => r.code === 0 && /Handed off: handoff\/main v1 .* by alice\/claude-code@alice-mbp .*\| to: codex/.test(r.stdout) });
   const handoff = (await read('/v1/history?name=handoff%2Fmain', ALICE)).versions[0];
   steps.push({
-    title: 'Handoff',
-    caption: 'She says yes. The brief and her uncommitted code land in the space as handoff/main, from alice/claude-code to codex.',
-    terminal: sent,
+    title: 'To a teammate',
+    caption: "For a teammate's machine, alice sets up a hub once (baton up). The same command now puts the brief and her uncommitted code in the team's space, for bob's Codex.",
+    terminal: toBob,
     route: { artifact: handoff.id },
     ...(await snap(ALICE)),
   });
 
-  // 3. Codex resumes in the same folder: nothing rebuilt, the brief as AGENTS.md, the pickup recorded.
+  // 5. Bob, on his own machine and in his own clone, resumes it: rebuilt on a branch and checked.
   marks.push(Date.now());
-  const resumed = await baton(['resume', 'handoff/main'], {
+  const bobDir = path.join(sandbox, 'bob');
+  const bobProject = path.join(bobDir, 'greeter');
+  await mkdir(bobDir, { recursive: true });
+  await git(bobDir, 'clone', '--quiet', origin, bobProject);
+  await git(bobProject, 'remote', 'set-url', 'origin', REMOTE);
+  const bobEnv = { ...withHub, BATON_USER: 'bob', BATON_MACHINE: 'bob-linux', GIT_AUTHOR_NAME: 'bob', GIT_AUTHOR_EMAIL: 'bob@example.com', GIT_COMMITTER_NAME: 'bob', GIT_COMMITTER_EMAIL: 'bob@example.com' };
+  const bobResumed = await baton(['resume', 'handoff/main'], {
     stream: 'stdout',
-    expect: (r) => r.code === 0 && /in place/.test(r.stdout) && /Acknowledged as alice\/codex@alice-mbp/.test(r.stdout) && /# AGENTS\.md: handoff from a Claude Code session/.test(r.stdout),
+    cwd: bobProject,
+    extra: bobEnv,
+    expect: (r) =>
+      r.code === 0 &&
+      /Resumed handoff\/main v1 from alice\/claude-code@alice-mbp on branch/.test(r.stdout) &&
+      /matches the sender's byte for byte/.test(r.stdout) &&
+      /Acknowledged as bob\/codex@bob-linux/.test(r.stdout) &&
+      /# AGENTS\.md: handoff from a Claude Code session/.test(r.stdout),
   });
   steps.push({
-    title: 'Resume',
-    caption: 'Codex runs baton resume handoff/main in the same folder: the files are checked byte for byte, it gets the brief as an AGENTS.md block, and the pickup shows as alice/codex.',
-    terminal: resumed,
+    title: "Bob's machine",
+    caption: "On bob-linux, in bob's own clone, Codex runs baton resume handoff/main: her code is rebuilt on a branch and checked byte for byte, it gets the same brief, and alice sees the pickup in the space.",
+    terminal: bobResumed,
     route: { artifact: handoff.id },
     ...(await snap(ALICE)),
   });
 
-  // Part 2: the space under the handoff.
-  // 4. Publish.
+  // 6. The space under it: a plan, and a diff addressed to a person.
   marks.push(Date.now());
   const planText = await sample('plans/auth-refactor.md');
   const plan = await alice.publish({ name: 'plans/auth-refactor.md', content: planText, message: 'Plan for moving sessions out of process memory.', tags: ['plan', 'auth'] });
-  steps.push({
-    title: 'Publish',
-    caption: 'Under the handoff is a shared space for people and agents. Claude Code on alice-mbp publishes a plan; every artifact records the person, the agent and the machine it came from.',
-    route: { artifact: plan.artifact.id },
-    ...(await snap()),
-  });
-
-  // 5. Addressed to a person.
-  marks.push(Date.now());
   const diff = await bob.publish({
     name: 'review/session-store.diff',
     content: await sample('review/session-store.diff'),
@@ -234,12 +282,12 @@ try {
   });
   steps.push({
     title: 'To a person',
-    caption: 'Codex, under the machine label bob-linux, hands its diff to maya by name. It lands in her "For me" inbox.',
+    caption: 'Under the handoff is a shared space for people and agents, each artifact marked with its person, agent and machine. Claude Code on alice-mbp publishes a plan; Codex on bob-linux hands its diff to maya by name, into her "For me" inbox.',
     route: { view: 'inbox', artifact: diff.artifact.id },
     ...(await snap()),
   });
 
-  // 6. Pickup.
+  // 7. Pickup.
   marks.push(Date.now());
   await maya.ack(diff.artifact.id, 'Reviewing now.');
   steps.push({
@@ -249,7 +297,7 @@ try {
     ...(await snap()),
   });
 
-  // 7. New version.
+  // 8. New version.
   marks.push(Date.now());
   const planV2Text = planText
     .replace('| 1 | bob / codex | in progress |', '| 1 | bob / codex | done, in review with maya |')
@@ -271,7 +319,7 @@ try {
     ...(await snap()),
   });
 
-  // 8. Compare (no write; the same data, opened as a comparison).
+  // 9. Compare (no write; the same data, opened as a comparison).
   marks.push(Date.now());
   steps.push({
     title: 'Compare',
@@ -322,18 +370,18 @@ try {
     ].join('\n'),
   );
 
-  const leaks = findLeaks(out, [token, made.read_token, hub.url, dir].filter(Boolean));
+  const leaks = findLeaks(out, secrets.filter(Boolean));
   if (leaks.length) throw new Error(`leak check failed:\n  ${leaks.join('\n  ')}`);
   const story = findStoryProblems(out);
   if (story.length) throw new Error(`story check failed:\n  ${story.join('\n  ')}`);
   const size = (await stat(path.join(out, 'replay.json'))).size;
   console.log(`export-demo: ${steps.length} steps, ${Object.keys(bodies).length} bodies, replay.json ${size} bytes -> ${path.relative(root, out) || out}`);
-  console.log('leak check: ok; story check: ok (the handoff first)');
+  console.log('leak check: ok; story check: ok (the no-hub handoff first, then the hub)');
 } catch (err) {
   failed = true;
   console.error(`export-demo: ${err instanceof Error ? err.message : String(err)}`);
 } finally {
-  await hub.close();
+  await hub?.close();
   await rm(dir, { recursive: true, force: true });
 }
 process.exit(failed ? 1 : 0);

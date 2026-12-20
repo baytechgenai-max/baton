@@ -9,10 +9,12 @@
 // Chrome (channel "chrome", headless, throwaway profile) with Playwright's recordVideo. The page is
 // 800x640 and recorded at that size, so the GIF is shown 800 px wide in the README at one pixel per
 // CSS pixel and the terminal text stays readable (scaled-down, the 13 px mono text would not). Nothing on the real screen is captured.
-// It walks the replay in the README's order, at its own pace: the handoff first (1. the brief
-// alice reviews, scrolled to the plan, the failing command and the open question; 2. the handoff
-// landing in the space for codex; 3. Codex resuming it, scrolled to its AGENTS.md brief), then the
-// space under it (5. a diff in maya's "For me" inbox; 8. the line-by-line compare).
+// It walks the replay in the README's order, at its own pace: the handoff on one machine with no
+// hub first (1. the brief alice reviews, scrolled to the plan, the failing command and the open
+// question; 2. the handoff kept in .git/baton/ for codex; 3. Codex's `baton resume` in the same
+// folder, scrolled to its AGENTS.md brief, with the pickup in the repository's list), then,
+// briefly, the teammate story through a hub (4. the same command into the space for bob's Codex;
+// 5. bob's resume on bob-linux and the pickup) and the space under it (9. the line-by-line compare).
 // The longer walkthrough with a live hub is record-demo.mjs.
 // Writes <out>/session.webm and <out>/marks.json (seconds into the recording where the clip starts and ends).
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -58,15 +60,17 @@ const settle = () =>
     window.scrollTo({ top: document.querySelector('[data-role="replay-steps"]').getBoundingClientRect().top + window.scrollY - 6 });
   });
 const step = async (n, how = 'next') => {
-  // The step changes on the click, and the gallery under it re-renders a moment later, during which
-  // the page is briefly shorter: hold its height and put the steps at the top in the same task as
-  // the click, so no frame shows the page jumping. Then let go of the height (a short page settles
-  // at its bottom).
+  // The step changes on the click, and the gallery under it re-renders in microtasks (the replay
+  // answers without I/O). Hold the page's height while it does, then let go and put the steps at
+  // the top, all before the browser paints: one new frame per step, not a jump and then a settle
+  // (each extra frame is a whole frame in the GIF). The settle after is a safety net.
   await page.evaluate(
-    ([n, how]) => {
+    async ([n, how]) => {
       document.body.style.minHeight = `${document.documentElement.scrollHeight}px`;
       const button = how === 'next' ? document.querySelector('[data-action="replay-next"]') : document.querySelector(`[data-role="replay-steps"] button[data-step="${n - 1}"]`);
       button.click();
+      for (let i = 0; i < 200; i++) await Promise.resolve();
+      document.body.style.minHeight = '';
       window.scrollTo({ top: document.querySelector('[data-role="replay-steps"]').getBoundingClientRect().top + window.scrollY - 6 });
     },
     [n, how],
@@ -101,23 +105,28 @@ await page.locator('[data-role="replay-terminal"]').waitFor();
 await settle();
 await wait(600);
 const start = now();
-await wait(2200); // 1. baton handoff --from-session: the brief alice reviews before anything is sent
+await wait(2200); // 1. baton handoff --from-session, no hub: the brief alice reviews before anything is kept
 await terminalTo('**Plan**');
-await wait(3200); //    the plan, the files changed, the command that last failed
+await wait(3000); //    the plan, the files changed, the command that last failed
 await terminalTo('**Open questions');
-await wait(2600); //    the open question, and "Nothing published" until she says yes
+await wait(2400); //    the open question, and "Nothing handed off" until she says yes
 await step(2);
-await wait(3600); // 2. --yes: handoff/main lands in the space, from alice/claude-code to codex
+await wait(3600); // 2. --yes: kept in .git/baton/ for codex; the repository's list shows it waiting
 await step(3);
-await wait(2200); // 3. Codex runs baton resume in the same folder: checked byte for byte, nothing rebuilt
+await wait(2600); // 3. Codex runs baton resume in the same folder: in place, the pickup in the list
 await terminalTo('# AGENTS.md');
 await wait(3000); //    its brief as an AGENTS.md block
-await terminalTo('## Plan');
-await wait(3000); //    the plan for update_plan, the working tree, the open items
-await step(5, 'chip');
-await wait(2800); // 5. the space under it: a diff in maya's "For me" inbox
-await step(8, 'chip');
-await wait(1200); // 8. compare v1 with v2, scrolled to the changed lines
+await step(4);
+await wait(3000); // 4. with a hub set up, the same command: in the space, for bob/codex
+await step(5);
+await wait(2000); // 5. bob, on bob-linux, resumes it in his clone: rebuilt and checked byte for byte
+await page.evaluate(() => {
+  const row = document.querySelector('[data-role="artifact-item"]').getBoundingClientRect();
+  window.scrollBy({ top: row.bottom - window.innerHeight + 12 });
+});
+await wait(2200); //    and alice sees it picked up in the space
+await step(9, 'chip');
+await wait(1200); // 9. the space under it: compare v1 with v2, scrolled to the changed lines
 await page.locator('.detail').evaluate((el) => {
   const first = el.querySelector('.ln.add, .ln.del');
   const top = first ? first.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 48 : 260;
