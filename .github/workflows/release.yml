@@ -8,20 +8,25 @@ name: Release
 #   - the GitHub organization is named and `node infra/set-org.mjs <org> --write` is merged
 #     (check-pack --release fails on the placeholder otherwise);
 #   - the repository is public (npm provenance needs a public source repository);
-#   - an npm automation or granular token with publish rights is stored as the NPM_TOKEN
-#     secret of the `npm` environment (add required reviewers there to approve each release);
+#   - for the first publish (the packages do not exist yet, so no trusted publisher can be set):
+#     an npm granular token with publish rights as the NPM_TOKEN secret of the `npm` environment
+#     (add required reviewers there to approve each release);
 #   - CHANGELOG.md has a section for the version.
-# Run it by hand with `dry_run` first: everything up to `npm publish --dry-run`.
+# After the first publish, for each package: npmjs.com -> Settings -> Trusted publisher -> GitHub
+# Actions (this repo, `release.yml`, environment `npm`) right before the next release (npm expires a
+# configuration that has not published within 2 days); after it, disallow tokens and delete NPM_TOKEN. The npm CLI tries OIDC first and falls back to the token.
+# Trusted publishing needs npm CLI 11.5.1 or later and Node 22.14.0 or later
+# (https://docs.npmjs.com/trusted-publishers): Node 24 ships npm 11, and a step checks it.
+#
+# It publishes only from a version tag the owner pushes (v0.1.0, v1.2.3-rc.1). A run by hand is
+# always a dry run: everything up to `npm publish --dry-run`.
 
 on:
   push:
-    tags: ['v*']
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
   workflow_dispatch:
-    inputs:
-      dry_run:
-        description: 'Pack and check only; publish nothing'
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -37,15 +42,21 @@ jobs:
     permissions:
       contents: read
       id-token: write # npm provenance
+    timeout-minutes: 45
     env:
-      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '--dry-run' || '' }}
+      # Only a pushed tag publishes; anything else (a run by hand) is a dry run.
+      DRY_RUN: ${{ (github.event_name != 'push' || github.ref_type != 'tag') && '--dry-run' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-          cache: npm
+          node-version: 24
           registry-url: https://registry.npmjs.org
+          # No dependency cache in a release build (npm's trusted-publishing guide).
+      - name: npm supports trusted publishing (11.5.1 or later)
+        run: |
+          npm --version
+          node -e "const [a,b,c]=process.argv[1].split('.').map(Number); if (a<11||(a===11&&(b<5||(b===5&&c<1)))) { console.error('npm '+process.argv[1]+' is older than 11.5.1, which trusted publishing needs'); process.exit(1) }" "$(npm --version)"
       - run: npm ci --no-audit --no-fund
       # The full gate: build, package checks, typecheck, every unit suite and the Chrome suites.
       - run: npm run verify
@@ -56,12 +67,12 @@ jobs:
       # The tarballs install offline and run (third-party packages vendored from node_modules).
       - run: npm run release:rehearse
       # Protocol first: the hub and the agent pin its exact version.
-      - run: npm publish -w protocol --access public --provenance $DRY_RUN
+      - run: npm publish -w protocol --access public --provenance ${DRY_RUN:+"$DRY_RUN"}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      - run: npm publish -w backend --access public --provenance $DRY_RUN
+      - run: npm publish -w backend --access public --provenance ${DRY_RUN:+"$DRY_RUN"}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      - run: npm publish -w code --access public --provenance $DRY_RUN
+      - run: npm publish -w code --access public --provenance ${DRY_RUN:+"$DRY_RUN"}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
