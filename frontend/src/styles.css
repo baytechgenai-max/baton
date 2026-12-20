@@ -743,6 +743,27 @@ th {
   margin: 0 auto;
 }
 
+/* Phones (and any touch screen): every control is a 44 px touch target (WCAG 2.5.5). */
+@media (max-width: 520px), (pointer: coarse) {
+  button,
+  select,
+  input:not([type='checkbox']):not([type='radio']),
+  .tab,
+  .btn,
+  .ghost,
+  .ver-btn {
+    min-height: 44px;
+  }
+
+  button,
+  .tab,
+  .btn,
+  .ghost,
+  .ver-btn {
+    min-width: 44px;
+  }
+}
+
 @media (max-width: 720px) {
   .panes {
     grid-template-columns: 1fr;

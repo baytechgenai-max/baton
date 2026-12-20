@@ -5,6 +5,14 @@ body.demo {
   flex-direction: column;
 }
 
+/* The replay, its terminal and the gallery are the page's main landmark; it fills the rest of the page. */
+body.demo > .demo-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 body.demo #app {
   flex: 1;
   min-height: 0;
@@ -123,6 +131,15 @@ body.demo #app {
 .replay-step[aria-current='step'] .replay-num {
   background: var(--baton-color-accent-fg);
   color: var(--baton-color-accent);
+}
+
+/* Phones (and any touch screen): the replay's buttons are 44 px touch targets. */
+@media (max-width: 520px), (pointer: coarse) {
+  .replay-step,
+  .replay-controls button {
+    min-height: 44px;
+    min-width: 44px;
+  }
 }
 
 .replay-caption {

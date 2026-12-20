@@ -32,9 +32,10 @@ export function replayBar(props: ReplayBarProps): ReplayBar {
     return button;
   });
   const caption = el('p', { class: 'replay-caption', 'data-role': 'replay-caption', 'aria-live': 'polite' });
-  const prev = el('button', { type: 'button', class: 'btn mini', 'data-action': 'replay-prev', 'aria-label': 'Previous step' }, '‹ Back');
+  // The arrows are decoration; the visible words are the names (WCAG 2.5.3: a voice user says what they see).
+  const prev = el('button', { type: 'button', class: 'btn mini', 'data-action': 'replay-prev' }, el('span', { 'aria-hidden': 'true' }, '‹'), ' Back');
   const play = el('button', { type: 'button', class: 'btn mini primary', 'data-action': 'replay-play' }, 'Pause');
-  const next = el('button', { type: 'button', class: 'btn mini', 'data-action': 'replay-next', 'aria-label': 'Next step' }, 'Next ›');
+  const next = el('button', { type: 'button', class: 'btn mini', 'data-action': 'replay-next' }, 'Next ', el('span', { 'aria-hidden': 'true' }, '›'));
   let current = 0;
   let playing = false;
   prev.addEventListener('click', () => props.onStep(current - 1));

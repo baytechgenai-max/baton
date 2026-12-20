@@ -287,6 +287,42 @@ try {
   await page.waitForSelector('body[data-step="2"]', { timeout: 15_000 });
   await page.waitForSelector('[data-role="replay-store"]');
 
+  // Reduced motion: the replay does not move on by itself; it waits for Play.
+  const calm = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
+  await calm.goto(base);
+  await calm.waitForSelector('body[data-step="1"]');
+  await calm.waitForTimeout(9_500);
+  assert.equal(await calm.getAttribute('body', 'data-step'), '1', 'with reduced motion the replay stays on step 1');
+  assert.equal((await calm.textContent('[data-action="replay-play"]')).trim(), 'Play');
+  await calm.close();
+
+  // Accessibility at 390 px, light and dark, on a terminal step and a gallery step: one main
+  // landmark, Back and Next named by their visible words (WCAG 2.5.3), and every control a 44 px
+  // touch target (WCAG 2.5.5; a link inside a sentence is exempt).
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const smallTargets = () => {
+    const out = [];
+    for (const el of document.querySelectorAll('a[href], button, input, select, textarea, summary, [role=button], [role=tab]')) {
+      const r = el.getBoundingClientRect();
+      const st = getComputedStyle(el);
+      if (r.width === 0 || r.height === 0 || st.visibility === 'hidden' || el.closest('[hidden]')) continue;
+      if (el.tagName === 'A' && st.display === 'inline') continue;
+      if (r.width < 44 || r.height < 44) out.push(`${el.tagName.toLowerCase()} "${(el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 24)}" ${Math.round(r.width)}x${Math.round(r.height)}`);
+    }
+    return out;
+  };
+  for (const [n, theme] of [[1, ''], [5, ''], [1, '&theme=dark']]) {
+    await phone.goto(`${base}?step=${n}&play=0${theme}`);
+    await phone.waitForSelector(`body[data-step="${n}"]`);
+    await phone.waitForTimeout(300);
+    assert.equal(await phone.locator('main').count(), 1, `step ${n}${theme}: one main landmark`);
+    assert.equal(await phone.getByRole('button', { name: 'Back', exact: true }).count(), 1, `step ${n}: the Back button is named "Back"`);
+    assert.equal(await phone.getByRole('button', { name: 'Next', exact: true }).count(), 1, `step ${n}: the Next button is named "Next"`);
+    const small = await phone.evaluate(smallTargets);
+    assert.deepEqual(small, [], `step ${n}${theme} at 390 px: controls under 44 px`);
+  }
+  await phone.close();
+
   // The recording reads as recent, whenever it is opened.
   await open(9);
   assert.doesNotMatch(await text('[data-role="gallery"]'), /days? ago|months? ago|years? ago/);

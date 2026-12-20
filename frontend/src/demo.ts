@@ -62,7 +62,10 @@ async function boot(): Promise<void> {
   const last = replay.steps.length - 1;
   const wanted = Number(params.get('step'));
   let step = Number.isInteger(wanted) && wanted >= 1 ? Math.min(wanted, last + 1) - 1 : 0;
-  let playing = params.get('play') !== '0' && step < last;
+  // Autoplay changes the whole page every few seconds: with reduced motion asked for, the replay
+  // waits for Play (or ?play=1).
+  const calm = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let playing = (calm ? params.get('play') === '1' : params.get('play') !== '0') && step < last;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const source = staticSource(replay, () => step);
 
