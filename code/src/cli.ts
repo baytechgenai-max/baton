@@ -624,8 +624,8 @@ async function main(): Promise<void> {
         const root = [captured.root ?? repo, repo];
         const sessions = await findSessions(root);
         const session = await pickSession(sessions, fromSession, repo);
-        // OpenCode's database could not be read here: its sessions were not among those to pick from.
-        if (sessions.unreadable && session.agent !== 'opencode') console.error(`warning: ${sessions.unreadable}`);
+        // OpenCode's database or Cline 4.x's could not be read here: its sessions were not (all) among those to pick from.
+        for (const [agent, why] of Object.entries(sessions.unreadableBy ?? {})) if (agent !== session.agent) console.error(`warning: ${why}`);
         const rec = await readSession(session);
         // The receiving agent: --to, or by default the other of Claude Code and Codex (from Cursor, Gemini CLI, OpenCode, Copilot CLI or Cline: Codex).
         const target = values.to ?? (session.agent === 'codex' ? 'claude-code' : 'codex');

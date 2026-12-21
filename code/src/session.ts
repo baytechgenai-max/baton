@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { clineTaskFile, findClineSessions, parseClineSession, readClineSession } from './cline-session.js';
+import { clineTaskFile, findClineSessionsWith, parseClineSession, readClineSession } from './cline-session.js';
 import { copilotSessionFile, findCopilotSessions, parseCopilotSession, readCopilotSession } from './copilot-session.js';
 import { findOpenCodeSessions, openCodeSessionFile, readOpenCodeSession } from './opencode-session.js';
 
@@ -1136,7 +1136,7 @@ export interface SessionFile {
 }
 
 /** Sessions found for a folder; `unreadable` says what could not be read (OpenCode's database with no SQLite reader here). */
-export type SessionList = SessionFile[] & { unreadable?: string };
+export type SessionList = SessionFile[] & { unreadable?: string; unreadableBy?: Partial<Record<SessionAgent, string>> };
 
 /** Claude Code's config folder: `$CLAUDE_CONFIG_DIR`, else `~/.claude`. */
 export function claudeDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -1432,10 +1432,15 @@ export async function findSessions(root: string | string[], env: NodeJS.ProcessE
   found.push(...opencode.sessions);
   // Copilot CLI: session-state/<id>/events.jsonl, its folder named in workspace.yaml and the log's first line.
   found.push(...(await findCopilotSessions(roots, env)));
-  // Cline: tasks/<id>/ under VS Code's global storage (or ~/.cline/data), the folder named in the task.
-  found.push(...(await findClineSessions(roots, env)));
+  // Cline: tasks/<id>/ under VS Code's global storage (or ~/.cline/data), the folder named in the task, and 4.x's own sessions beside them.
+  const cline = await findClineSessionsWith(roots, env);
+  found.push(...cline.sessions);
   const list: SessionList = found.sort((a, b) => b.modified - a.modified);
   if (opencode.unreadable) list.unreadable = opencode.unreadable;
+  if (cline.unreadable) {
+    list.unreadable = [list.unreadable, cline.unreadable].filter(Boolean).join(' ');
+    list.unreadableBy = { ...(opencode.unreadable ? { opencode: opencode.unreadable } : {}), cline: cline.unreadable };
+  } else if (opencode.unreadable) list.unreadableBy = { opencode: opencode.unreadable };
   return list;
 }
 
@@ -1473,7 +1478,8 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
   const agent = (SESSION_AGENTS as readonly string[]).includes(w) ? (w as SessionAgent) : undefined;
   const pool = agent ? sessions.filter((s) => s.agent === agent) : sessions;
   if (pool.length === 0) {
-    const unreadable = sessions.unreadable && (!agent || agent === 'opencode') ? ` ${sessions.unreadable}` : '';
+    const why = agent ? sessions.unreadableBy?.[agent] : sessions.unreadable;
+    const unreadable = why ? ` ${why}` : '';
     throw new Error(
       `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI or Cline'} session found for ${path.basename(root)}.${unreadable} ` +
         'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode, and the Cline task folders (VS Code globalStorage/saoudrizwan.claude-dev, ~/.cline/data) (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME / BATON_CLINE_DIR); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, or a Gemini CLI .json one>.',

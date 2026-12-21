@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { isSdkMessagesFile, isoMs, readSdkSession, sdkManifestCwd, sdkSessions } from './cline-sdk-store.js';
 import { addCommandFiles, emptyRecord, folderAliases, patchFiles, promptText, questionsIn, span, within } from './session.js';
 import type { FileChange, PlanStep, SessionFile, SessionRecord } from './session.js';
 
@@ -38,8 +39,9 @@ import type { FileChange, PlanStep, SessionFile, SessionRecord } from './session
  *
  * Where: VS Code's `<user data>/User/globalStorage/saoudrizwan.claude-dev` (user data: macOS
  * `~/Library/Application Support/Code`, Linux `$XDG_CONFIG_HOME` or `~/.config` + `/Code`, Windows
- * `%APPDATA%\Code`; also `Code - Insiders`, `VSCodium`, `Cursor`, `Windsurf`), and `~/.cline/data`.
- * `BATON_CLINE_DIR` (ours) replaces all of them, and Cline's `CLINE_DIR` moves the standalone one:
+ * `%APPDATA%\Code`; also `Code - Insiders`, `VSCodium`, `Cursor`, `Windsurf`), and `~/.cline/data`
+ * (`$CLINE_DATA_DIR`, else `$CLINE_DIR/data`). `BATON_CLINE_DIR` (ours) replaces all of them with one
+ * data folder:
  *
  *     <storage>/tasks/<taskId>/api_conversation_history.json   Anthropic messages: what the model asked for and got
  *     <storage>/tasks/<taskId>/ui_messages.json                what the extension showed (with times)
@@ -58,9 +60,19 @@ import type { FileChange, PlanStep, SessionFile, SessionRecord } from './session
  * never ran; a command killed by a signal failed, with no exit code. Prompts: the task and the person's
  * later messages (UI `task` / `user_feedback`). Outputs, file contents and reasoning are never kept.
  *
- * Not read: Cline 4.x's own sessions (`~/.cline/data/sessions`, `db/sessions.db`: a SQLite store of SDK
- * messages in another shape; 4.x lists the folders above as "legacy" tasks), checkpoints, sub-agents
- * (`use_subagents`), MCP tool calls and browser actions.
+ * Cline 4.x keeps its own new sessions elsewhere (`<data>/db/sessions.db`, `<data>/sessions/<id>/`, SDK-shaped
+ * messages): where is in `cline-sdk-store.ts` (tag `v4.1.30`), and what the SDK's tools mean is read by
+ * `ClineSession.sdk` below (`sdk/packages/core/src/extensions/tools/{constants,schemas,definitions}.ts`):
+ * `editor` (a new file when it has no `old_text` and no `insert_line`), `apply_patch`, `run_commands` (one
+ * result per command: `Command exited with code N` is its exit code, a signal or a timeout fails it with no
+ * code, `is_error` or a command that did not start means it never ran, a missing result or a result that
+ * is not per command is "not recorded"), `ask_question` `{ question, options }`. The 4.x SDK has no to-do or
+ * focus-chain tool, so a 4.x session has no plan of its own; a task carried over from 3.x keeps the
+ * `task_progress` of its old calls, and that is read as before. A 4.x session and the 3.x task it carries
+ * over have one id: the 3.x task is not listed beside it.
+ *
+ * Not read: checkpoints, sub-agents of 3.x (`use_subagents`), MCP tool calls and browser actions; a 4.x
+ * session kept under the CLI's `--config <dir>` (nothing in the environment names it).
  */
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v : undefined);
@@ -109,6 +121,107 @@ interface Call {
   turn: number;
   /** The result text, without Cline's `[tool for 'x'] Result:` heading. */
   result?: string;
+  /** 4.x: the input as the model gave it (a string or an array for some tools). */
+  raw?: unknown;
+  /** 4.x: the SDK's tools return one result per file, command or query. */
+  ops?: Op[];
+  /** 4.x: the tool did not run (skipped, unknown, or it threw): `is_error` on the result block. */
+  isError?: boolean;
+}
+
+/** One entry of what an SDK tool returns: `ToolOperationResult` (`core/src/extensions/tools/types.ts`). */
+interface Op {
+  query: string;
+  result: string;
+  error?: string;
+  success: boolean;
+}
+
+const asOps = (value: unknown): Op[] | undefined => {
+  const list = Array.isArray(value) ? value : value && typeof value === 'object' ? [value] : undefined;
+  if (!list || list.length === 0 || !list.every((o) => typeof obj(o).success === 'boolean')) return undefined;
+  return list.map((raw) => {
+    const o = obj(raw);
+    const result = typeof o.result === 'string' ? o.result : o.result === undefined || o.result === null ? '' : JSON.stringify(o.result);
+    return { query: typeof o.query === 'string' ? o.query : '', result, ...(str(o.error) ? { error: String(o.error) } : {}), success: o.success === true };
+  });
+};
+
+/**
+ * A 4.x `tool_result` block's content (`agent-message-codec.ts`, `persisted-tool-result-content.ts`): what a
+ * tool returned is kept as is when it is a string or an array (`read_files`, `run_commands` and
+ * `search_codebase` return an array of `ToolOperationResult`), else as its JSON text (`editor` and
+ * `apply_patch` return one); a task carried over from 3.x keeps its text.
+ */
+function sdkResult(content: unknown): { ops?: Op[]; text: string } {
+  const ops = asOps(content);
+  if (ops) return { ops, text: ops.map((o) => o.error ?? o.result).join('\n') };
+  if (Array.isArray(content)) return sdkResult(blockText(content));
+  if (typeof content !== 'string') return { text: '' };
+  const head = content.trimStart()[0];
+  if (head === '{' || head === '[') {
+    try {
+      const parsed: unknown = JSON.parse(content);
+      const inner = asOps(parsed);
+      if (inner) return { ops: inner, text: inner.map((o) => o.error ?? o.result).join('\n') };
+      if (Array.isArray(parsed) && parsed.every((b) => obj(b).type === 'text')) return { text: blockText(parsed) };
+    } catch {
+      // plain text that starts with a bracket
+    }
+  }
+  return { text: content };
+}
+
+/** The command lines a `run_commands` call names (strings, `{ command, args }`, or a list of them). */
+function commandLines(raw: unknown): string[] {
+  const out: string[] = [];
+  const add = (value: unknown): void => {
+    if (typeof value === 'string') {
+      if (value.trim()) out.push(value);
+    } else if (Array.isArray(value)) value.forEach(add);
+    else {
+      const o = obj(value);
+      if (typeof o.command === 'string' && o.command.trim()) {
+        const args = arr(o.args).filter((a): a is string => typeof a === 'string');
+        out.push(args.length > 0 ? [o.command, ...args.map((a) => (/[\s"]/u.test(a) ? JSON.stringify(a) : a))].join(' ') : o.command);
+      } else if (typeof o.cmd === 'string') out.push(o.cmd);
+      else if (o.commands !== undefined) add(o.commands);
+    }
+  };
+  add(raw);
+  return out;
+}
+
+/** A result's `query` is the command cut to 200 characters: the whole command is in the call. */
+function fullCommand(query: string, given: readonly string[]): string {
+  const cut = query.indexOf(' ... [command truncated:');
+  if (cut < 0) return query;
+  const head = query.slice(0, cut);
+  return given.find((c) => c.startsWith(head)) ?? head;
+}
+
+/** What the person typed in a 4.x user message: its `<user_input>` / `<user_command>` wrapper and `<mode_notice>`s taken off (`shared/src/prompt/format.ts`), or a carried-over `<task>` / `<feedback>`. */
+export function clinePrompt(text: string): string {
+  const between = (source: string, open: RegExp, close: string): string | undefined => {
+    const start = open.exec(source);
+    if (!start) return undefined;
+    const from = start.index + start[0].length;
+    const end = source.indexOf(close, from);
+    return source.slice(from, end < 0 ? undefined : end);
+  };
+  const task = between(text, /<task>\s*/, '</task>') ?? between(text, /<feedback>\s*/, '</feedback>');
+  if (task !== undefined) return task.trim();
+  let rest = text;
+  for (let start = rest.indexOf('<mode_notice>'); start !== -1; start = rest.indexOf('<mode_notice>')) {
+    const end = rest.indexOf('</mode_notice>', start);
+    if (end === -1) break;
+    rest = rest.slice(0, start) + rest.slice(end + '</mode_notice>'.length);
+  }
+  const input = between(rest, /<user_input\b[^>]*>/, '</user_input>');
+  if (input !== undefined) return input.trim();
+  const slash = /<user_command\s+slash="([^"]+)"[^>]*>/.exec(rest);
+  if (slash) return `/${slash[1]} ${(between(rest, /<user_command\b[^>]*>/, '</user_command>') ?? '').trim()}`.trim();
+  return rest.trim();
 }
 
 /** The text of a result block's content: a string or text blocks. */
@@ -184,6 +297,8 @@ export class ClineSession {
   private uiPrompts: string[] = [];
   private progress?: string;
   private apiPrompts: string[] = [];
+  /** 4.x: what the model last said, when nothing followed it (the conversation's last message is its own text). */
+  private tail?: string;
 
   constructor(cwd?: string) {
     if (cwd) this.rec.cwd = this.base = cwd;
@@ -270,6 +385,42 @@ export class ClineSession {
     }
   }
 
+  /**
+   * A 4.x session's messages (`<id>.messages.json`): `tool_use` blocks in assistant messages and their
+   * `tool_result` blocks, matched by id, with the message `ts` (ms) as the time. `person` is false for a
+   * sub-agent's, whose first message is its task, not the person's prompt.
+   */
+  sdk(messages: unknown, person = true): void {
+    const byId = new Map<string, Call>();
+    const list = arr(messages).map(obj);
+    list.forEach((message, index) => {
+      span(this.rec, num(message.ts));
+      const content = typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : arr(message.content).map(obj);
+      for (const block of content) {
+        if (block.type === 'tool_use' && str(block.name)) {
+          const call: Call = { id: str(block.id), name: String(block.name), input: typeof block.input === 'string' ? { input: block.input } : obj(block.input), raw: block.input, turn: index };
+          this.calls.push(call);
+          if (call.id) byId.set(call.id, call);
+        } else if (block.type === 'tool_result') {
+          const call = byId.get(String(block.tool_use_id));
+          if (!call) continue;
+          const { ops, text } = sdkResult(block.content);
+          call.result = text.replace(RESULT_HEAD, '');
+          if (ops) call.ops = ops;
+          if (block.is_error === true) call.isError = true;
+        } else if (person && message.role === 'user' && block.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '' && !RESULT_HEAD.test(block.text)) {
+          const said = clinePrompt(block.text);
+          if (said !== '') this.apiPrompts.push(said);
+        }
+      }
+    });
+    const last = list[list.length - 1];
+    if (person && last?.role === 'assistant') {
+      const blocks = typeof last.content === 'string' ? [{ type: 'text', text: last.content }] : arr(last.content).map(obj);
+      if (!blocks.some((b) => b.type === 'tool_use')) this.tail = blocks.map((b) => (b.type === 'text' ? (str(b.text) ?? '') : '')).join('\n');
+    }
+  }
+
   private file(p: string, change: FileChange): void {
     const file = this.resolve(p);
     const had = this.rec.files.get(file);
@@ -290,17 +441,24 @@ export class ClineSession {
       rec.toolCalls++;
       const { name, input, result } = call;
       // A call with no result did not finish: nothing was written that the record shows.
-      const failed = result === undefined || refused(result);
+      // 4.x: a result per command or file says so itself; `is_error` means the call did not run.
+      const failed = result === undefined || call.isError === true || (call.ops ? call.ops.some((o) => !o.success) : refused(result));
       const progress = str(input.task_progress);
       // The focus chain of a call that ran is Cline's to-do list then; the UI's own message (which also
       // holds what the person edited) is read first.
       if (progress && !failed && this.progress === undefined && focusChain(progress).length > 0) plan = progress;
       // The agent going on with another tool: whatever it asked before was answered (or set aside).
-      if (name !== 'ask_followup_question') asks.length = 0;
-      if (name === 'ask_followup_question') {
+      if (name !== 'ask_followup_question' && name !== 'ask_question') asks.length = 0;
+      if (name === 'ask_followup_question' || name === 'ask_question') {
         const question = str(input.question);
-        if (question) asks.push({ question: question.trim(), open: result === undefined || refused(result) || autoAnswered(result) });
-      } else if (name === 'apply_patch') {
+        if (question) asks.push({ question: question.trim(), open: result === undefined || call.isError === true || refused(result) || autoAnswered(result) });
+      } else if (name === 'editor') {
+        // 4.x `editor { path, old_text?, new_text, insert_line? }`: no `old_text` and no `insert_line` writes a new file.
+        const p = str(input.path) ?? str(input.file_path);
+        const insert = input.insert_line !== undefined && input.insert_line !== null && input.insert_line !== '';
+        if (p && !failed) this.file(p, !insert && typeof input.old_text !== 'string' ? 'created' : 'edited');
+      } else if (name === 'run_commands') this.runCommands(call);
+      else if (name === 'apply_patch') {
         const text = str(input.input) ?? str(input.patch) ?? '';
         if (!failed) for (const f of patchFiles(text)) this.file(f.path, f.change);
       } else if (EDIT.has(name)) {
@@ -314,13 +472,39 @@ export class ClineSession {
     }
     // A last plan_mode_respond or attempt_completion nobody replied to: its questions are open.
     const last = this.calls[this.calls.length - 1];
-    let said = '';
-    if (last && (last.name === 'plan_mode_respond' || last.name === 'attempt_completion') && (last.result === undefined || refused(last.result) || autoAnswered(last.result))) {
+    let said = this.tail ?? '';
+    if (said === '' && last && (last.name === 'plan_mode_respond' || last.name === 'attempt_completion') && (last.result === undefined || refused(last.result) || autoAnswered(last.result))) {
       said = str(last.input.response) ?? str(last.input.result) ?? '';
     }
     rec.questions = [...asks.filter((a) => a.open).map((a) => a.question), ...questionsIn(said)].slice(-5);
     addCommandFiles(rec);
     return rec;
+  }
+
+  /** 4.x `run_commands`: one result per command; the exit code is in the `error` of a failed one (`Command exited with code N`). */
+  private runCommands(call: Call): void {
+    const given = commandLines(call.raw);
+    const entries = call.ops ? call.ops.map((op) => ({ command: fullCommand(op.query, given), op })) : given.map((command) => ({ command, op: undefined }));
+    for (const { command, op } of entries) {
+      if (command.trim() === '') continue;
+      // No result, or one that is not per command: Cline's record does not say how it ended.
+      if (call.result === undefined || (!call.isError && !op)) {
+        this.rec.commands.push({ command, failed: false, unrecorded: true });
+        continue;
+      }
+      // `is_error`: the call was skipped (plan mode refuses a command that writes), unknown, or threw.
+      if (call.isError || !op) continue;
+      if (op.success) {
+        this.rec.commands.push({ command, failed: false });
+        continue;
+      }
+      const error = op.error ?? '';
+      const code = /^Command exited with code (-?\d+)/.exec(error)?.[1];
+      if (code !== undefined) this.rec.commands.push({ command, failed: true, exit: Number(code) });
+      // Killed by a signal, or timed out: it ran and failed, with no exit code.
+      else if (/^Command (?:terminated|timed out)/.test(error)) this.rec.commands.push({ command, failed: true });
+      // `Command failed: Failed to execute command: ...` and the rest: it did not start.
+    }
   }
 
   /** How a command ended: the exit code its result states, or that the record does not say. */
@@ -371,8 +555,8 @@ const EXTENSION_ID = 'saoudrizwan.claude-dev';
 /**
  * Cline's storage folders (each holds `tasks/` and `state/`): `$BATON_CLINE_DIR` (ours, for tests and
  * unusual installs) replaces all of them; else VS Code's, VS Code Insiders', VSCodium's, Cursor's and
- * Windsurf's `User/globalStorage/saoudrizwan.claude-dev`, and the standalone build's `$CLINE_DIR/data`
- * (`~/.cline/data`).
+ * Windsurf's `User/globalStorage/saoudrizwan.claude-dev`, and the data folder Cline's standalone build and
+ * 4.x use: `$CLINE_DATA_DIR`, else `$CLINE_DIR/data` (`~/.cline/data`).
  */
 export function clineStores(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string[] {
   if (env.BATON_CLINE_DIR) return [path.resolve(env.BATON_CLINE_DIR)];
@@ -380,15 +564,16 @@ export function clineStores(env: NodeJS.ProcessEnv = process.env, platform: Node
   const userData =
     platform === 'darwin' ? path.join(home, 'Library', 'Application Support') : platform === 'win32' ? (env.APPDATA ?? path.join(home, 'AppData', 'Roaming')) : (env.XDG_CONFIG_HOME ?? path.join(home, '.config'));
   const stores = ['Code', 'Code - Insiders', 'VSCodium', 'Cursor', 'Windsurf'].map((product) => path.join(userData, product, 'User', 'globalStorage', EXTENSION_ID));
-  stores.push(path.join(env.CLINE_DIR || path.join(home, '.cline'), 'data'));
+  stores.push(env.CLINE_DATA_DIR?.trim() || path.join(env.CLINE_DIR || path.join(home, '.cline'), 'data'));
   return [...new Set(stores.map((s) => path.resolve(s)))];
 }
 
 const API_FILE = 'api_conversation_history.json';
 const UI_FILES = ['ui_messages.json', 'claude_messages.json'];
 
-/** Whether a file is one of a Cline task's records, by name and by its folder (`tasks/<id>/`): its task id. */
+/** Whether a file is one of a Cline task's records, by name and by its folder (`tasks/<id>/`): its task id. A 4.x session's own `<id>/<id>.messages.json` is one too. */
 export async function clineTaskFile(file: string): Promise<{ id: string; cwd?: string } | null> {
+  if (isSdkMessagesFile(file)) return { id: path.basename(path.dirname(file)), cwd: await sdkManifestCwd(file) };
   const name = path.basename(file);
   if (name !== API_FILE && !UI_FILES.includes(name)) return null;
   const dir = path.dirname(file);
@@ -446,7 +631,20 @@ async function historyCwds(store: string): Promise<Map<string, string>> {
   return out;
 }
 
-/** The Cline tasks that ran in `root` or a folder inside it (by the folder the task records), newest first. */
+/**
+ * The Cline tasks and 4.x sessions that ran in `root` or a folder inside it (by the folder each records),
+ * newest first. A 3.x task is left out when a 4.x session has its id (the task, resumed in 4.x).
+ * `unreadable` says 4.x's `sessions.db` is there and could not be read here.
+ */
+export async function findClineSessionsWith(root: string | string[], env: NodeJS.ProcessEnv = process.env): Promise<{ sessions: SessionFile[]; unreadable?: string }> {
+  const roots = folderAliases(root);
+  const legacy = await findClineSessions(root, env);
+  const sdk = await sdkSessions(env, (dir) => roots.some((r) => within(path.resolve(dir), r)));
+  const sessions = [...legacy.filter((s) => !sdk.ids.has(s.id)), ...sdk.sessions.map((s): SessionFile => ({ agent: 'cline', id: s.id, file: s.file, modified: s.modified, cwd: s.cwd }))];
+  return { sessions: sessions.sort((a, b) => b.modified - a.modified), ...(sdk.unreadable ? { unreadable: sdk.unreadable } : {}) };
+}
+
+/** The 3.x Cline tasks (`tasks/<id>/`) that ran in `root` or a folder inside it, newest first. */
 export async function findClineSessions(root: string | string[], env: NodeJS.ProcessEnv = process.env): Promise<SessionFile[]> {
   const roots = folderAliases(root);
   const inside = (dir: string): boolean => roots.some((r) => within(path.resolve(dir), r));
@@ -485,8 +683,32 @@ async function readJson(file: string): Promise<unknown> {
   }
 }
 
-/** Read one Cline task: its API file and its UI file (a task given by either file reads both). */
+/** Read a 4.x session from its `<id>.messages.json`: that, its sub-agents' files and its manifest. */
+async function readSdk(session: SessionFile): Promise<SessionRecord> {
+  const parts = await readSdkSession(session.file);
+  const parser = new ClineSession(session.cwd);
+  parser.sdk(parts.messages);
+  for (const child of parts.children) parser.sdk(child.messages, false);
+  const rec = parser.finish();
+  rec.id ||= session.id;
+  const manifest = parts.manifest;
+  if (manifest) {
+    rec.cwd ??= str(manifest.cwd) ?? str(manifest.workspace_root);
+    span(rec, isoMs(manifest.started_at));
+    span(rec, isoMs(manifest.ended_at));
+    // Nothing the person typed in the messages: the manifest keeps the first prompt.
+    const first = rec.prompts.length === 0 ? str(manifest.prompt) : undefined;
+    const said = first === undefined ? undefined : promptText(clinePrompt(first));
+    if (said !== undefined) rec.prompts.push(said);
+  }
+  span(rec, parts.updated);
+  if (rec.end === undefined) span(rec, session.modified > 0 ? session.modified : undefined);
+  return rec;
+}
+
+/** Read one Cline task: its API file and its UI file (a task given by either file reads both); a 4.x session from its messages file. */
 export async function readClineSession(session: SessionFile): Promise<SessionRecord> {
+  if (isSdkMessagesFile(session.file)) return readSdk(session);
   const dir = path.dirname(session.file);
   const parser = new ClineSession(session.cwd);
   let uiTime: number | undefined;

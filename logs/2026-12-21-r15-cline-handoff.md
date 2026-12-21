@@ -97,3 +97,72 @@ run by Cline itself is `baton resume --agent cline` (the MCP client name `Cline`
   not re-checked against 4.x.
 - Sub-agents (`use_subagents`), MCP and browser calls, checkpoints; plan mode's prose.
 - Not run inside a real Cline; the exact shape of a real `ui_messages.json` is as the source types say.
+
+---
+
+## 2026-12-21 (later): Cline 4.x sessions (branch `r15/baton-cline4`, from `main` 116f824)
+
+`baton handoff --from-session cline` (and the newest-session pick) now also reads the sessions Cline 4.x keeps
+itself, beside the 3.x tasks above. Ported from Vibe Atlas (commit 57faddd, `backend/src/cline-sdk-store.ts`,
+`ClineSession.sdk`, its log `logs/2026-12-21-r14-cline.md`); source cline/cline tag `v4.1.30`, commit 9989d14.
+Cline, VS Code and every other agent were not installed or run; no real session was captured. The fixtures are
+written by hand from the source's types. I re-read `sdk/packages/core/src/extensions/tools/{constants,schemas,definitions}.ts`
+at that tag for the one thing Atlas did not cover, `ask_question`.
+
+### What 4.x stores
+- Folders: `$CLINE_DATA_DIR`, else `$CLINE_DIR/data` (`~/.cline/data`); database folder `$CLINE_DB_DATA_DIR`,
+  else `<data>/db`; sessions folder `$CLINE_SESSION_DATA_DIR`, else `<data>/sessions`. The CLI's `--config <dir>` is
+  set inside its process: those sessions are not found.
+- `<db>/sessions.db`, table `sessions` (`session_id`, `cwd`, `workspace_root`, `parent_session_id`, `is_subagent`,
+  `messages_path`, ISO `started_at` / `ended_at` / `updated_at`), WAL. Files in `<sessions>/<id>/`: `<id>.json`
+  (manifest), `<id>.messages.json` (`{ version, updated_at, messages }` or a bare array), sub-agents'
+  `<agentId>.messages.json`.
+- Tools (`constants.ts`): `read_files`, `search_codebase`, `run_commands`, `fetch_web_content`, `apply_patch`,
+  `editor`, `skills`, `ask_question`, `submit_and_exit`. There is no to-do or focus-chain tool.
+
+### What the brief now does with it
+- Plan: none of its own. A 4.x session has no focus chain in the source, so none is invented. A task begun in 3.x and
+  resumed in 4.x carries its old messages, and their `task_progress` is read as before (plan from "the Cline focus
+  chain").
+- Files: `editor` (no `old_text` and no `insert_line` and it succeeded = created, else edited), `apply_patch`
+  (Codex's envelope); a call whose result says `success: false` or `is_error` changed nothing. Sub-agents'
+  conversation files beside the session are read with it.
+- Commands: `run_commands` returns one result per command. `Command exited with code N` is that command's exit
+  code; a signal or a timeout fails it with no code; `is_error` on the result (plan mode refuses a writing command)
+  or `Command failed: ...` (did not start) means it never ran and is left out; no result, or a result that is not
+  one per command, is "outcome not recorded by Cline". A command cut to 200 characters in the result is restored from
+  the call.
+- Open questions: an `ask_question` `{ question, options }` with no result, `is_error`, or nothing after it; and
+  question sentences in a conversation's last message when it is the model's own text with no reply.
+- Prompts: user text blocks with `<user_input>` / `<user_command>` / `<mode_notice>` wrappers taken off (a carried-over
+  `<task>` / `<feedback>` too); the manifest's `prompt` when the messages hold none.
+- Listing: `findSessions` merges 3.x tasks and 4.x sessions by the folder each records (`cwd` or `workspace_root`,
+  the folder or one inside it), newest first; a 3.x task is dropped when a 4.x session has its id. A 4.x session
+  is read by `<id>/<id>.messages.json`, which `--from-session FILE` also takes (the manifest beside it names the folder).
+- Database: read through the existing `code/src/sqlite-read.ts` (immutable first, nothing left beside it; checked
+  here for `node:sqlite`, the `sqlite3` command and, on macOS, `/usr/bin/sqlite3`). With no SQLite reader, or a
+  database that does not open, the sessions that have a manifest file are still listed and
+  `SessionList.unreadable` / `unreadableBy.cline` say so (the CLI warns; `pickSession` adds it to "No Cline session
+  found"). `unreadableBy` is new: before, only OpenCode's message existed.
+
+### Code
+- `code/src/cline-sdk-store.ts` (new): where the data is, listing, reading one session.
+- `code/src/cline-session.ts`: `ClineSession.sdk`, `findClineSessionsWith`, `clineTaskFile` and `readClineSession`
+  take a 4.x messages file, `clineStores` honours `$CLINE_DATA_DIR`; `session.ts`, `cli.ts`: the list carries `unreadableBy`.
+- `BATON_CLINE_DIR` (ours) is now a data folder with `db/`, `sessions/` and `tasks/` under it, and no `CLINE_*`
+  variable is read then. `code/scripts/run-tests.mjs` also unsets `CLINE_DATA_DIR`, `CLINE_DB_DATA_DIR` and
+  `CLINE_SESSION_DATA_DIR`; no test reads the real `~/.cline`.
+
+### Checks
+- `npm test -w code` on Node 20.19: 227 pass, 0 fail, 1 skip (baseline 220 pass + 1 skip; 7 new in
+  `code/test/cline-sdk-session.test.ts`, fixtures in `code/test/cline-sdk-fixtures.ts`, the database written with the
+  existing `sqliteWriter`). `npm run typecheck -w code` clean. `npm run try` passes (its Cline steps are the 3.x ones).
+- Expected paths are built with `path`; no CRLF assumptions. Run in a copy under `~/.cache/vibe-r15/baton-cline4`
+  (`npm ci` there).
+
+### Not covered
+- A `--config <dir>` session; checkpoints; MCP, browser and `fetch_web_content` calls; team tasks beyond their
+  messages file; sub-agents counted only by the files beside the root's (at most 50).
+- Not seen on a real install: shapes follow the source, and the `ask_question` result is read as "an answer" for any
+  string (a skipped question is not told apart).
+- `try-handoff` has no 4.x step; `--from-session` takes the messages file, not the session's folder.
