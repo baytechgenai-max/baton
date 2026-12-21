@@ -41,19 +41,25 @@ const HELP = [
   '  join <invite-url>      join a space someone invited you to [--pin sha256:...] for a `baton up --tls` hub',
   '  whoami                 show the space, your identity and its members',
   '  mcp-config             print the MCP client config snippet for this machine',
-  '                         [--client claude-code|claude-desktop|codex|cursor|vscode|gemini|opencode|copilot|cline] [--agent NAME]',
+  '                         [--client claude-code|claude-desktop|codex|cursor|vscode|gemini|opencode|copilot|cline|roo|kilo] [--agent NAME]',
   '                         [--remote https://host/mcp]',
   '                         --write: add it to that client\'s own config file (shows the change and asks;',
   '                         [-y, --yes] without asking; a backup is kept; only the baton entry changes);',
   '                         --remove: take it out again. [--global] claude-code\'s user scope (~/.claude.json),',
   '                         cursor\'s ~/.cursor/mcp.json, opencode\'s ~/.config/opencode/opencode.json (like',
-  '                         cursor, opencode writes the project\'s opencode.json without --global)',
+  '                         cursor, opencode writes the project\'s opencode.json without --global), roo\'s',
+  '                         mcp_settings.json in an editor\'s Roo storage (without --global: the project\'s',
+  '                         .roo/mcp.json), kilo\'s ~/.config/kilo/kilo.json (without --global: the project\'s',
+  '                         kilo.json, or the .kilo/kilo.jsonc, kilo.jsonc... it has)',
   '                         [--vscode-file root] vscode: the project\'s .mcp.json instead of .vscode/mcp.json',
   '                         (VS Code\'s docs deprecate that one, removal February 2027); off by default',
   '                         [--editor shared|code|insiders|vscodium|cursor|windsurf] cline: which settings file',
   '                         (shared: the one Cline 4.x reads, ~/.cline/data/settings/; the others: Cline 3.x\'s file',
   '                         in that editor\'s storage); default: the shared file if it exists, else the first older',
   '                         one that exists, else the shared one. Cline does not draw the gallery: tools answer in text',
+  '                         roo with --global: --editor code|insiders|vscodium|cursor|windsurf picks the editor of',
+  '                         Roo\'s storage, else the first that has a file. Neither Roo Code nor Kilo Code draws',
+  '                         the gallery: tools answer in text',
   '',
   'Handoffs that carry code',
   '  With no hub set up (or with --local), a handoff stays in the repository, in .git/baton/: never',
@@ -414,7 +420,7 @@ export function joinNextSteps(waiting: { artifacts: ArtifactMeta[]; total: numbe
   } else if (waiting) {
     out.push('Nothing is waiting for you yet. `baton inbox --wait 30` waits for the next handoff; `baton watch` follows the space.');
   }
-  out.push('Connect your agent to this space:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline)');
+  out.push('Connect your agent to this space:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo)');
   return out;
 }
 
@@ -565,7 +571,7 @@ async function main(): Promise<void> {
                 ? [`  ${p}:`, `    ${joins[p]!.cli}`]
                 : [`  ${p}, Claude Code with nothing to install:`, `    ${joins[p]!.claudeCode}`, `  ${p}, Baton CLI:`, `    ${joins[p]!.cli}`],
             ),
-            t ? '  then each agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline)' : '  Codex and other clients: baton mcp-config --client codex --write (or claude-desktop, cursor, vscode, gemini, opencode, copilot) after `baton join`, or `baton up --for NAME` for one person\'s full snippets.',
+            t ? '  then each agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo)' : '  Codex and other clients: baton mcp-config --client codex --write (or claude-desktop, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo) after `baton join`, or `baton up --for NAME` for one person\'s full snippets.',
             '',
             `Browser${t ? ' (it warns that it does not know the certificate: continue only if the SHA-256 fingerprint it shows is the one above)' : ', nothing to install'}:`,
             `    ${state.invite}`,
@@ -592,7 +598,7 @@ async function main(): Promise<void> {
             '',
             `Give this line to ${who} (it grants write access; their baton accepts only this hub's certificate):`,
             `    ${join.cli}`,
-            `  then their agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline)`,
+            `  then their agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo)`,
             '',
             'Browser (it warns that it does not know the certificate: continue only if the SHA-256 fingerprint it shows is the one above):',
             `    ${state.invite}`,
@@ -834,7 +840,7 @@ async function main(): Promise<void> {
           `  ${made.read_invite_url}`,
           '',
           'On another machine: baton join <invite-url>',
-          'Connect your agent on this machine:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline)',
+          'Connect your agent on this machine:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo)',
           ...(isLoopbackUrl(made.invite_url)
             ? ['', 'Note: this link names a loopback address, so it only works on this machine. To invite another machine, run `baton up` (hub on the LAN) or set BATON_PUBLIC_URL on the hub.']
             : []),
@@ -900,7 +906,7 @@ async function main(): Promise<void> {
       const entry = fileURLToPath(new URL('./mcp.js', import.meta.url));
       const target = values.client ?? 'claude-code';
       if (!isClient(target)) {
-        throw new Error(`Unknown --client "${target}". Use claude-code, claude-desktop, codex, cursor, vscode, gemini, opencode, copilot or cline.`);
+        throw new Error(`Unknown --client "${target}". Use claude-code, claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo or kilo.`);
       }
       // The agent label defaults to the client, so handoffs can be addressed to it by name.
       const agent = values.agent ?? target;
@@ -911,7 +917,9 @@ async function main(): Promise<void> {
       }
       if (values.editor !== undefined) {
         if (!(CLINE_EDITORS as readonly string[]).includes(values.editor)) throw new Error("--editor needs shared (the file Cline 4.x, its CLI and JetBrains share), code, insiders, vscodium, cursor or windsurf (Cline 3.x's file in that editor).");
-        if (target !== 'cline') throw new Error('--editor is for --client cline only.');
+        if (target !== 'cline' && target !== 'roo') throw new Error('--editor is for --client cline or roo only (roo with --global).');
+        if (target === 'roo' && values.editor === 'shared') throw new Error("--editor shared is Cline's own file; Roo Code's is in an editor's storage: code, insiders, vscodium, cursor or windsurf.");
+        if (target === 'roo' && !values.global) throw new Error("--editor picks the editor of Roo Code's user file: use it with --global (the project's .roo/mcp.json has none).");
         if (!values.write && !values.remove) throw new Error('--editor goes with --write or --remove.');
       }
       if (values.write || values.remove) {
@@ -987,6 +995,16 @@ async function main(): Promise<void> {
         console.log(JSON.stringify({ mcpServers: { baton: entryFor('cline', { mcp: entry, agent, node: 'node', nodeAbsolute: process.execPath, project: process.cwd(), platform: process.platform }) } }, null, 2));
         const file = configFile('cline', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env, editor: 'shared' });
         console.error(`Merge this into "mcpServers" in ${file} (the file Cline 4.x reads; Cline 3.x reads ${clineShownFile(process.platform)}: --write --editor code picks that one); or run this again with --write. Cline's chat does not draw Baton's gallery: the tools answer in text.`);
+      } else if (target === 'roo') {
+        // Roo Code's extension host may not see the shell's PATH: this Node by its absolute path. The token is never in the entry.
+        console.log(JSON.stringify({ mcpServers: { baton: entryFor('roo', { mcp: entry, agent, node: 'node', nodeAbsolute: process.execPath, project: process.cwd(), platform: process.platform }) } }, null, 2));
+        const file = configFile('roo', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env });
+        console.error(`Merge this into "mcpServers" in ${file} (or mcp_settings.json in Roo's storage for every project: run this again with --write --global); or run this again with --write. Roo Code's chat does not draw Baton's gallery: the tools answer in text.`);
+      } else if (target === 'kilo') {
+        // Kilo Code is OpenCode's fork: its config is OpenCode's (key mcp, one command array). The token is never in the entry.
+        console.log(JSON.stringify({ mcp: { baton: entryFor('kilo', { mcp: entry, agent, node: 'node', nodeAbsolute: process.execPath, project: process.cwd(), platform: process.platform }) } }, null, 2));
+        const file = configFile('kilo', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env });
+        console.error(`Merge this into "mcp" in ${file} (or .kilo/kilo.jsonc), or ~/.config/kilo/kilo.json for all projects; or run this again with --write [--global]. Kilo Code does not draw Baton's gallery: the tools answer in text.`);
       } else if (target === 'gemini') {
         console.log(JSON.stringify({ mcpServers: { baton: { command: 'node', args } } }, null, 2));
         console.error(`Merge this into ${configFile('gemini', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env })}; or run this again with --write`);

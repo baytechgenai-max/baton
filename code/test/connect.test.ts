@@ -18,6 +18,7 @@ import {
   openCodeServersEntry,
   planJson,
   removeJson,
+  rooFiles,
   sameEntry,
   runConnect,
   scanToml,
@@ -25,6 +26,7 @@ import {
   type Client,
   type ClineEditor,
   type ConnectInput,
+  type RooEditor,
 } from '../src/connect.js';
 import { programArgs } from './entry.js';
 
@@ -73,7 +75,7 @@ interface RunOptions {
   confirm?: ((q: string) => Promise<boolean>) | null;
   global?: boolean;
   vscodeFile?: 'root' | 'vscode';
-  /** Cline: which settings file. */
+  /** Cline: which settings file. Roo Code with global: which editor's storage. */
   editor?: ClineEditor;
   /** Replaces the sandbox's environment (Cline's CLINE_* variables). */
   env?: Record<string, string | undefined>;
@@ -104,6 +106,7 @@ async function run(s: Sandbox, client: Client, action: 'write' | 'remove', o: Ru
 }
 
 const fileOf = (s: Sandbox, client: Client, global = false) => configFile(client, s.input, { home: s.home, env: s.env, global });
+const rooFile = (s: Sandbox, editor?: RooEditor) => configFile('roo', s.input, { home: s.home, env: s.env, global: true, ...(editor ? { editor } : {}) });
 const clineFile = (s: Sandbox, editor?: ClineEditor) => configFile('cline', s.input, { home: s.home, env: s.env, ...(editor ? { editor } : {}) });
 const backups = (file: string) => (existsSync(path.dirname(file)) ? readdirSync(path.dirname(file)).filter((f) => f.startsWith(`${path.basename(file)}.baton-`) && f.endsWith('.bak')) : []);
 const put = (file: string, text: string) => {
@@ -119,7 +122,7 @@ function servers(client: Client, text: string): Record<string, unknown> {
     return out;
   }
   const parsed = JSON.parse(blankTrailingCommas(blankJsonComments(text))) as Record<string, Record<string, unknown>>;
-  return parsed[client === 'vscode' ? 'servers' : client === 'opencode' ? 'mcp' : 'mcpServers'] ?? {};
+  return parsed[client === 'vscode' ? 'servers' : client === 'opencode' || client === 'kilo' ? 'mcp' : 'mcpServers'] ?? {};
 }
 
 /** A file with another server, comments where the client allows them, odd indentation, and optionally a stale baton entry. */
@@ -132,7 +135,8 @@ function fixture(client: Client, stale: boolean): { text: string; keep: string[]
         keep: ['model = "gpt-5"', '# my servers', '[mcp_servers.other]\ncommand = "other-server"\nargs = ["--flag"]'],
       };
     case 'opencode':
-      // JSONC as OpenCode writes it: trailing commas, comments, a $schema.
+    case 'kilo':
+      // JSONC as OpenCode (and Kilo) write it: trailing commas, comments, a $schema.
       return {
         text: `{\n    "$schema": "https://opencode.ai/config.json",\n    // kept: a comment at the top\n    "mcp": {\n        "other": { "type": "local", "command": ["other-server", "--flag"], }, /* kept: inline */\n${stale ? `        "baton": { "type": "local", "command": ["node", ${old}], "enabled": true },\n` : ''}    },\n}\n`,
         keep: ['    // kept: a comment at the top', '    "$schema": "https://opencode.ai/config.json",', '        "other": { "type": "local", "command": ["other-server", "--flag"], }, /* kept: inline */\n'],
@@ -651,6 +655,252 @@ test('cline: the environment variables Cline reads move the file', async () => {
   assert.ok(!existsSync(clineFile(s, 'shared')));
 });
 
+test("roo: the project's .roo/mcp.json, or mcp_settings.json in an editor's globalStorage; the first editor that has one", () => {
+  const posix = { platform: 'linux' as const, project: '/p' };
+  const mac = { platform: 'darwin' as const, project: '/p' };
+  const win = { platform: 'win32' as const, project: 'C:\\p' };
+  const options = { home: '/home/ana', env: {} };
+  const under = (folder: string) => `${folder}/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json`;
+  const global = { ...options, global: true };
+  assert.equal(configFile('roo', posix, options), '/p/.roo/mcp.json');
+  // No file anywhere: VS Code's.
+  assert.equal(configFile('roo', posix, global), under('/home/ana/.config/Code'));
+  assert.equal(configFile('roo', mac, global), under('/home/ana/Library/Application Support/Code'));
+  for (const [editor, folder] of [['code', 'Code'], ['insiders', 'Code - Insiders'], ['vscodium', 'VSCodium'], ['cursor', 'Cursor'], ['windsurf', 'Windsurf']] as const) {
+    assert.equal(configFile('roo', posix, { ...global, editor }), under(`/home/ana/.config/${folder}`));
+  }
+  assert.equal(configFile('roo', posix, { home: '/home/ana', env: { XDG_CONFIG_HOME: '/srv/xdg' }, global: true }), under('/srv/xdg/Code'));
+  assert.equal(configFile('roo', posix, { home: '/home/ana', env: { XDG_CONFIG_HOME: 'rel' }, global: true }), under('/home/ana/.config/Code'));
+  const has = (...files: string[]) => ({ ...global, exists: (file: string) => files.includes(file) });
+  const cursor = under('/home/ana/.config/Cursor');
+  const insiders = under('/home/ana/.config/Code - Insiders');
+  assert.equal(configFile('roo', posix, has(cursor)), cursor);
+  assert.equal(configFile('roo', posix, has(cursor, insiders)), insiders);
+  assert.equal(configFile('roo', posix, { ...has(cursor), editor: 'vscodium' }), under('/home/ana/.config/VSCodium'));
+  // The project file does not move with the editor, nor with what exists.
+  assert.equal(configFile('roo', posix, { ...options, editor: 'cursor', exists: () => true }), '/p/.roo/mcp.json');
+  assert.equal(rooFiles(path.posix, 'linux', '/home/ana', {}).windsurf, under('/home/ana/.config/Windsurf'));
+  // Windows.
+  assert.equal(configFile('roo', win, { home: 'C:\\Users\\Ana Li', env: {} }), 'C:\\p\\.roo\\mcp.json');
+  assert.equal(configFile('roo', win, { home: 'C:\\Users\\Ana Li', env: {}, global: true }), 'C:\\Users\\Ana Li\\AppData\\Roaming\\Code\\User\\globalStorage\\rooveterinaryinc.roo-cline\\settings\\mcp_settings.json');
+  assert.equal(configFile('roo', win, { home: 'C:\\Users\\Ana Li', env: { APPDATA: 'D:\\Roaming' }, global: true, editor: 'cursor' }), 'D:\\Roaming\\Cursor\\User\\globalStorage\\rooveterinaryinc.roo-cline\\settings\\mcp_settings.json');
+});
+
+test('kilo: the file kilo mcp add would pick (.kilo, .kilocode, the folder; kilo before opencode, jsonc before json); the XDG folder or $KILO_CONFIG_DIR for --global', () => {
+  const posix = { platform: 'linux' as const, project: '/p' };
+  const win = { platform: 'win32' as const, project: 'C:\\p' };
+  const has = (...files: string[]) => ({ home: '/home/ana', env: {}, exists: (file: string) => files.includes(file) });
+  const options = { home: '/home/ana', env: {} };
+  assert.equal(configFile('kilo', posix, options), '/p/kilo.json');
+  assert.equal(configFile('kilo', posix, has('/p/kilo.jsonc')), '/p/kilo.jsonc');
+  assert.equal(configFile('kilo', posix, has('/p/kilo.jsonc', '/p/kilo.json')), '/p/kilo.jsonc');
+  assert.equal(configFile('kilo', posix, has('/p/opencode.json', '/p/kilo.json')), '/p/kilo.json');
+  assert.equal(configFile('kilo', posix, has('/p/opencode.jsonc')), '/p/opencode.jsonc');
+  assert.equal(configFile('kilo', posix, has('/p/kilo.json', '/p/.kilo/kilo.jsonc')), '/p/.kilo/kilo.jsonc');
+  assert.equal(configFile('kilo', posix, has('/p/kilo.json', '/p/.kilocode/kilo.json')), '/p/.kilocode/kilo.json');
+  assert.equal(configFile('kilo', posix, has('/p/.kilocode/kilo.json', '/p/.kilo/opencode.json')), '/p/.kilo/opencode.json');
+  // --global: the four names in the user folder only; the project's files do not count.
+  assert.equal(configFile('kilo', posix, { ...options, global: true }), '/home/ana/.config/kilo/kilo.json');
+  assert.equal(configFile('kilo', posix, { ...has('/home/ana/.config/kilo/kilo.jsonc'), global: true }), '/home/ana/.config/kilo/kilo.jsonc');
+  assert.equal(configFile('kilo', posix, { ...has('/p/kilo.jsonc', '/home/ana/.config/kilo/.kilo/kilo.jsonc'), global: true }), '/home/ana/.config/kilo/kilo.json');
+  assert.equal(configFile('kilo', { ...posix, platform: 'darwin' }, { ...options, global: true }), '/home/ana/.config/kilo/kilo.json');
+  assert.equal(configFile('kilo', posix, { home: '/home/ana', env: { XDG_CONFIG_HOME: '/srv/xdg' }, global: true }), '/srv/xdg/kilo/kilo.json');
+  assert.equal(configFile('kilo', posix, { home: '/home/ana', env: { XDG_CONFIG_HOME: '/srv/xdg', KILO_CONFIG_DIR: '/srv/kc' }, global: true }), '/srv/kc/kilo.json');
+  assert.equal(configFile('kilo', posix, { home: '/home/ana', env: { KILO_CONFIG_DIR: '' }, global: true }), '/home/ana/.config/kilo/kilo.json');
+  assert.equal(configFile('kilo', posix, { home: '/home/ana', env: { KILO_CONFIG_DIR: '/srv/kc' } }), '/p/kilo.json', 'the project file does not move');
+  // Windows keeps the XDG layout too.
+  assert.equal(configFile('kilo', win, { home: 'C:\\Users\\Ana Li', env: {} }), 'C:\\p\\kilo.json');
+  assert.equal(configFile('kilo', win, { home: 'C:\\Users\\Ana Li', env: {}, global: true }), 'C:\\Users\\Ana Li\\.config\\kilo\\kilo.json');
+  assert.equal(configFile('kilo', win, { home: 'C:\\Users\\Ana Li', env: { KILO_CONFIG_DIR: 'D:\\kc' }, global: true }), 'D:\\kc\\kilo.json');
+});
+
+test("roo and kilo: the entries are Cline's and OpenCode's with this Node by its absolute path and the label roo / kilo; no --root, the token is never in them", () => {
+  const input: ConnectInput = { mcp: '/c/code/dist/mcp.js', agent: 'roo', node: 'node', nodeAbsolute: '/n/bin/node', project: '/p', platform: 'darwin' };
+  assert.deepEqual(entryFor('roo', input), { type: 'stdio', command: '/n/bin/node', args: ['/c/code/dist/mcp.js', '--agent', 'roo'] });
+  assert.deepEqual(entryFor('kilo', { ...input, agent: 'kilo' }), { type: 'local', command: ['/n/bin/node', '/c/code/dist/mcp.js', '--agent', 'kilo'], enabled: true });
+  assert.ok(!JSON.stringify([entryFor('roo', input), entryFor('kilo', input)]).includes('bt_'));
+});
+
+test('roo: the project\'s .roo/mcp.json by default; the reply says the gallery does not draw, that the file wins over the global one, what Roo asks, and the entry has no token', async () => {
+  const s = sandbox('roo');
+  const file = fileOf(s, 'roo');
+  assert.equal(file, path.join(s.project, '.roo', 'mcp.json'));
+  const { code, out } = await run(s, 'roo', 'write');
+  assert.equal(code, 0, out);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { mcpServers: { baton: entryFor('roo', s.input) } });
+  assert.deepEqual((servers('roo', readFileSync(file, 'utf8')).baton as { args: string[] }).args.slice(1), ['--agent', 'roo']);
+  assert.ok(!/bt_|token/i.test(readFileSync(file, 'utf8')), 'no token in the file');
+  assert.ok(out.includes(file));
+  assert.match(out, /The entry holds no token/);
+  assert.match(out, /as agent "roo"/);
+  assert.match(out, /Edit Project MCP/);
+  assert.match(out, /wins over the global file/);
+  assert.match(out, /does not draw MCP Apps views/);
+  assert.match(out, /the tools still answer in text/);
+  assert.match(out, /alwaysAllow/);
+  assert.ok(!existsSync(rooFile(s)), 'no global file was made');
+});
+
+test("roo --global: mcp_settings.json in VS Code's storage; the first editor that has one; --editor decides; other copies are named", async () => {
+  const s = sandbox('roo');
+  const global = { global: true };
+  // No file anywhere: VS Code's, said so.
+  let r = await run(s, 'roo', 'write', global);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /No Roo Code settings file was found/);
+  assert.match(r.out, /global settings file in VS Code's storage/);
+  assert.ok(rooFile(s, 'code').includes(path.join('globalStorage', 'rooveterinaryinc.roo-cline', 'settings', 'mcp_settings.json')));
+  assert.deepEqual(JSON.parse(readFileSync(rooFile(s, 'code'), 'utf8')), { mcpServers: { baton: entryFor('roo', s.input) } });
+  assert.ok(!existsSync(fileOf(s, 'roo')), 'the project file was not made');
+  // Cursor and Insiders have a file; the first that exists is written, the other is named.
+  rmSync(rooFile(s, 'code'));
+  put(rooFile(s, 'cursor'), '{\n  "mcpServers": {}\n}\n');
+  put(rooFile(s, 'insiders'), '{\n  "mcpServers": {}\n}\n');
+  r = await run(s, 'roo', 'write', global);
+  assert.equal(r.code, 0, r.out);
+  assert.doesNotMatch(r.out, /No Roo Code settings file/);
+  assert.equal((servers('roo', readFileSync(rooFile(s, 'insiders'), 'utf8')).baton as { type: string }).type, 'stdio');
+  assert.ok(!existsSync(rooFile(s, 'code')));
+  assert.match(r.out, /VS Code Insiders's storage/);
+  assert.ok(r.out.includes(`${rooFile(s, 'cursor')} exists too: run this again with --editor cursor`), r.out);
+  assert.match(r.out, /roo-cline\.customStoragePath/);
+  // --editor decides, whatever exists.
+  r = await run(s, 'roo', 'write', { ...global, editor: 'cursor' });
+  assert.equal(r.code, 0, r.out);
+  assert.ok(readFileSync(rooFile(s, 'cursor'), 'utf8').includes('baton'));
+  // --remove finds the entry where it is, and names the other copy.
+  r = await run(s, 'roo', 'remove', global);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(!readFileSync(rooFile(s, 'insiders'), 'utf8').includes('baton'));
+  assert.ok(r.out.includes(`${rooFile(s, 'cursor')} has a baton entry too: run this again with --editor cursor`), r.out);
+  assert.equal((await run(s, 'roo', 'remove', global)).code, 0);
+  assert.equal(readFileSync(rooFile(s, 'cursor'), 'utf8'), '{\n  "mcpServers": {}\n}\n');
+  // --editor shared is Cline's, not Roo's.
+  r = await run(s, 'roo', 'write', { ...global, editor: 'shared' });
+  assert.equal(r.code, 1);
+  assert.match(r.out, /Cline's own file/);
+});
+
+test("roo: disabled, alwaysAllow, timeout, watchPaths and disabledTools are the user's: not a difference, kept on update; cwd and another transport are stale", async () => {
+  const s = sandbox('roo');
+  const file = fileOf(s, 'roo');
+  const base = entryFor('roo', s.input);
+  const mine = { disabled: false, alwaysAllow: ['baton_whoami'], timeout: 120, watchPaths: ['/x'], disabledTools: ['other'] };
+  const text = `${JSON.stringify({ mcpServers: { baton: { ...base, ...mine } } }, null, 2)}\n`;
+  put(file, text);
+  let r = await run(s, 'roo', 'write');
+  assert.match(r.out, /nothing to change/);
+  assert.equal(readFileSync(file, 'utf8'), text);
+  // Roo reads a missing type as stdio when there is a command.
+  put(file, `${JSON.stringify({ mcpServers: { baton: { command: base.command, args: base.args, ...mine } } }, null, 2)}\n`);
+  r = await run(s, 'roo', 'write');
+  assert.match(r.out, /nothing to change/);
+  // The clone moved: the command changes, the user's keys stay.
+  put(file, text);
+  const moved: ConnectInput = { ...s.input, mcp: path.join(s.root, 'moved', 'mcp.js') };
+  r = await run(s, 'roo', 'write', { input: moved });
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(servers('roo', readFileSync(file, 'utf8')).baton, { ...entryFor('roo', moved), ...mine });
+  assert.equal(backups(file).length, 1);
+  // A cwd (the global entry relies on Roo's default) or another transport is not ours.
+  for (const stale of [{ ...base, cwd: '/elsewhere' }, { type: 'streamable-http', url: 'https://example.com/mcp' }]) {
+    put(file, JSON.stringify({ mcpServers: { baton: stale } }));
+    r = await run(s, 'roo', 'write');
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(servers('roo', readFileSync(file, 'utf8')).baton, base);
+  }
+  // A file with no mcpServers gets the key, and --remove leaves an empty one.
+  put(file, '{\n  "other": 1\n}\n');
+  assert.equal((await run(s, 'roo', 'write')).code, 0);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { other: 1, mcpServers: { baton: base } });
+  assert.equal((await run(s, 'roo', 'remove')).code, 0);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { other: 1, mcpServers: {} });
+});
+
+test('roo reads strict JSON: comments are refused and the file left alone; so is a path Roo would expand (${env:...}, ${workspaceFolder})', async () => {
+  const s = sandbox('roo');
+  const file = fileOf(s, 'roo');
+  const commented = '{\n  // mine\n  "mcpServers": {}\n}\n';
+  put(file, commented);
+  let r = await run(s, 'roo', 'write');
+  assert.equal(r.code, 1);
+  assert.match(r.out, /not valid JSON/);
+  assert.equal(readFileSync(file, 'utf8'), commented);
+  rmSync(file);
+  for (const mcp of ['/opt/${env:HOME}/baton/mcp.js', '/opt/${workspaceFolder}/baton/mcp.js']) {
+    r = await run(s, 'roo', 'write', { input: { ...s.input, mcp } });
+    assert.equal(r.code, 1);
+    assert.match(r.out, /Roo Code reads \${env:NAME} and \${workspaceFolder}/);
+    assert.match(r.out, /Nothing changed/);
+    assert.ok(!existsSync(file));
+  }
+  // A plain $ is not Roo's syntax.
+  assert.equal((await run(s, 'roo', 'write', { input: { ...s.input, mcp: '/opt/$HOME/baton/mcp.js' } })).code, 0);
+});
+
+test("kilo: the project's kilo.json, or the file it already has; the reply says the gallery does not draw and how to check; the entry has no token", async () => {
+  const s = sandbox('kilo');
+  let r = await run(s, 'kilo', 'write');
+  assert.equal(r.code, 0, r.out);
+  const first = fileOf(s, 'kilo');
+  assert.equal(first, path.join(s.project, 'kilo.json'));
+  assert.deepEqual(JSON.parse(readFileSync(first, 'utf8')), { mcp: { baton: entryFor('kilo', s.input) } });
+  assert.ok(!/bt_|token/i.test(readFileSync(first, 'utf8')), 'no token in the file');
+  assert.match(r.out, /as agent "kilo"/);
+  assert.match(r.out, /kilo mcp list/);
+  assert.match(r.out, /does not draw MCP Apps views/);
+  assert.match(r.out, /the tools still answer in text/);
+  // An existing .kilo/kilo.jsonc is the file kilo mcp add would use: comments and trailing commas stay.
+  rmSync(first);
+  const jsonc = path.join(s.project, '.kilo', 'kilo.jsonc');
+  const text = '{\n  // mine\n  "mcp": {\n    "github": { "type": "local", "command": ["gh-mcp"], },\n  },\n}\n';
+  put(jsonc, text);
+  r = await run(s, 'kilo', 'write');
+  assert.equal(r.code, 0, r.out);
+  assert.ok(r.out.includes(jsonc), r.out);
+  assert.ok(!existsSync(path.join(s.project, 'kilo.json')));
+  const after = readFileSync(jsonc, 'utf8');
+  assert.ok(after.includes('// mine'));
+  assert.equal((servers('kilo', after).baton as { enabled: boolean }).enabled, true);
+  // --remove finds the file that has the entry, even when kilo mcp add would pick another one first.
+  put(path.join(s.project, 'kilo.jsonc'), '{}\n');
+  r = await run(s, 'kilo', 'remove');
+  assert.equal(r.code, 0, r.out);
+  assert.equal(readFileSync(jsonc, 'utf8'), text);
+  assert.equal(readFileSync(path.join(s.project, 'kilo.jsonc'), 'utf8'), '{}\n');
+});
+
+test('kilo --global: kilo.json in $XDG_CONFIG_HOME/kilo or $KILO_CONFIG_DIR; a user-set timeout is kept, a switched-off entry is switched on', async () => {
+  const s = sandbox('kilo');
+  const dir = path.join(s.env.XDG_CONFIG_HOME, 'kilo');
+  assert.equal((await run(s, 'kilo', 'write', { global: true })).code, 0);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'kilo.json'), 'utf8')), { mcp: { baton: entryFor('kilo', s.input) } });
+  assert.ok(!existsSync(fileOf(s, 'kilo')), 'the project file was not made');
+  const other = path.join(s.root, 'kilo-profile');
+  assert.equal((await run(s, 'kilo', 'write', { global: true, env: { ...s.env, KILO_CONFIG_DIR: other } })).code, 0);
+  assert.ok(existsSync(path.join(other, 'kilo.json')));
+  // timeout is the user's; enabled: false is not.
+  const file = fileOf(s, 'kilo');
+  const base = entryFor('kilo', s.input);
+  put(file, JSON.stringify({ mcp: { baton: { ...base, timeout: 20000 } } }));
+  let r = await run(s, 'kilo', 'write');
+  assert.match(r.out, /nothing to change/);
+  put(file, JSON.stringify({ mcp: { baton: { ...base, enabled: false, timeout: 20000 } } }));
+  r = await run(s, 'kilo', 'write');
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(servers('kilo', readFileSync(file, 'utf8')).baton, { ...base, enabled: true, timeout: 20000 });
+});
+
+test('kilo substitutes {env:NAME} and {file:path} in its config: a path with either is refused', async () => {
+  const s = sandbox('kilo');
+  for (const mcp of ['/opt/{env:HOME}/baton/mcp.js', '/opt/{file:x}/baton/mcp.js']) {
+    const r = await run(s, 'kilo', 'write', { input: { ...s.input, mcp } });
+    assert.equal(r.code, 1);
+    assert.match(r.out, /Kilo Code reads \{env:NAME\} and \{file:path\}/);
+    assert.ok(!existsSync(fileOf(s, 'kilo')));
+  }
+});
+
 test('edits are one splice: add then remove gives every file back byte for byte, comments in place', () => {
   const entry = { type: 'stdio' as const, command: '/n/bin/node', args: ['/c/code/dist/mcp.js', '--agent', 'vscode'] };
   const jsonc = [
@@ -846,10 +1096,15 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['cursor', ['--global']],
     ['vscode', []],
     ['gemini', []],
+    // Kilo Code before OpenCode: with an opencode.json in the project, `kilo mcp add` (and so --write kilo) would pick that one.
+    ['kilo', []],
+    ['kilo', ['--global']],
     ['opencode', []],
     ['opencode', ['--global']],
     ['copilot', []],
     ['cline', []],
+    ['roo', []],
+    ['roo', ['--global']],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // One at a time: two clients' files may not be written together, but each run is one Node start-up.
   for (const [client, flags] of targets) {
@@ -886,6 +1141,19 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
   assert.equal(cline.type, 'stdio');
   assert.equal(cline.command, process.execPath, 'Cline gets this Node by its absolute path');
   assert.deepEqual(cline.args.slice(1), ['--agent', 'cline'], 'the label matches the handoff label <user>/cline');
+  const roo = (JSON.parse(readFileSync(path.join(c.project, '.roo', 'mcp.json'), 'utf8')) as { mcpServers: { baton: { type: string; command: string; args: string[] } } }).mcpServers.baton;
+  assert.equal(roo.type, 'stdio');
+  assert.equal(roo.command, process.execPath, 'Roo Code gets this Node by its absolute path');
+  assert.deepEqual(roo.args.slice(1), ['--agent', 'roo'], 'the label matches the handoff label <user>/roo');
+  const rooGlobal = (JSON.parse(readFileSync(rooFiles(process.platform === 'win32' ? path.win32 : path.posix, process.platform, c.home, c.env).code, 'utf8')) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton;
+  assert.deepEqual(rooGlobal.args.slice(1), ['--agent', 'roo']);
+  for (const file of [path.join(c.project, 'kilo.json'), path.join(c.home, '.config', 'kilo', 'kilo.json')]) {
+    const kilo = (JSON.parse(readFileSync(file, 'utf8')) as { mcp: { baton: { type: string; command: string[]; enabled: boolean } } }).mcp.baton;
+    assert.equal(kilo.type, 'local');
+    assert.equal(kilo.enabled, true);
+    assert.equal(kilo.command[0], process.execPath, 'Kilo Code gets this Node by its absolute path');
+    assert.deepEqual(kilo.command.slice(2), ['--agent', 'kilo'], 'the label matches the handoff label <user>/kilo');
+  }
   // --agent still names the label.
   const labelled = await baton(c, ['mcp-config', '--client', 'gemini', '--agent', 'gemini-work', '--write', '--yes']);
   assert.equal(labelled.code, 0, labelled.stdout);
@@ -922,7 +1190,7 @@ test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --
 
 test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
   const c = cliSandbox();
-  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo'].map((client) => baton(c, ['mcp-config', '--client', client])));
   const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
   const args = (agent: string) => [mcp, '--agent', agent];
   // Byte for byte what mcp-config printed before --write existed.
@@ -945,7 +1213,11 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.match(copilot.stderr, /mcp-config\.json .*--write\. Copilot CLI is a terminal/);
   assert.deepEqual(JSON.parse(cline.stdout), { mcpServers: { baton: { type: 'stdio', command: process.execPath, args: args('cline') } } });
   assert.match(cline.stderr, /cline_mcp_settings\.json \(the file Cline 4\.x reads; Cline 3\.x reads .*saoudrizwan\.claude-dev.*--write --editor code.*Cline's chat does not draw Baton's gallery/);
-  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  assert.deepEqual(JSON.parse(roo.stdout), { mcpServers: { baton: { type: 'stdio', command: process.execPath, args: args('roo') } } });
+  assert.match(roo.stderr, /\.roo[\\/]mcp\.json .*mcp_settings\.json in Roo's storage.*--write --global.*Roo Code's chat does not draw Baton's gallery/);
+  assert.deepEqual(JSON.parse(kilo.stdout), { mcp: { baton: { type: 'local', command: [process.execPath, ...args('kilo')], enabled: true } } });
+  assert.match(kilo.stderr, /kilo\.json .*--write \[--global\]\. Kilo Code does not draw Baton's gallery: the tools answer in text\./);
+  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.deepEqual(readdirSync(c.project), []);
 });
 
@@ -986,7 +1258,7 @@ test('the CLI: --editor picks Cline\'s file (no token), and is refused for other
     baton(c, ['mcp-config', '--client', 'cline', '--editor', 'code']),
   ]);
   assert.equal(other.code, 1);
-  assert.match(other.stderr, /--editor is for --client cline only/);
+  assert.match(other.stderr, /--editor is for --client cline or roo only/);
   assert.equal(bad.code, 1);
   assert.match(bad.stderr, /--editor needs shared .* code, insiders, vscodium, cursor or windsurf/);
   assert.equal(print.code, 1);
@@ -994,6 +1266,22 @@ test('the CLI: --editor picks Cline\'s file (no token), and is refused for other
   assert.deepEqual(readdirSync(c.project), [], 'nothing was written');
   assert.deepEqual(readdirSync(c.home), ['.baton'], 'nothing was written in HOME');
 
+  // Roo Code: --editor picks the editor of its user file, so it needs --global; shared is Cline's.
+  const [rooProject, rooShared] = await Promise.all([
+    baton(c, ['mcp-config', '--client', 'roo', '--editor', 'code', '--write', '--yes']),
+    baton(c, ['mcp-config', '--client', 'roo', '--global', '--editor', 'shared', '--write', '--yes']),
+  ]);
+  assert.equal(rooProject.code, 1);
+  assert.match(rooProject.stderr, /--editor picks the editor of Roo Code's user file: use it with --global/);
+  assert.equal(rooShared.code, 1);
+  assert.match(rooShared.stderr, /--editor shared is Cline's own file/);
+  assert.deepEqual(readdirSync(c.project), [], 'nothing was written');
+  const rooWindsurf = rooFiles(process.platform === 'win32' ? path.win32 : path.posix, process.platform, c.home, c.env).windsurf;
+  const rw = await baton(c, ['mcp-config', '--client', 'roo', '--global', '--editor', 'windsurf', '--write', '--yes']);
+  assert.equal(rw.code, 0, rw.stdout + rw.stderr);
+  assert.match(rw.stdout, /^Done: Roo Code starts Baton's MCP server from .*, as agent "roo"\./m);
+  assert.ok(!readFileSync(rooWindsurf, 'utf8').includes(TOKEN));
+  assert.equal((await baton(c, ['mcp-config', '--client', 'roo', '--global', '--editor', 'windsurf', '--remove', '--yes'])).code, 0);
   const files = clineFiles(process.platform === 'win32' ? path.win32 : path.posix, process.platform, c.home, c.env);
   const w = await baton(c, ['mcp-config', '--client', 'cline', '--write', '--yes']);
   assert.equal(w.code, 0, w.stdout + w.stderr);
