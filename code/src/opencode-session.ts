@@ -53,7 +53,31 @@ import type { FileChange, PlanStep, SessionFile, SessionRecord } from './session
  * guessed ("outcome not recorded by OpenCode"): a call the session ended during, a background run, a
  * process OpenCode lost. A refused or interrupted call is not a run. Outputs, file contents and
  * reasoning are never kept.
+ *
+ * Kilo Code 7 is a fork of OpenCode and keeps its sessions the same way, in its own data folder
+ * (`$XDG_DATA_HOME/kilo/kilo.db`; github.com/Kilo-Org/kilocode, tag v7.10.0, commit e615748, as Vibe Atlas
+ * read it: `packages/core/src/global.ts` `app = "kilo"`, `packages/opencode/src/storage/db.ts` `kilo.db`,
+ * `kilo-<channel>.db` and `$KILO_DB`, `packages/core/src/session/sql.ts`). Its shell tool is still `bash`, and
+ * closes its output with a `<shell_metadata>` block where OpenCode writes `<bash_metadata>`. So it is read by
+ * the same code with a {@link KILO_FLAVOR}: data folder `kilo`, `kilo*.db`, `$KILO_DB`, and `$BATON_KILO_DIR`
+ * (ours) for the folder; the sessions are labelled `kilo`.
  */
+
+/** Whose store this is: OpenCode's, or Kilo Code 7's (a fork keeping its sessions in the same shapes). */
+export interface OpenCodeFlavor {
+  agent: 'opencode' | 'kilo';
+  label: string;
+  /** The folder under the XDG data folder. */
+  dir: string;
+  /** Baton's own variable that names the data folder (tests, unusual installs). */
+  ourEnv: string;
+  dbPattern: RegExp;
+  /** The product's own variable naming a database file. */
+  dbEnv: string;
+}
+
+export const OPENCODE_FLAVOR: OpenCodeFlavor = { agent: 'opencode', label: 'OpenCode', dir: 'opencode', ourEnv: 'BATON_OPENCODE_DIR', dbPattern: /^opencode.*\.db$/, dbEnv: 'OPENCODE_DB' };
+export const KILO_FLAVOR: OpenCodeFlavor = { agent: 'kilo', label: 'Kilo Code', dir: 'kilo', ourEnv: 'BATON_KILO_DIR', dbPattern: /^kilo.*\.db$/, dbEnv: 'KILO_DB' };
 
 const EDIT = new Set(['edit', 'write', 'multiedit', 'apply_patch', 'patch']);
 const RUN = new Set(['bash', 'shell']);
@@ -97,13 +121,14 @@ interface ToolCall {
  * parts, {@link v2} for a 2.x `session_message` row; then {@link finish}.
  */
 export class OpenCodeSession {
-  readonly rec = emptyRecord('opencode');
+  readonly rec: SessionRecord;
   private readonly asks: { questions: string[]; answered: boolean }[] = [];
   private lastAssistantText = '';
   /** 1.x: the next assistant message holds a command the person ran (`!ls`), not the agent. */
   private personRan = false;
 
-  constructor(cwd?: string) {
+  constructor(cwd?: string, agent: OpenCodeFlavor['agent'] = 'opencode') {
+    this.rec = emptyRecord(agent);
     if (cwd) this.rec.cwd = cwd;
   }
 
@@ -266,8 +291,8 @@ export class OpenCodeSession {
     if (!t.v2) {
       if (t.status === 'pending' || t.status === 'running' || t.status === undefined) return unknown();
       if (t.status === 'error') return; // refused or could not start: never ran
-      if (/<bash_metadata>[\s\S]*User aborted the command/.test(t.text)) return;
-      if (/<bash_metadata>[\s\S]*terminated command after exceeding timeout/.test(t.text)) return ended(undefined, true);
+      if (/<(?:bash|shell)_metadata>[\s\S]*User aborted the command/.test(t.text)) return;
+      if (/<(?:bash|shell)_metadata>[\s\S]*terminated command after exceeding timeout/.test(t.text)) return ended(undefined, true);
       if (!('exit' in m)) return unknown(); // a release that did not keep the exit code
       return num(m.exit) !== undefined ? ended(num(m.exit)) : ended(undefined, true); // null: a signal ended it
     }
@@ -294,18 +319,20 @@ export class OpenCodeSession {
 
 /**
  * OpenCode's data folder: `$BATON_OPENCODE_DIR` (Baton's own setting, for tests and unusual
- * installs), else `opencode` in `$XDG_DATA_HOME`, else `~/.local/share/opencode`.
+ * installs), else `opencode` in `$XDG_DATA_HOME`, else `~/.local/share/opencode`. Kilo Code 7's:
+ * `$BATON_KILO_DIR`, else `kilo` there.
  */
-export function opencodeDir(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.BATON_OPENCODE_DIR) return env.BATON_OPENCODE_DIR;
-  return path.join(env.XDG_DATA_HOME || path.join(env.HOME || os.homedir(), '.local', 'share'), 'opencode');
+export function opencodeDir(env: NodeJS.ProcessEnv = process.env, flavor: OpenCodeFlavor = OPENCODE_FLAVOR): string {
+  const ours = env[flavor.ourEnv];
+  if (ours) return ours;
+  return path.join(env.XDG_DATA_HOME || path.join(env.HOME || os.homedir(), '.local', 'share'), flavor.dir);
 }
 
-/** The SQLite files that may hold sessions: `opencode*.db` in the data folder, and `$OPENCODE_DB`. */
-async function databases(env: NodeJS.ProcessEnv): Promise<string[]> {
-  const data = opencodeDir(env);
-  const files = (await fs.readdir(data).catch(() => [] as string[])).filter((f) => /^opencode.*\.db$/.test(f)).map((f) => path.join(data, f));
-  const named = env.OPENCODE_DB;
+/** The SQLite files that may hold sessions: `opencode*.db` (Kilo: `kilo*.db`) in the data folder, and `$OPENCODE_DB` (`$KILO_DB`). */
+async function databases(env: NodeJS.ProcessEnv, flavor: OpenCodeFlavor): Promise<string[]> {
+  const data = opencodeDir(env, flavor);
+  const files = (await fs.readdir(data).catch(() => [] as string[])).filter((f) => flavor.dbPattern.test(f)).map((f) => path.join(data, f));
+  const named = env[flavor.dbEnv];
   if (named && named !== ':memory:') files.push(path.resolve(data, named));
   const out: string[] = [];
   for (const file of new Set(files)) if ((await fs.stat(file).catch(() => null))?.isFile()) out.push(file);
@@ -326,14 +353,14 @@ export interface OpenCodeFound {
  * The OpenCode sessions that ran in `root` or a folder inside it (by the folder each session
  * records), newest first, one copy of each. Sub-agents' child sessions are left out.
  */
-export async function findOpenCodeSessions(root: string | string[], env: NodeJS.ProcessEnv = process.env): Promise<OpenCodeFound> {
+export async function findOpenCodeSessions(root: string | string[], env: NodeJS.ProcessEnv = process.env, flavor: OpenCodeFlavor = OPENCODE_FLAVOR): Promise<OpenCodeFound> {
   const roots = folderAliases(root);
   const inside = (dir: string): boolean => roots.some((r) => within(path.resolve(dir), r));
   const found: (SessionFile & { layout: Layout })[] = [];
   let unreadable: string | undefined;
-  const dbs = await databases(env);
+  const dbs = await databases(env, flavor);
   if (dbs.length > 0 && !(await sqliteReader(env))) {
-    unreadable = `OpenCode keeps its sessions in ${dbs.map((d) => path.basename(d)).join(', ')} (SQLite); ${NO_SQLITE_READER}, so they are not read.`;
+    unreadable = `${flavor.label} keeps its sessions in ${dbs.map((d) => path.basename(d)).join(', ')} (SQLite); ${NO_SQLITE_READER}, so they are not read.`;
   } else {
     for (const db of dbs) {
       try {
@@ -345,16 +372,16 @@ export async function findOpenCodeSessions(root: string | string[], env: NodeJS.
             const id = str(r.id);
             const dir = str(r.directory);
             if (!id || !dir || !inside(dir)) continue;
-            found.push({ agent: 'opencode', id, file: db, modified: num(r.time_updated) ?? num(r.time_created) ?? 0, cwd: dir, layout });
+            found.push({ agent: flavor.agent, id, file: db, modified: num(r.time_updated) ?? num(r.time_created) ?? 0, cwd: dir, layout });
           }
         }
       } catch (err) {
-        unreadable ??= `OpenCode's ${path.basename(db)} could not be read (${err instanceof Error ? err.message.split('\n')[0] : String(err)}).`;
+        unreadable ??= `${flavor.label}'s ${path.basename(db)} could not be read (${err instanceof Error ? err.message.split('\n')[0] : String(err)}).`;
       }
     }
   }
   // 1.0 to 1.1: storage/session/<project>/<id>.json, each naming its folder.
-  const sessionsDir = path.join(opencodeDir(env), 'storage', 'session');
+  const sessionsDir = path.join(opencodeDir(env, flavor), 'storage', 'session');
   for (const project of await fs.readdir(sessionsDir).catch(() => [] as string[])) {
     for (const name of await fs.readdir(path.join(sessionsDir, project)).catch(() => [] as string[])) {
       if (!name.endsWith('.json')) continue;
@@ -363,7 +390,7 @@ export async function findOpenCodeSessions(root: string | string[], env: NodeJS.
       const dir = str(info.directory);
       if (!dir || str(info.parentID) || !inside(dir)) continue;
       const modified = num(obj(info.time).updated) ?? (await fs.stat(file).catch(() => null))?.mtimeMs ?? 0;
-      found.push({ agent: 'opencode', id: str(info.id) ?? name.slice(0, -5), file, modified, cwd: dir, layout: 'json' });
+      found.push({ agent: flavor.agent, id: str(info.id) ?? name.slice(0, -5), file, modified, cwd: dir, layout: 'json' });
     }
   }
   const best = new Map<string, (typeof found)[number]>();
@@ -440,7 +467,7 @@ async function readDbSession(parser: OpenCodeSession, db: string, id: string, en
 
 /** Read one OpenCode session (a `.json` file of 1.x, or a row in `opencode*.db`). */
 export async function readOpenCodeSession(session: SessionFile, env: NodeJS.ProcessEnv = process.env): Promise<SessionRecord> {
-  const parser = new OpenCodeSession(session.cwd);
+  const parser = new OpenCodeSession(session.cwd, session.agent === 'kilo' ? 'kilo' : 'opencode');
   if (session.file.endsWith('.json')) await readJsonSession(parser, session.file, session.id);
   else await readDbSession(parser, session.file, session.id, env);
   const rec = parser.finish();

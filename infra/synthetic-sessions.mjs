@@ -1,9 +1,9 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session, a GitHub Copilot CLI session, a Cline task and an Aider chat history, written where those agents keep them (under a
+// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task and a Kilo Code 7 session, written where those agents keep them (under a
 // sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
-// and BATON_CLINE_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
-// opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts and aider-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
+// BATON_CLINE_DIR, BATON_ROO_DIR and BATON_KILO_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
+// opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts, aider-fixtures.ts and roo-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
 // it reads a real session.
 //
 // Used by infra/try-handoff.mjs (`npm run try`) and infra/export-demo.mjs (`npm run demo:static`).
@@ -426,4 +426,112 @@ export async function writeAiderHistory(cwd) {
   const file = path.join(cwd, '.aider.chat.history.md');
   await writeFile(file, text);
   return file;
+}
+
+/**
+ * A short Roo Code task for `cwd` under `rooDir` (BATON_ROO_DIR here; Roo Code keeps tasks in VS Code's
+ * globalStorage/rooveterinaryinc.roo-cline), as Roo Code 3.54 keeps it (see code/test/roo-fixtures.ts):
+ * `tasks/<id>/api_conversation_history.json` and `ui_messages.json`. An update_todo_list, an edit of greet.js
+ * (the result says `modified`), two runs of test.js with the exit code Roo writes in each result (one fails), a run
+ * whose terminal reported no exit code, and a question nobody answered.
+ */
+export async function writeRooTask(rooDir, cwd) {
+  const id = '0194a3c2-7e11-7c0d-9b4e-6d1f2a8c5e10';
+  const base = Date.now() - 40_000;
+  const at = (s) => base + s * 1000;
+  const text = (t) => ({ type: 'text', text: t });
+  const use = (tid, name, input) => ({ type: 'tool_use', id: tid, name, input });
+  const done = (tid, t) => ({ type: 'tool_result', tool_use_id: tid, content: t });
+  const ran = (tail) => `Command executed in terminal within working directory '${cwd}'. ${tail}`;
+  const list = (a, b) => `[${a}] Trim GREETING in greet.js\n[${b}] Cover GREETING=" hi " in test.js`;
+  const api = [
+    { role: 'user', ts: at(0), content: [text('<task>\nMake greet() ignore spaces around GREETING.\n</task>'), text(`<environment_details>\n# Current Workspace Directory (${cwd}) Files\ngreet.js\ntest.js\n</environment_details>`)] },
+    { role: 'assistant', ts: at(5), content: [use('c1', 'update_todo_list', { todos: list(' ', ' ') })] },
+    { role: 'user', ts: at(6), content: [done('c1', 'Todo list updated successfully.')] },
+    { role: 'assistant', ts: at(10), content: [use('c2', 'apply_diff', { path: 'greet.js', diff: '<<<<<<< SEARCH\n:start_line:1\n-------\nprocess.env.GREETING ||\n=======\nprocess.env.GREETING?.trim() ||\n>>>>>>> REPLACE' })] },
+    { role: 'user', ts: at(11), content: [done('c2', JSON.stringify({ path: 'greet.js', operation: 'modified', notice: 'done' }))] },
+    { role: 'assistant', ts: at(15), content: [use('c3', 'update_todo_list', { todos: list('x', '-') })] },
+    { role: 'user', ts: at(16), content: [done('c3', 'Todo list updated successfully.')] },
+    { role: 'assistant', ts: at(20), content: [use('c4', 'execute_command', { command: 'GREETING=hi node test.js' })] },
+    { role: 'user', ts: at(21), content: [done('c4', ran('Exit code: 0\nOutput:\nok'))] },
+    { role: 'assistant', ts: at(25), content: [use('c5', 'execute_command', { command: "GREETING=' hi ' node test.js" })] },
+    { role: 'user', ts: at(26), content: [done('c5', ran('Command execution was not successful, inspect the cause and adjust as needed.\nExit code: 1\nOutput:\nexpected hi'))] },
+    { role: 'assistant', ts: at(30), content: [use('c6', 'execute_command', { command: 'npm run e2e' })] },
+    { role: 'user', ts: at(31), content: [done('c6', ran('Exit code: <undefined, notify user>\nOutput:\n'))] },
+    { role: 'assistant', ts: at(35), content: [use('c7', 'ask_followup_question', { question: 'Should test.js trim GREETING too?', follow_up: [{ text: 'Yes' }, { text: 'No' }] })] },
+  ];
+  const ui = [
+    { type: 'say', say: 'text', text: 'Make greet() ignore spaces around GREETING.', ts: at(0), conversationHistoryIndex: -1 },
+    { type: 'say', say: 'api_req_started', text: '{}', ts: at(1), conversationHistoryIndex: 0 },
+  ];
+  const dir = path.join(rooDir, 'tasks', id);
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, 'api_conversation_history.json');
+  await writeFile(file, JSON.stringify(api, null, 1));
+  await writeFile(path.join(dir, 'ui_messages.json'), JSON.stringify(ui, null, 1));
+  return file;
+}
+
+/**
+ * A short Kilo Code 7 session for `cwd` under `kiloDir` (BATON_KILO_DIR here; Kilo keeps `kilo.db` in
+ * $XDG_DATA_HOME/kilo), in the shapes it inherits from OpenCode 1.x (see code/test/opencode-fixtures.ts): a todowrite
+ * plan, an edit of greet.js, two runs of test.js with the exit code Kilo keeps (one fails) and an open question.
+ * Written as `kilo.db` when a SQLite writer is here, else as the 1.x JSON files Kilo's reader also takes.
+ * Returns { layout: 'kilo.db' | 'storage/', file }.
+ */
+export async function writeKiloSession(kiloDir, cwd) {
+  const id = 'ses_6a2b3c4d5e6fTryHandoff0002';
+  const project = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+  let t = Date.now() - 40_000;
+  const at = () => (t += 3000);
+  let n = 0;
+  const plan = [
+    { content: 'Trim GREETING in greet.js', status: 'completed', priority: 'high', id: '1' },
+    { content: 'Cover GREETING=" hi " in test.js', status: 'in_progress', priority: 'high', id: '2' },
+  ];
+  const tool = (name, input, metadata) => ({ type: 'tool', callID: `c${++n}`, tool: name, state: { status: 'completed', input, output: 'done', metadata, time: { start: at(), end: t + 400 } } });
+  const messages = [];
+  const message = (role, parts) => {
+    const mid = `msg_6a2b3c4d5e6f${String(messages.length + 1).padStart(4, '0')}`;
+    messages.push({ info: { id: mid, sessionID: id, role, time: { created: at() } }, parts: parts.map((p, i) => ({ id: `prt_${mid.slice(4)}${i}`, sessionID: id, messageID: mid, ...p })) });
+  };
+  const start = t;
+  message('user', [{ type: 'text', text: 'Make greet() ignore spaces around GREETING.' }]);
+  message('assistant', [tool('todowrite', { todos: plan }, {}), tool('edit', { filePath: path.join(cwd, 'greet.js'), oldString: 'process.env.GREETING ||', newString: 'process.env.GREETING?.trim() ||' }, {})]);
+  message('assistant', [tool('bash', { command: 'GREETING=hi node test.js' }, { exit: 0 }), tool('bash', { command: "GREETING=' hi ' node test.js" }, { exit: 1 })]);
+  message('assistant', [{ type: 'text', text: 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?' }]);
+  const info = { id, slug: 'quiet-otter', version: '7.10.0', projectID: project, directory: cwd, title: 'GREETING in greet.js', time: { created: start, updated: at() } };
+  const write = sqliteWriter();
+  await mkdir(kiloDir, { recursive: true });
+  if (write) {
+    const q = (v) => (v === null || v === undefined ? 'NULL' : typeof v === 'number' ? String(v) : `'${String(v).replaceAll("'", "''")}'`);
+    const json = (v) => q(JSON.stringify(v));
+    const omit = (o, ...keys) => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k)));
+    const sql = [
+      'CREATE TABLE session (id text PRIMARY KEY, project_id text NOT NULL, parent_id text, slug text NOT NULL, directory text NOT NULL, title text NOT NULL, version text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);',
+      'CREATE TABLE message (id text PRIMARY KEY, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);',
+      'CREATE TABLE part (id text PRIMARY KEY, message_id text NOT NULL, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);',
+      `INSERT INTO session VALUES (${q(id)}, ${q(project)}, NULL, ${q(info.slug)}, ${q(cwd)}, ${q(info.title)}, ${q(info.version)}, ${info.time.created}, ${info.time.updated});`,
+    ];
+    for (const m of messages) {
+      const created = m.info.time.created;
+      sql.push(`INSERT INTO message VALUES (${q(m.info.id)}, ${q(id)}, ${created}, ${created}, ${json(omit(m.info, 'id', 'sessionID'))});`);
+      for (const p of m.parts) sql.push(`INSERT INTO part VALUES (${q(p.id)}, ${q(m.info.id)}, ${q(id)}, ${created}, ${created}, ${json(omit(p, 'id', 'sessionID', 'messageID'))});`);
+    }
+    const file = path.join(kiloDir, 'kilo.db');
+    write(file, sql.join('\n'));
+    return { layout: 'kilo.db', file };
+  }
+  const storage = path.join(kiloDir, 'storage');
+  const put = async (file, value) => {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify(value, null, 2));
+  };
+  for (const m of messages) {
+    await put(path.join(storage, 'message', id, `${m.info.id}.json`), m.info);
+    for (const p of m.parts) await put(path.join(storage, 'part', m.info.id, `${p.id}.json`), p);
+  }
+  const file = path.join(storage, 'session', project, `${id}.json`);
+  await put(file, info);
+  return { layout: 'storage/', file };
 }

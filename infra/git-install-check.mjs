@@ -61,6 +61,8 @@ const env = {
   COPILOT_HOME: path.join(scratch, 'copilot'),
   BATON_CLINE_DIR: path.join(scratch, 'cline'),
   BATON_AIDER_HOME: path.join(scratch, 'aider-home'),
+  BATON_ROO_DIR: path.join(scratch, 'roo'),
+  BATON_KILO_DIR: path.join(scratch, 'kilo'),
   GIT_CONFIG_GLOBAL: path.join(scratch, 'gitconfig'),
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'You',
@@ -69,7 +71,7 @@ const env = {
   GIT_COMMITTER_EMAIL: 'you@example.invalid',
 };
 // As in `npm run try`: nothing from your own hub or the agent this runs in; and no npm lifecycle state.
-for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLINE_DIR', '_PACOTE_NO_PREPARE_', 'BATON_PREPARE']) delete env[name];
+for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', '_PACOTE_NO_PREPARE_', 'BATON_PREPARE']) delete env[name];
 writeFileSync(env.GIT_CONFIG_GLOBAL, '');
 
 function run(file, args, cwd, timeout = 10 * 60_000) {

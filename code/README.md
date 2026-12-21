@@ -32,12 +32,12 @@ baton up [name]          # hub + MCP gateway on the LAN, with links another mach
                          # --tls: HTTPS with the hub's own certificate; the printed join line pins it (--pin sha256:...)
 baton handoff -m NOTE    # hand off with this checkout's code state (unpushed commits, uncommitted changes)
 baton handoff --from-session --to codex [--to-user bob] [--prompts] [--yes]
-                         # ... plus a brief from your Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline or Aider session, shown to you first
-                         # (--from-session cursor | gemini | opencode | copilot | cline | aider | claude-code | codex picks that agent's newest)
+                         # ... plus a brief from your Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code or Kilo Code session, shown to you first
+                         # (--from-session cursor | gemini | opencode | copilot | cline | aider | roo | kilo | claude-code | codex picks that agent's newest)
                          # no hub set up (or --local): kept in the repository, .git/baton/, no daemon
 baton resume [name]      # rebuild that code state here on a new branch, check it matches, acknowledge
                          # no name: the newest handoff waiting in this repository; --list: all of them
-                         # [--format codex|claude-code|cursor|gemini|opencode|copilot|cline|aider]: how to write the session brief, if any;
+                         # [--format codex|claude-code|cursor|gemini|opencode|copilot|cline|aider|roo|kilo]: how to write the session brief, if any;
                          # as Cursor (--agent cursor) it also goes to .cursor/rules/baton-handoff.mdc,
                          # as Gemini CLI (--agent gemini) to GEMINI.md (never over your own: then BATON-HANDOFF.md),
                          # as OpenCode (--agent opencode) to AGENTS.md (beside your own AGENTS.md or CLAUDE.md:
@@ -45,7 +45,9 @@ baton resume [name]      # rebuild that code state here on a new branch, check i
                          # (--agent copilot) to .github/instructions/baton-handoff.instructions.md (applyTo "**"), as Cline
                          # (--agent cline) to .clinerules/baton-handoff.md (.cursor/rules/baton-handoff-cline.mdc when your
                          # .clinerules is a file), as Aider (--agent aider) to .baton/handoff.md (plus a .aider.conf.yml that
-                         # reads it when you have none; else the /read line to type)
+                         # reads it when you have none; else the /read line to type), as Roo Code (--agent roo) to
+                         # .roo/rules/baton-handoff.md (AGENTS.local.md when a .roorules file would be hidden), as Kilo Code
+                         # (--agent kilo) like OpenCode (AGENTS.md, or BATON-HANDOFF.md named in kilo.json "instructions")
 baton init | join | whoami | mcp-config
 baton push <file> | pull <name|id> | ls [search] | history <name>
 baton inbox [--wait 30] | ack <id> [note] | share <id> | rm <id> | watch

@@ -36,10 +36,17 @@
 //  19. baton handoff --from-session aider, then baton resume: its last session, for Codex
 //  20. baton handoff --from-session claude-code --to aider, then baton resume: the brief written as
 //      .baton/handoff.md with a .aider.conf.yml that reads it, both kept out of git
-//  21. baton handoff --from-session codex ...  now published to the hub's space
-//  22. baton resume handoff/main               in a separate clone (another machine): rebuilt
+// and Roo Code (tasks/<id>/ under the sandbox's BATON_ROO_DIR) and Kilo Code 7 (kilo.db under BATON_KILO_DIR):
+//  21. baton handoff --from-session roo, then baton resume: Roo Code's to-do list and exit codes, for Codex
+//  22. baton handoff --from-session claude-code --to roo, then baton resume: the brief written as
+//      .roo/rules/baton-handoff.md, beside the project's AGENTS.md, kept out of git
+//  23. baton handoff --from-session kilo, then baton resume: Kilo Code's exit codes, for Codex
+//  24. baton handoff --from-session claude-code --to kilo, then baton resume: the brief written as
+//      BATON-HANDOFF.md named in kilo.json "instructions", beside the project's AGENTS.md, kept out of git
+//  25. baton handoff --from-session codex ...  now published to the hub's space
+//  26. baton resume handoff/main               in a separate clone (another machine): rebuilt
 // Nothing touches your ~/.baton, ~/.claude, ~/.codex, ~/.cursor, ~/.gemini, ~/.local/share/opencode, ~/.copilot, Cline's
-// VS Code or ~/.cline folders, ~/.aider.conf.yml or git config, and nothing listens beyond 127.0.0.1.
+// VS Code or ~/.cline folders, Roo Code's or Kilo Code's folders (VS Code globalStorage, ~/.vscode-mock, ~/.local/share/kilo), ~/.aider.conf.yml or git config, and nothing listens beyond 127.0.0.1.
 //
 //   npm run build && npm run try          (add -- --keep to keep the sandbox and print its path)
 //   node infra/try-handoff.mjs --cli <cli.js>   the same with another build of `baton`, such as the one
@@ -49,7 +56,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeOpenCodeSession } from './synthetic-sessions.mjs';
+import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeKiloSession, writeOpenCodeSession, writeRooTask } from './synthetic-sessions.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cliAt = process.argv.indexOf('--cli');
@@ -73,6 +80,9 @@ const env = {
   COPILOT_HOME: path.join(sandbox, 'copilot'),
   // Cline's tasks (VS Code's globalStorage/saoudrizwan.claude-dev, ~/.cline/data): here the sandbox's, via our own override.
   BATON_CLINE_DIR: path.join(sandbox, 'cline'),
+  // Roo Code's tasks (VS Code's globalStorage/rooveterinaryinc.roo-cline, ~/.vscode-mock) and Kilo Code 7's data folder ($XDG_DATA_HOME/kilo): the sandbox's, via our own overrides.
+  BATON_ROO_DIR: path.join(sandbox, 'roo'),
+  BATON_KILO_DIR: path.join(sandbox, 'kilo'),
   // Aider's home folder (its ~/.aider.conf.yml is looked at before Baton makes a config in the project): the sandbox's.
   BATON_AIDER_HOME: path.join(sandbox, 'aider-home'),
   // A scratch identity for the scratch project's commits; your own git config is not read or changed.
@@ -85,7 +95,7 @@ const env = {
 };
 // BATON_* would point at your own hub; CLAUDECODE / CODEX_* / GEMINI_CLI / OPENCODE / COPILOT_CLI say which agent runs the command
 // (when you run this inside one), and the try plays every agent itself.
-for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE']) delete env[name];
+for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB']) delete env[name];
 
 let hub;
 async function cleanup() {
@@ -352,6 +362,67 @@ try {
     throw new Error('The Aider brief is not where Aider is told to read it, git sees it, or AGENTS.md changed.');
   }
 
+  // Roo Code: a task folder under BATON_ROO_DIR.
+  await writeRooTask(path.join(sandbox, 'roo'), project);
+  console.log(`\n   (Roo Code works on in ${path.basename(project)}/: its task is tasks/<id>/api_conversation_history.json and ui_messages.json under BATON_ROO_DIR.)`);
+  await baton(
+    '21. Roo Code stops. `--from-session roo` names it (to Codex by default); Roo Code writes each exit code in a result, and its to-do list is the plan:',
+    ['handoff', '--from-session', 'roo', '--yes', '-m', 'Over to Codex: GREETING=" hi " still fails.'],
+    project,
+    /handoff\/main v16 .* by \S+\/roo@\S+ .*\| to: codex/,
+    { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' },
+  );
+  await baton(
+    '    Codex, in the same folder:',
+    ['resume'],
+    project,
+    /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from a Roo Code session[\s\S]*1\. \[completed\] Trim GREETING in greet\.js\n2\. \[in_progress\] Cover GREETING=" hi " in test\.js[\s\S]*`greet\.js` \(edited\)[\s\S]*- `GREETING=' hi ' node test\.js` \(exit 1\)[\s\S]*- `npm run e2e` \(outcome not recorded by Roo Code\)[\s\S]*Should test\.js trim GREETING too\?/,
+  );
+  await baton('22. And to Roo Code: hand the Claude Code session over by name, to Roo Code:', ['handoff', '--from-session', 'claude-code', '--to', 'roo', '--yes', '-m', 'Over to Roo Code.'], project, /handoff\/main v17 .* by \S+\/claude-code@\S+ .*\| to: roo/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+  await baton(
+    '    Roo Code, in the same folder (or `baton resume --agent roo`): the brief goes where Roo Code reads its rules, beside AGENTS.md',
+    ['resume'],
+    project,
+    /as \S+\/roo@[\s\S]*Brief written to \.roo\/rules\/baton-handoff\.md for Roo Code[\s\S]*own AGENTS\.md is left as it is[\s\S]*# Handoff from a Claude Code session, for Roo Code/,
+    { headOnly: 14, then: 'the brief itself, as written to .roo/rules/baton-handoff.md' },
+  );
+  const rooMd = await readFile(path.join(project, '.roo', 'rules', 'baton-handoff.md'), 'utf8');
+  const rooSeen = await git(project, 'status', '--porcelain', '--untracked-files=all');
+  if (!rooMd.startsWith('<!-- baton-handoff:') || rooSeen.includes('.roo') || !(await readFile(path.join(project, 'AGENTS.md'), 'utf8')).startsWith('# How we work here')) {
+    throw new Error('The Roo Code brief is not where Roo Code reads it, git sees it, or AGENTS.md changed.');
+  }
+
+  // Kilo Code 7: kilo.db under BATON_KILO_DIR (OpenCode 1.x shapes).
+  const kilo = await writeKiloSession(path.join(sandbox, 'kilo'), project);
+  console.log(`\n   (Kilo Code works on in ${path.basename(project)}/: its session is in ${path.basename(kilo.file)} under BATON_KILO_DIR${kilo.layout === 'kilo.db' ? '' : ' (JSON files: no SQLite writer here)'}.)`);
+  await baton(
+    '23. Kilo Code stops. `--from-session kilo` names it (to Codex by default); Kilo Code keeps each exit code, as OpenCode does:',
+    ['handoff', '--from-session', 'kilo', '--yes', '-m', 'Over to Codex: GREETING=" hi " still fails.'],
+    project,
+    /handoff\/main v18 .* by \S+\/kilo@\S+ .*\| to: codex/,
+    { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' },
+  );
+  await baton(
+    '    Codex, in the same folder:',
+    ['resume'],
+    project,
+    /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from a Kilo Code session[\s\S]*1\. \[completed\] Trim GREETING in greet\.js\n2\. \[in_progress\] Cover GREETING=" hi " in test\.js[\s\S]*`greet\.js` \(edited\)[\s\S]*- `GREETING=' hi ' node test\.js` \(exit 1\)[\s\S]*Should test\.js trim GREETING too\?/,
+  );
+  await baton('24. And to Kilo Code: hand the Claude Code session over by name, to Kilo Code:', ['handoff', '--from-session', 'claude-code', '--to', 'kilo', '--yes', '-m', 'Over to Kilo Code.'], project, /handoff\/main v19 .* by \S+\/claude-code@\S+ .*\| to: kilo/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+  await baton(
+    '    Kilo Code, in the same folder (or `baton resume --agent kilo`): beside the project\'s own AGENTS.md the brief is BATON-HANDOFF.md, named in kilo.json "instructions"',
+    ['resume'],
+    project,
+    /as \S+\/kilo@[\s\S]*Brief written to BATON-HANDOFF\.md for Kilo Code[\s\S]*own AGENTS\.md is left as it is[\s\S]*kilo\.json[\s\S]*# Handoff from a Claude Code session, for Kilo Code/,
+    { headOnly: 14, then: 'the brief itself, as written to BATON-HANDOFF.md' },
+  );
+  const kiloMd = await readFile(path.join(project, 'BATON-HANDOFF.md'), 'utf8');
+  const kiloConf = JSON.parse(await readFile(path.join(project, 'kilo.json'), 'utf8'));
+  const kiloSeen = await git(project, 'status', '--porcelain', '--untracked-files=all');
+  if (!kiloMd.startsWith('<!-- baton-handoff:') || !kiloConf.instructions?.includes('BATON-HANDOFF.md') || /BATON-HANDOFF|kilo\.json/.test(kiloSeen) || !(await readFile(path.join(project, 'AGENTS.md'), 'utf8')).startsWith('# How we work here')) {
+    throw new Error('The Kilo Code brief is not where Kilo Code reads it, git sees it, or AGENTS.md changed.');
+  }
+
   // A teammate's machine needs a hub. `baton up --local` (this machine only) stands in for `baton up`.
   console.log('\nFor a teammate or another machine you need a hub; you would leave this running in another terminal\n(`baton up` for the LAN; here `--local`, so nothing listens beyond 127.0.0.1):\n  $ baton up --local');
   hub = spawn(process.execPath, [cli, 'up', '--local', '--port', '0', '--mcp-port', '0', '--data', path.join(sandbox, 'hub'), '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -374,16 +445,16 @@ try {
     });
   });
   console.log(indent(`Baton is up: space "${info.space.name}", hub ${info.localHub}, saved as the default, so handoffs now go there.`));
-  await baton('21. With a hub set up, the same command publishes to the space:', ['handoff', '--from-session', 'codex', '--yes', '-m', 'For a teammate: the empty GREETING case is still open.'], project, /Handed off: handoff\/main v1 .* by \S+\/codex@/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4; the brief preview printed first is left out here' });
+  await baton('25. With a hub set up, the same command publishes to the space:', ['handoff', '--from-session', 'codex', '--yes', '-m', 'For a teammate: the empty GREETING case is still open.'], project, /Handed off: handoff\/main v1 .* by \S+\/codex@/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4; the brief preview printed first is left out here' });
   const clone = path.join(sandbox, 'greeter-teammate');
   await git(sandbox, 'clone', '--quiet', origin, clone);
-  await baton(`22. In a separate clone (as on a teammate's machine), ${path.basename(clone)}/:`, ['resume', name], clone, /Resumed [\s\S]*matches the sender's byte for byte[\s\S]*Acknowledged as/, { headOnly: 5, then: 'the CLAUDE.md brief, as in step 5' });
+  await baton(`26. In a separate clone (as on a teammate's machine), ${path.basename(clone)}/:`, ['resume', name], clone, /Resumed [\s\S]*matches the sender's byte for byte[\s\S]*Acknowledged as/, { headOnly: 5, then: 'the CLAUDE.md brief, as in step 5' });
 
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
   console.log(
     [
       '',
-      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor, Gemini CLI to Claude Code, Codex to Gemini CLI and Gemini CLI to Codex, OpenCode to Claude Code and Codex to OpenCode, Copilot CLI to Codex and Claude Code to Copilot CLI, Cline to Codex and Claude Code to Cline, Aider to Codex and Claude Code to Aider with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
+      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor, Gemini CLI to Claude Code, Codex to Gemini CLI and Gemini CLI to Codex, OpenCode to Claude Code and Codex to OpenCode, Copilot CLI to Codex and Claude Code to Copilot CLI, Cline to Codex and Claude Code to Cline, Aider to Codex and Claude Code to Aider, Roo Code to Codex and Claude Code to Roo Code, Kilo Code to Codex and Claude Code to Kilo Code with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
       '',
       'Your turn, with your own project (after `npm link -w code` puts baton and baton-mcp on your PATH;',
       `without it, run alias baton="node '${cli}'" in each terminal, or type that path;`,
@@ -391,9 +462,9 @@ try {
       '  in the folder Claude Code worked in:       baton handoff --from-session',
       '  Codex, in the same folder or a worktree:   baton resume',
       '  and back: the same two commands; the newest session (Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI,',
-      '  Cline or Aider) is the one handed off, or name it: --from-session cursor (or claude-code, codex, gemini, opencode, copilot,',
-      '  cline, aider). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline and Aider pick up with: baton resume --agent cursor (or --agent gemini,',
-      '  opencode, copilot, cline, aider)',
+      '  Cline, Aider, Roo Code or Kilo Code) is the one handed off, or name it: --from-session cursor (or claude-code, codex, gemini, opencode,',
+      '  copilot, cline, aider, roo, kilo). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code and Kilo Code pick up with: baton resume --agent cursor',
+      '  (or --agent gemini, opencode, copilot, cline, aider, roo, kilo)',
       '  For a teammate\'s machine: `baton up --for <name>` once, then the same two commands.',
     ].join('\n'),
   );

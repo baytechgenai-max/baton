@@ -8,6 +8,7 @@ import { aiderHistoryFile, findAiderSessions, parseAiderHistory, readAiderSessio
 import { clineTaskFile, findClineSessionsWith, parseClineSession, readClineSession } from './cline-session.js';
 import { copilotSessionFile, findCopilotSessions, parseCopilotSession, readCopilotSession } from './copilot-session.js';
 import { findOpenCodeSessions, openCodeSessionFile, readOpenCodeSession } from './opencode-session.js';
+import { findKiloSessions, findRooSessions, parseRooSession, readRooSession, rooTaskFile } from './roo-session.js';
 
 /**
  * Reading a coding agent's own session record, for a handoff brief.
@@ -67,11 +68,11 @@ import { findOpenCodeSessions, openCodeSessionFile, readOpenCodeSession } from '
  * and its older one-object `.json` files (as listed at {@link GeminiSession}).
  */
 
-export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'cline' | 'aider';
+export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'cline' | 'aider' | 'roo' | 'kilo';
 
-export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini', 'opencode', 'copilot', 'cline', 'aider'];
+export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini', 'opencode', 'copilot', 'cline', 'aider', 'roo', 'kilo'];
 
-export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI', cline: 'Cline', aider: 'Aider' };
+export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI', cline: 'Cline', aider: 'Aider', roo: 'Roo Code', kilo: 'Kilo Code' };
 
 export type StepStatus = 'pending' | 'in_progress' | 'completed';
 
@@ -1121,6 +1122,8 @@ export function parseSession(agent: SessionAgent, text: string, cwd?: string): S
   if (agent === 'copilot') return parseCopilotSession(text, cwd);
   // Cline: the text is the task's api_conversation_history.json (its ui_messages.json, with times, is read by readSession).
   if (agent === 'cline') return parseClineSession(text, cwd);
+  // Roo Code (and Kilo Code's earlier extension): the text is the task's api_conversation_history.json. Kilo 7's sessions are rows of kilo.db, not text.
+  if (agent === 'roo' || agent === 'kilo') return parseRooSession(text, cwd, undefined, agent);
   // Aider: the text is the repository's .aider.chat.history.md (the newest session in it is read).
   if (agent === 'aider') return parseAiderHistory(text, cwd);
   const parser = agent === 'claude-code' ? new ClaudeSession() : agent === 'codex' ? new CodexSession() : new CursorSession(cwd);
@@ -1139,6 +1142,8 @@ export interface SessionFile {
   modified: number;
   /** The folder the session ran in, when the file does not say (Cursor: the folder it is filed under). */
   cwd?: string;
+  /** Roo Code: the API files of the tasks this one delegated (`new_task`), read with it. */
+  children?: string[];
 }
 
 /** Sessions found for a folder; `unreadable` says what could not be read (OpenCode's database with no SQLite reader here). */
@@ -1443,12 +1448,18 @@ export async function findSessions(root: string | string[], env: NodeJS.ProcessE
   found.push(...cline.sessions);
   // Aider: .aider.chat.history.md at the top of the repository (or where AIDER_CHAT_HISTORY_FILE / .aider.conf.yml put it).
   found.push(...(await findAiderSessions(roots, env)));
+  // Roo Code: tasks/<id>/ under its VS Code globalStorage folder (Cline's layout, its own shapes).
+  found.push(...(await findRooSessions(roots, env)));
+  // Kilo Code: Kilo 7's kilo.db (a fork of OpenCode) and the earlier extension's tasks.
+  const kilo = await findKiloSessions(roots, env);
+  found.push(...kilo.sessions);
   const list: SessionList = found.sort((a, b) => b.modified - a.modified);
-  if (opencode.unreadable) list.unreadable = opencode.unreadable;
-  if (cline.unreadable) {
-    list.unreadable = [list.unreadable, cline.unreadable].filter(Boolean).join(' ');
-    list.unreadableBy = { ...(opencode.unreadable ? { opencode: opencode.unreadable } : {}), cline: cline.unreadable };
-  } else if (opencode.unreadable) list.unreadableBy = { opencode: opencode.unreadable };
+  const why = { opencode: opencode.unreadable, cline: cline.unreadable, kilo: kilo.unreadable };
+  const by = Object.entries(why).filter((e): e is [SessionAgent, string] => !!e[1]);
+  if (by.length > 0) {
+    list.unreadable = by.map(([, text]) => text).join(' ');
+    list.unreadableBy = Object.fromEntries(by);
+  }
   return list;
 }
 
@@ -1475,11 +1486,14 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
     const gemini = await isGeminiFile(file);
     if (gemini) return { agent: 'gemini', id: gemini.id ?? path.basename(file).replace(/\.jsonl?$/, ''), file, modified: info.mtimeMs, cwd: path.resolve(root) };
     if (w.endsWith('.json')) {
+      // Roo Code's and Kilo Code's task files are named as Cline's: told apart by their folder and their first message.
+      const roo = await rooTaskFile(file);
+      if (roo) return { agent: roo.family, id: roo.id, file, modified: info.mtimeMs, cwd: roo.cwd ?? path.resolve(root) };
       const cline = await clineTaskFile(file);
       if (cline) return { agent: 'cline', id: cline.id, file, modified: info.mtimeMs, cwd: cline.cwd ?? path.resolve(root) };
       const opencode = await openCodeSessionFile(file);
       if (opencode) return { agent: 'opencode', id: opencode.id, file, modified: info.mtimeMs, cwd: opencode.cwd };
-      throw new Error(`${file} is not a Gemini CLI session, nor a Cline task's api_conversation_history.json / ui_messages.json, nor an OpenCode 1.x one (the agents that keep sessions as .json files).`);
+      throw new Error(`${file} is not a Gemini CLI session, nor a Cline, Roo Code or Kilo Code task's api_conversation_history.json / ui_messages.json, nor an OpenCode 1.x one (the agents that keep sessions as .json files).`);
     }
     const copilot = await copilotSessionFile(file);
     if (copilot) {
@@ -1497,8 +1511,8 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
     const why = agent ? sessions.unreadableBy?.[agent] : sessions.unreadable;
     const unreadable = why ? ` ${why}` : '';
     throw new Error(
-      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline or Aider'} session found for ${path.basename(root)}.${unreadable} ` +
-        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode, the Cline task folders (VS Code globalStorage/saoudrizwan.claude-dev, ~/.cline/data) and the repository .aider.chat.history.md (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME / BATON_CLINE_DIR / AIDER_CHAT_HISTORY_FILE); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, a Gemini CLI .json one, or an Aider .aider.chat.history.md>.',
+      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code or Kilo Code'} session found for ${path.basename(root)}.${unreadable} ` +
+        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode, the Cline task folders (VS Code globalStorage/saoudrizwan.claude-dev, ~/.cline/data), the Roo Code and Kilo Code ones (globalStorage/rooveterinaryinc.roo-cline, kilocode.kilo-code), Kilo 7 in ~/.local/share/kilo and the repository .aider.chat.history.md (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME / BATON_CLINE_DIR / BATON_ROO_DIR / BATON_KILO_DIR / AIDER_CHAT_HISTORY_FILE); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, a Gemini CLI .json one, a Cline, Roo Code or Kilo Code task api_conversation_history.json, or an Aider .aider.chat.history.md>.',
     );
   }
   if (w === 'latest' || agent) return pool[0]!;
@@ -1511,6 +1525,9 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
 /** Read a session file, one line at a time (transcripts reach hundreds of MB); an OpenCode session from its files or database rows. */
 export async function readSession(session: SessionFile, env: NodeJS.ProcessEnv = process.env): Promise<SessionRecord> {
   if (session.agent === 'opencode') return readOpenCodeSession(session, env);
+  // Kilo 7's session is a row of kilo.db (OpenCode's shapes); a task of Kilo's earlier extension is a Roo-style task folder.
+  if (session.agent === 'kilo') return path.basename(session.file) === 'api_conversation_history.json' ? readRooSession(session) : readOpenCodeSession(session, env);
+  if (session.agent === 'roo') return readRooSession(session);
   if (session.agent === 'copilot') return readCopilotSession(session, env);
   if (session.agent === 'cline') return readClineSession(session);
   if (session.agent === 'aider') return readAiderSession(session);

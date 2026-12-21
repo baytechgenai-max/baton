@@ -14,6 +14,7 @@ import { openCodeV1Story, writeOpenCodeStorage } from './opencode-fixtures.js';
 import { COPILOT_ID, copilotStory, writeCopilotSession } from './copilot-fixtures.js';
 import { CLINE_TASK_ID, clineApi, clineUi, writeClineTask } from './cline-fixtures.js';
 import { aiderStory, writeAiderHistory } from './aider-fixtures.js';
+import { ROO_TASK_ID, rooApi, rooUi, writeRooTask } from './roo-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -39,7 +40,7 @@ const clients: Client[] = [];
 function homeEnv(home: string, user: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'].includes(k)) env[k] = v;
+    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'].includes(k)) env[k] = v;
   }
   return {
     ...env,
@@ -669,6 +670,97 @@ test('Aider on one machine, no hub: its history handed to Codex as ada/aider wit
   assert.equal(next.code, 0, next.stderr);
   const files: string[] = JSON.parse(next.stdout).code_state.files;
   assert.ok(!files.some((f) => f.includes('baton') || f.includes('.aider.chat')), next.stdout);
+});
+
+test('Roo Code on one machine, no hub: its task handed to Codex as rae/roo with exit codes, and a Claude Code session handed to Roo Code as .roo/rules/baton-handoff.md kept out of git, beside the repository\'s own rules (AGENTS.local.md when a .roorules file would be hidden)', async () => {
+  const rae = path.join(dir, 'home-rae');
+  await mkdir(rae, { recursive: true });
+  const repo = await clone(rae, 'rae', 'app');
+  await writeFile(path.join(repo, 'src', 'config.js'), 'export const port = () => Number(process.env.PORT ?? 8080);\n');
+  // Roo Code's task folder, where its CLI keeps them: ~/.vscode-mock/global-storage/tasks/<id>/ (no BATON_ROO_DIR here).
+  await writeRooTask(path.join(rae, '.vscode-mock', 'global-storage'), ROO_TASK_ID, rooApi(repo), rooUi());
+
+  const sent = await baton(rae, 'rae', ['--user', 'rae', '--machine', 'r1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Roo Code session 0194a3c2 \(2026-12-20 10:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /\*\*Commands whose last run failed:\*\*\n\n- `npm test` \(exit 1\)\n- `sleep 30`/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Roo Code\):\*\*\n\n- `npm run e2e`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by rae\/roo@r1 .*\| to: codex/);
+
+  const codex = await baton(rae, 'rae', ['--user', 'rae', '--machine', 'r1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as rae\/codex@r1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Roo Code session/);
+  assert.match(codex.stdout, /1\. \[completed\] Read PORT in src\/server\.js\n2\. \[in_progress\] Update the server tests\n3\. \[pending\] Document PORT in the README/);
+  assert.match(codex.stdout, /`src\/config\.js` \(created\)/);
+  assert.match(codex.stdout, /- Should the README mention PORT as well\?/);
+  for (const leak of [...LEAKS, 'LEAK-SIDECHAIN', 'LEAK-PERSON']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to Roo Code: a Claude Code session, handed over by name; the brief goes where Roo reads its rules, beside AGENTS.md.
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  await writeClaude(path.join(rae, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  const toRoo = await baton(rae, 'rae', ['--user', 'rae', '--machine', 'r1', 'handoff', '--from-session', 'claude-code', '--to', 'roo', '--yes', '-m', 'Over to Roo.'], repo);
+  assert.equal(toRoo.code, 0, toRoo.stderr);
+  assert.match(toRoo.stdout, /handoff\/main v2 .* by rae\/claude-code@r1 .*\| to: roo/);
+  const before = git(rae, 'rae', repo, 'status', '--porcelain');
+  const picked = await baton(rae, 'rae', ['--user', 'rae', '--machine', 'r1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as rae\/roo@r1/);
+  assert.match(picked.stdout, /Brief written to \.roo\/rules\/baton-handoff\.md for Roo Code \(a rules file read with every request; listed in \.git\/info\/exclude, so never committed or handed on\)\. This repository's own AGENTS\.md is left as it is: Roo Code reads it too\./);
+  assert.match(picked.stdout, /Next: open this folder in Roo Code /);
+  const md = await readFile(path.join(repo, '.roo', 'rules', 'baton-handoff.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Roo Code\n/);
+  assert.match(md, /Handoff note from rae\/claude-code@r1:\n\n> Over to Roo\./);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  assert.equal(git(rae, 'rae', repo, 'status', '--porcelain'), before, 'the rules file is not a change git sees');
+  // A repository with a .roorules file and no .roo/rules/: Baton puts the brief in AGENTS.local.md so a new rules folder does not hide it.
+  await rm(path.join(repo, '.roo'), { recursive: true });
+  await writeFile(path.join(repo, '.roorules'), 'Always be terse.\n');
+  const third = await baton(rae, 'rae', ['--user', 'rae', '--machine', 'r1', 'handoff', '--from-session', 'claude-code', '--to', 'roo', '--yes', '-m', 'Again.'], repo);
+  assert.equal(third.code, 0, third.stderr);
+  const fallback = await baton(rae, 'rae', ['--user', 'rae', '--machine', 'r1', 'resume', '--json'], repo);
+  assert.equal(fallback.code, 0, fallback.stderr);
+  assert.equal(JSON.parse(fallback.stdout).rule, path.join(await realpath(repo), 'AGENTS.local.md'));
+  assert.equal(await readFile(path.join(repo, '.roorules'), 'utf8'), 'Always be terse.\n');
+  assert.match(await readFile(path.join(repo, '.git', 'info', 'exclude'), 'utf8'), /\n\/AGENTS\.local\.md\n/);
+  // The brief never travels: the next handoff's code state does not carry either file.
+  const next = await baton(rae, 'rae', ['--user', 'rae', '--machine', 'r1', 'handoff', '--from-session', 'roo', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('baton-handoff') || f.includes('AGENTS.local')), next.stdout);
+});
+
+test('Kilo Code 7 on one machine, no hub: its session (~/.local/share/kilo, OpenCode\'s shapes) handed to Codex as kit/kilo, and a Claude Code session handed to Kilo Code as BATON-HANDOFF.md named in kilo.json beside the repository\'s own CLAUDE.md', async () => {
+  const kit = path.join(dir, 'home-kit');
+  await mkdir(kit, { recursive: true });
+  const repo = await clone(kit, 'kit', 'app');
+  await writeFile(path.join(repo, 'src', 'config.js'), 'export const port = () => Number(process.env.PORT ?? 8080);\n');
+  await writeOpenCodeStorage(path.join(kit, '.local', 'share', 'kilo'), openCodeV1Story(repo));
+
+  const sent = await baton(kit, 'kit', ['--user', 'kit', '--machine', 'k1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Kilo Code session ses_4c1f /);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by kit\/kilo@k1 .*\| to: codex/);
+  const codex = await baton(kit, 'kit', ['--user', 'kit', '--machine', 'k1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Kilo Code session/);
+  assert.match(codex.stdout, /outcome not recorded by Kilo Code/);
+
+  // And to Kilo Code: the repository has a CLAUDE.md, which a new AGENTS.md would take the place of in Kilo's instruction loader.
+  await writeFile(path.join(repo, 'CLAUDE.md'), '# Our own Claude rules\n');
+  await writeClaude(path.join(kit, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  const toKilo = await baton(kit, 'kit', ['--user', 'kit', '--machine', 'k1', 'handoff', '--from-session', 'claude-code', '--to', 'kilo', '--yes', '-m', 'Over to Kilo.'], repo);
+  assert.equal(toKilo.code, 0, toKilo.stderr);
+  const picked = await baton(kit, 'kit', ['--user', 'kit', '--machine', 'k1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as kit\/kilo@k1/);
+  assert.match(picked.stdout, /Brief written to BATON-HANDOFF\.md for Kilo Code; listed in \.git\/info\/exclude, so never committed or handed on\. This repository's own CLAUDE\.md is left as it is/);
+  assert.match(picked.stdout, /is added to "instructions" in kilo\.json, so Kilo Code reads it too/);
+  assert.deepEqual(JSON.parse(await readFile(path.join(repo, 'kilo.json'), 'utf8')).instructions, ['BATON-HANDOFF.md']);
+  assert.equal(await readFile(path.join(repo, 'CLAUDE.md'), 'utf8'), '# Our own Claude rules\n');
+  assert.match(await readFile(path.join(repo, 'BATON-HANDOFF.md'), 'utf8'), /# Handoff from a Claude Code session, for Kilo Code\n/);
+  const next = await baton(kit, 'kit', ['--user', 'kit', '--machine', 'k1', 'handoff', '--from-session', 'kilo', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('BATON-HANDOFF') || f.includes('kilo.json')), next.stdout);
 });
 
 test('a hub named but no space for it: handoff fails before the brief, and says how to start one', async () => {

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AIDER_CONF_MARK, AIDER_HANDOFF, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { AIDER_CONF_MARK, AIDER_HANDOFF, ROO_FALLBACK, ROO_RULES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
@@ -51,8 +51,8 @@ export interface CapturedState {
 /** Largest total patch carried in one handoff (commits + working tree). Bigger: commit and push instead. */
 export const MAX_PATCH_BYTES = 5 * 1024 * 1024;
 
-/** Untracked files never carried: names that usually hold credentials (Aider's config can hold API keys; its chat, input and LLM histories hold whatever was typed and answered). */
-const SECRET_NAME = /(^|\/)(\.env(\..*)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|\.npmrc|\.netrc|credentials(\.json)?|\.aider\.(conf\.yml|chat\.history\.md|input\.history|llm\.history))$/i;
+/** Untracked files never carried: names that usually hold credentials (Aider's config can hold API keys; its chat, input and LLM histories hold whatever was typed and answered; Roo Code's and Kilo Code's project MCP settings hold the keys of the servers they start). */
+const SECRET_NAME = /(^|\/)(\.env(\..*)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|\.npmrc|\.netrc|credentials(\.json)?|\.aider\.(conf\.yml|chat\.history\.md|input\.history|llm\.history)|\.(roo|kilocode)\/mcp\.json)$/i;
 
 interface GitResult {
   code: number;
@@ -309,17 +309,22 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * `CODEX_SANDBOX_NETWORK_DISABLED` when it runs a command in its sandbox); Gemini CLI sets
  * `GEMINI_CLI=1` (its shell tool's documentation); OpenCode sets `OPENCODE=1` for the commands it
  * runs (1.x `packages/opencode/src/index.ts`, 2.x `packages/core/src/tool/plugin/shell.ts`);
- * Copilot CLI sets `COPILOT_CLI=1` in its shells' environment (`@github/copilot@1.0.62` `app.js`).
+ * Copilot CLI sets `COPILOT_CLI=1` in its shells' environment (`@github/copilot@1.0.62` `app.js`); Kilo Code 7
+ * sets `KILO=1` (and `OPENCODE=1`, as the OpenCode it forks does); Roo Code sets `ROO_ACTIVE=true` in its terminals.
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
-export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | undefined {
-  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot')[] = [];
+export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | undefined {
+  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo')[] = [];
   if (env.CLAUDECODE === '1') found.push('claude-code');
   if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED) found.push('codex');
   if (env.GEMINI_CLI === '1') found.push('gemini');
-  if (env.OPENCODE === '1') found.push('opencode');
+  // Kilo 7 is a fork of OpenCode and sets both OPENCODE=1 and KILO=1 (v7.10.0 `src/index.ts`, `kilocode/cli/setup.ts`): both mean Kilo.
+  if (env.KILO === '1') found.push('kilo');
+  else if (env.OPENCODE === '1') found.push('opencode');
   if (env.COPILOT_CLI === '1') found.push('copilot');
+  // Roo Code puts ROO_ACTIVE=true in its terminals' environment (v3.54.0 `integrations/terminal/Terminal.ts`).
+  if (env.ROO_ACTIVE === 'true') found.push('roo');
   return found.length === 1 ? found[0] : undefined;
 }
 
@@ -343,6 +348,16 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // GitHub's documentation: instruction files changed during a session are read when it is resumed or a new one starts.
     if (callingAgent(env) === 'copilot') return `The brief is in Copilot CLI's custom instructions now (${COPILOT_INSTRUCTIONS}): it is read when a session starts, so run /new (or exit and copilot --continue), or read the file now.`;
     return `Next: start Copilot CLI (copilot) in this folder: it reads the brief with its custom instructions (/instructions lists them). Delete ${COPILOT_INSTRUCTIONS} once the work is picked up.`;
+  }
+  if (format === 'roo') {
+    // Roo Code builds its custom instructions again for every model request (v3.54.0 `Task.attemptApiRequest`).
+    if (callingAgent(env) === 'roo') return `The brief is in Roo Code's rules now: they are read again with every request, so it applies from your next message. Delete the file once the work is picked up.`;
+    return `Next: open this folder in Roo Code (VS Code): it reads the brief with its rules (the Rules tab of its Modes settings lists them), in a new task or from the next message of one already open. Delete the file once the work is picked up.`;
+  }
+  if (format === 'kilo') {
+    // AGENTS.md is read again for every step (v7.10.0 `session/prompt.ts`); the `instructions` setting is read with the config, at start.
+    if (callingAgent(env) === 'kilo') return `The brief is in Kilo Code's instructions now: AGENTS.md is read again with your next message; a file named in kilo.json is read once Kilo Code starts again.`;
+    return `Next: open this folder in Kilo Code (the VS Code extension or its kilo CLI): it reads the brief with its instructions (AGENTS.md, and the files kilo.json names). Delete the file once the work is picked up.`;
   }
   if (format === 'aider') {
     // Aider reads files only when told to; `baton resume` prints how (see `writeAiderHandoff`).
@@ -497,6 +512,13 @@ export interface OpenCodeInstructionsResult {
 
 /** OpenCode's project config files, as Baton may change them: at the top, then in `.opencode/`. */
 const OPENCODE_CONFIGS = ['opencode.json', 'opencode.jsonc', '.opencode/opencode.json', '.opencode/opencode.jsonc'];
+/**
+ * Kilo Code 7's (a fork of OpenCode; v7.10.0 `config/config.ts`, `kilocode/config/config.ts`): it merges every
+ * `kilo.jsonc`, `kilo.json`, `opencode.jsonc` and `opencode.json` it finds from the folder it starts in up to the top
+ * of the checkout, and those in `.kilo/` and `.opencode/`; the ones Baton makes or changes are `kilo.json` at the
+ * top, then `.kilo/kilo.json`.
+ */
+const KILO_CONFIGS = ['kilo.json', 'kilo.jsonc', '.kilo/kilo.json', '.kilo/kilo.jsonc', 'opencode.json', 'opencode.jsonc', '.opencode/opencode.json', '.opencode/opencode.jsonc'];
 
 /**
  * Write the brief, in the OpenCode format, where OpenCode reads instructions, and keep it out of
@@ -515,11 +537,20 @@ const OPENCODE_CONFIGS = ['opencode.json', 'opencode.jsonc', '.opencode/opencode
  *   lists across its config files, so a new file beside the repository's `opencode.jsonc` adds to it.
  *   A config file git tracks, or that is not plain JSON (comments), is not changed: `todo` says
  *   what to add.
+ *
+ * Kilo Code 7 (`product: 'kilo'`, a fork of OpenCode; v7.10.0 `session/instruction.ts`, which reads AGENTS.md,
+ * CLAUDE.md and CONTEXT.md the same way and re-reads them for every step) is written the same way, with
+ * `kilo.json` (made with Kilo's `$schema`, else `.kilo/kilo.json`) where OpenCode has `opencode.json`.
  */
-export async function writeOpenCodeInstructions(repoDir: string, text: string): Promise<OpenCodeInstructionsResult> {
+export async function writeOpenCodeInstructions(repoDir: string, text: string, product: 'opencode' | 'kilo' = 'opencode'): Promise<OpenCodeInstructionsResult> {
+  const kilo = product === 'kilo';
+  const name = kilo ? 'Kilo Code' : 'OpenCode';
+  const known = kilo ? KILO_CONFIGS : OPENCODE_CONFIGS;
+  const editable = kilo ? ['kilo.json', '.kilo/kilo.json'] : ['opencode.json', '.opencode/opencode.json'];
+  const schema = kilo ? 'https://app.kilo.ai/config.json' : 'https://opencode.ai/config.json';
   const repo = await topOf(repoDir);
   const body = text.endsWith('\n') ? text : `${text}\n`;
-  const why = 'The handoff brief `baton resume` writes for OpenCode (never committed)';
+  const why = `The handoff brief \`baton resume\` writes for ${name} (never committed)`;
   const agents = path.join(repo, OPENCODE_CONTEXT);
   const existing = await readFile(agents, 'utf8').catch(() => undefined);
   const ours = existing === undefined || existing.startsWith(HANDOFF_MARK);
@@ -547,22 +578,22 @@ export async function writeOpenCodeInstructions(repoDir: string, text: string): 
       return { text: raw }; // comments or trailing commas: Baton does not touch it
     }
   };
-  for (const rel of OPENCODE_CONFIGS) {
+  for (const rel of known) {
     if (names((await read(rel)).json?.instructions).includes(HANDOFF_FILE)) return { file, via: 'instructions', excluded, beside };
   }
-  for (const rel of ['opencode.json', '.opencode/opencode.json']) {
+  for (const rel of editable) {
     if (await tracked(repo, rel)) continue;
     const target = path.join(repo, ...rel.split('/'));
     const now = await read(rel);
     if (now.text !== undefined && !now.json) continue;
-    const config = now.json ?? { $schema: 'https://opencode.ai/config.json' };
+    const config = now.json ?? { $schema: schema };
     config.instructions = [...names(config.instructions), HANDOFF_FILE];
     await mkdir(path.dirname(target), { recursive: true });
     await writeFile(target, `${JSON.stringify(config, null, 2)}\n`);
-    if (now.text === undefined) excluded = (await excludeFromGit(repo, rel, 'OpenCode config `baton resume` made to load its handoff brief (never committed)')) && excluded;
+    if (now.text === undefined) excluded = (await excludeFromGit(repo, rel, `${name} config \`baton resume\` made to load its handoff brief (never committed)`)) && excluded;
     return { file, via: 'instructions', excluded, beside, config: target };
   }
-  const todo = `add "${HANDOFF_FILE}" to "instructions" in opencode.json (e.g. "instructions": ["${HANDOFF_FILE}"]), or paste the brief into your first message`;
+  const todo = `add "${HANDOFF_FILE}" to "instructions" in ${kilo ? 'kilo.json' : 'opencode.json'} (e.g. "instructions": ["${HANDOFF_FILE}"]), or paste the brief into your first message`;
   return { file, via: 'instructions', excluded, beside, todo };
 }
 
@@ -657,6 +688,71 @@ export async function writeClineRules(repoDir: string, text: string): Promise<Cl
       const others = (await readdir(path.join(repo, name)).catch(() => [] as string[])).filter((n) => !(name === '.clinerules' && n === 'baton-handoff.md'));
       if (others.length > 0) beside.push(`${name}/`);
     } else beside.push(name);
+  }
+  return { file, excluded, fallback, beside };
+}
+
+export interface RooRulesResult {
+  /** The file the brief is in ({@link ROO_RULES}, or {@link ROO_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** The brief is in {@link ROO_FALLBACK}: a `.roo/rules/` file would have taken the place of the repository's `.roorules` / `.clinerules` file. */
+  fallback: boolean;
+  /** The repository's own rule files the brief is read beside. */
+  beside: string[];
+}
+
+/** Whether a folder has a file in it (Roo reads every file of `.roo/rules/`, subfolders too), apart from the brief's own. */
+async function hasRuleFiles(dir: string, ours?: string): Promise<boolean> {
+  const entries = (await readdir(dir, { recursive: true }).catch(() => [])) as string[];
+  for (const rel of entries) {
+    const full = path.join(dir, rel);
+    if (full !== ours && (await stat(full).catch(() => null))?.isFile()) return true;
+  }
+  return false;
+}
+
+/**
+ * Write the brief, in the Roo Code format, where Roo Code reads its rules ({@link ROO_RULES}), and keep it out of
+ * git (`info/exclude`, as for the other agents). Roo Code (v3.54.0 `custom-instructions.ts`) reads every file of
+ * `~/.roo/rules/` and `.roo/rules/`; only when none of them has a file does it read a single `.roorules` or
+ * `.clinerules` file instead; and AGENTS.md / AGENT.md and `AGENTS.local.md` beside them. So the brief is
+ * `.roo/rules/baton-handoff.md`, with no rule of the repository changed, except when it has a `.roorules` or
+ * `.clinerules` FILE and no file in `.roo/rules/`: the new file would take that rule's place. Then the brief goes to
+ * {@link ROO_FALLBACK}, which Roo reads as well. A file of the chosen name that git tracks, or one Baton did not write
+ * (no {@link HANDOFF_MARK} in its first lines), is left alone (an error says so, and the brief is printed).
+ */
+export async function writeRooRules(repoDir: string, text: string, env: NodeJS.ProcessEnv = process.env): Promise<RooRulesResult> {
+  const repo = await topOf(repoDir);
+  const home = env.HOME || env.USERPROFILE || os.homedir();
+  const ours = path.join(repo, ...ROO_RULES.split('/'));
+  const projectRules = await hasRuleFiles(path.join(repo, '.roo', 'rules'), ours);
+  const globalRules = await hasRuleFiles(path.join(home, '.roo', 'rules'));
+  const legacy: string[] = [];
+  for (const name of ['.roorules', '.clinerules']) {
+    const found = await stat(path.join(repo, name)).catch(() => null);
+    // Roo reads a legacy file only when it has text.
+    if (found?.isFile() && (await readFile(path.join(repo, name), 'utf8').catch(() => '')).trim() !== '') legacy.push(name);
+  }
+  const fallback = legacy.length > 0 && !projectRules && !globalRules;
+  const rel = fallback ? ROO_FALLBACK : ROO_RULES;
+  const file = path.join(repo, ...rel.split('/'));
+  if (await tracked(repo, rel)) throw new Error(`${rel} is tracked by git in this repository; Baton does not overwrite it. The brief is printed below instead.`);
+  const existing = await readFile(file, 'utf8').catch(() => undefined);
+  if (existing !== undefined && !existing.split('\n').slice(0, 8).includes(HANDOFF_MARK)) {
+    throw new Error(`${rel} is already here and Baton did not write it; Baton does not overwrite it${fallback ? `, and putting the brief in ${ROO_RULES} would make Roo Code stop reading this repository's ${legacy.join(' and ')}` : ''}. The brief is printed below instead.`);
+  }
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
+  const excluded = await excludeFromGit(repo, rel, 'The handoff brief `baton resume` writes for Roo Code (never committed)');
+  const beside: string[] = [];
+  if (projectRules) beside.push('.roo/rules/');
+  if (fallback) beside.push(...legacy);
+  for (const name of ['AGENTS.md', 'AGENT.md']) {
+    // A brief Baton wrote for another agent (AGENTS.md for OpenCode) is not the repository's own.
+    const own = await readFile(path.join(repo, name), 'utf8').catch(() => undefined);
+    if (own !== undefined && !own.startsWith(HANDOFF_MARK)) beside.push(name);
   }
   return { file, excluded, fallback, beside };
 }
