@@ -63,6 +63,7 @@ const env = {
   BATON_AIDER_HOME: path.join(scratch, 'aider-home'),
   BATON_ROO_DIR: path.join(scratch, 'roo'),
   BATON_KILO_DIR: path.join(scratch, 'kilo'),
+  BATON_ZED_DIR: path.join(scratch, 'zed'),
   GIT_CONFIG_GLOBAL: path.join(scratch, 'gitconfig'),
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'You',

@@ -43,10 +43,15 @@
 //  23. baton handoff --from-session kilo, then baton resume: Kilo Code's exit codes, for Codex
 //  24. baton handoff --from-session claude-code --to kilo, then baton resume: the brief written as
 //      BATON-HANDOFF.md named in kilo.json "instructions", beside the project's AGENTS.md, kept out of git
-//  25. baton handoff --from-session codex ...  now published to the hub's space
-//  26. baton resume handoff/main               in a separate clone (another machine): rebuilt
+// and Zed (threads/threads.db under the sandbox's BATON_ZED_DIR; its threads are zstd-compressed, so this leg runs only on
+// Node 22.15 or later, which can read them: on Node 20 it is skipped, with the reason printed):
+//  25. baton handoff --from-session zed, then baton resume: Zed's exit codes, for Codex (Zed keeps no plan)
+//  26. baton handoff --from-session claude-code --to zed, then baton resume: the project has an AGENTS.md, which Zed
+//      reads as its only instructions file, so the brief is .baton/handoff.md and the line says how to give it to Zed
+//  27. baton handoff --from-session codex ...  now published to the hub's space
+//  28. baton resume handoff/main               in a separate clone (another machine): rebuilt
 // Nothing touches your ~/.baton, ~/.claude, ~/.codex, ~/.cursor, ~/.gemini, ~/.local/share/opencode, ~/.copilot, Cline's
-// VS Code or ~/.cline folders, Roo Code's or Kilo Code's folders (VS Code globalStorage, ~/.vscode-mock, ~/.local/share/kilo), ~/.aider.conf.yml or git config, and nothing listens beyond 127.0.0.1.
+// VS Code or ~/.cline folders, Roo Code's, Kilo Code's or Zed's folders (VS Code globalStorage, ~/.vscode-mock, ~/.local/share/kilo, Zed's data folder), ~/.aider.conf.yml or git config, and nothing listens beyond 127.0.0.1.
 //
 //   npm run build && npm run try          (add -- --keep to keep the sandbox and print its path)
 //   node infra/try-handoff.mjs --cli <cli.js>   the same with another build of `baton`, such as the one
@@ -56,7 +61,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeKiloSession, writeOpenCodeSession, writeRooTask } from './synthetic-sessions.mjs';
+import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeKiloSession, writeOpenCodeSession, writeRooTask, writeZedThread, canZstd } from './synthetic-sessions.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cliAt = process.argv.indexOf('--cli');
@@ -83,6 +88,8 @@ const env = {
   // Roo Code's tasks (VS Code's globalStorage/rooveterinaryinc.roo-cline, ~/.vscode-mock) and Kilo Code 7's data folder ($XDG_DATA_HOME/kilo): the sandbox's, via our own overrides.
   BATON_ROO_DIR: path.join(sandbox, 'roo'),
   BATON_KILO_DIR: path.join(sandbox, 'kilo'),
+  // Zed's data folder (macOS ~/Library/Application Support/Zed, Linux $XDG_DATA_HOME/zed, Windows %LOCALAPPDATA%\\Zed): the sandbox's.
+  BATON_ZED_DIR: path.join(sandbox, 'zed'),
   // Aider's home folder (its ~/.aider.conf.yml is looked at before Baton makes a config in the project): the sandbox's.
   BATON_AIDER_HOME: path.join(sandbox, 'aider-home'),
   // A scratch identity for the scratch project's commits; your own git config is not read or changed.
@@ -423,6 +430,46 @@ try {
     throw new Error('The Kilo Code brief is not where Kilo Code reads it, git sees it, or AGENTS.md changed.');
   }
 
+  // Zed: threads/threads.db under BATON_ZED_DIR; its threads are zstd-compressed, which Node reads from 22.15.
+  const zed = await writeZedThread(path.join(sandbox, 'zed'), project);
+  if (!zed) {
+    console.log(`\n25. and 26. Zed: skipped. Zed keeps its agent threads zstd-compressed, which Node ${process.versions.node} cannot ${canZstd ? 'write here (no SQLite writer)' : 'read'}: reading them needs Node 22.15 or later (run \`npm run try\` with one to see Zed).`);
+  } else {
+    console.log(`\n   (Zed works on in ${path.basename(project)}/: its thread is a zstd-compressed row of threads/threads.db under BATON_ZED_DIR.)`);
+    await baton(
+      '25. Zed stops. `--from-session zed` names it (to Codex by default); Zed writes each exit code in a command\'s result, and has no plan to carry:',
+      ['handoff', '--from-session', 'zed', '--yes', '-m', 'Over to Codex: GREETING=" hi " still fails.'],
+      project,
+      /handoff\/main v20 .* by \S+\/zed@\S+ .*\| to: codex/,
+      { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' },
+    );
+    await baton(
+      '    Codex, in the same folder:',
+      ['resume'],
+      project,
+      /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from a Zed session[\s\S]*`greet\.js` \(edited\)[\s\S]*- `GREETING=' hi ' node test\.js` \(exit 1\)[\s\S]*outcome not recorded by Zed[\s\S]*`npm run e2e`[\s\S]*Should test\.js trim GREETING too\?/,
+    );
+    await baton('26. And to Zed: hand the Claude Code session over by name, to Zed:', ['handoff', '--from-session', 'claude-code', '--to', 'zed', '--yes', '-m', 'Over to Zed.'], project, /handoff\/main v21 .* by \S+\/claude-code@\S+ .*\| to: zed/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+    await baton(
+      '    Zed, in the same folder (or `baton resume --agent zed`): Zed reads only the first instructions file it finds and here that is the project\'s own AGENTS.md, so the brief is .baton/handoff.md and the line says how to give it to Zed',
+      ['resume'],
+      project,
+      /as \S+\/zed@[\s\S]*Brief written to \.baton\/handoff\.md for Zed[\s\S]*here AGENTS\.md, so a \.rules file would have hidden it[\s\S]*agent: add selection to thread[\s\S]*# Handoff from a Claude Code session, for Zed/,
+      { headOnly: 14, then: 'the brief itself, as written to .baton/handoff.md' },
+    );
+    const zedMd = await readFile(path.join(project, '.baton', 'handoff.md'), 'utf8');
+    const zedSeen = await git(project, 'status', '--porcelain', '--untracked-files=all');
+    let rules = true;
+    try {
+      await readFile(path.join(project, '.rules'), 'utf8');
+    } catch {
+      rules = false;
+    }
+    if (!zedMd.includes('# Handoff from a Claude Code session, for Zed') || rules || /\.baton|\.rules/.test(zedSeen) || !(await readFile(path.join(project, 'AGENTS.md'), 'utf8')).startsWith('# How we work here')) {
+      throw new Error('The Zed brief is not in .baton/handoff.md, a .rules file hides AGENTS.md, git sees the brief, or AGENTS.md changed.');
+    }
+  }
+
   // A teammate's machine needs a hub. `baton up --local` (this machine only) stands in for `baton up`.
   console.log('\nFor a teammate or another machine you need a hub; you would leave this running in another terminal\n(`baton up` for the LAN; here `--local`, so nothing listens beyond 127.0.0.1):\n  $ baton up --local');
   hub = spawn(process.execPath, [cli, 'up', '--local', '--port', '0', '--mcp-port', '0', '--data', path.join(sandbox, 'hub'), '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -445,16 +492,16 @@ try {
     });
   });
   console.log(indent(`Baton is up: space "${info.space.name}", hub ${info.localHub}, saved as the default, so handoffs now go there.`));
-  await baton('25. With a hub set up, the same command publishes to the space:', ['handoff', '--from-session', 'codex', '--yes', '-m', 'For a teammate: the empty GREETING case is still open.'], project, /Handed off: handoff\/main v1 .* by \S+\/codex@/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4; the brief preview printed first is left out here' });
+  await baton('27. With a hub set up, the same command publishes to the space:', ['handoff', '--from-session', 'codex', '--yes', '-m', 'For a teammate: the empty GREETING case is still open.'], project, /Handed off: handoff\/main v1 .* by \S+\/codex@/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4; the brief preview printed first is left out here' });
   const clone = path.join(sandbox, 'greeter-teammate');
   await git(sandbox, 'clone', '--quiet', origin, clone);
-  await baton(`26. In a separate clone (as on a teammate's machine), ${path.basename(clone)}/:`, ['resume', name], clone, /Resumed [\s\S]*matches the sender's byte for byte[\s\S]*Acknowledged as/, { headOnly: 5, then: 'the CLAUDE.md brief, as in step 5' });
+  await baton(`28. In a separate clone (as on a teammate's machine), ${path.basename(clone)}/:`, ['resume', name], clone, /Resumed [\s\S]*matches the sender's byte for byte[\s\S]*Acknowledged as/, { headOnly: 5, then: 'the CLAUDE.md brief, as in step 5' });
 
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
   console.log(
     [
       '',
-      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor, Gemini CLI to Claude Code, Codex to Gemini CLI and Gemini CLI to Codex, OpenCode to Claude Code and Codex to OpenCode, Copilot CLI to Codex and Claude Code to Copilot CLI, Cline to Codex and Claude Code to Cline, Aider to Codex and Claude Code to Aider, Roo Code to Codex and Claude Code to Roo Code, Kilo Code to Codex and Claude Code to Kilo Code with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
+      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor, Gemini CLI to Claude Code, Codex to Gemini CLI and Gemini CLI to Codex, OpenCode to Claude Code and Codex to OpenCode, Copilot CLI to Codex and Claude Code to Copilot CLI, Cline to Codex and Claude Code to Cline, Aider to Codex and Claude Code to Aider, Roo Code to Codex and Claude Code to Roo Code, Kilo Code to Codex and Claude Code to Kilo Code${zed ? ', Zed to Codex and Claude Code to Zed' : ' (Zed skipped: its threads need Node 22.15 or later to read)'} with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
       '',
       'Your turn, with your own project (after `npm link -w code` puts baton and baton-mcp on your PATH;',
       `without it, run alias baton="node '${cli}'" in each terminal, or type that path;`,
@@ -462,9 +509,9 @@ try {
       '  in the folder Claude Code worked in:       baton handoff --from-session',
       '  Codex, in the same folder or a worktree:   baton resume',
       '  and back: the same two commands; the newest session (Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI,',
-      '  Cline, Aider, Roo Code or Kilo Code) is the one handed off, or name it: --from-session cursor (or claude-code, codex, gemini, opencode,',
-      '  copilot, cline, aider, roo, kilo). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code and Kilo Code pick up with: baton resume --agent cursor',
-      '  (or --agent gemini, opencode, copilot, cline, aider, roo, kilo)',
+      '  Cline, Aider, Roo Code, Kilo Code or Zed) is the one handed off, or name it: --from-session cursor (or claude-code, codex, gemini, opencode,',
+      '  copilot, cline, aider, roo, kilo, zed). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code and Zed pick up with: baton resume --agent cursor',
+      '  (or --agent gemini, opencode, copilot, cline, aider, roo, kilo, zed)',
       '  For a teammate\'s machine: `baton up --for <name>` once, then the same two commands.',
     ].join('\n'),
   );

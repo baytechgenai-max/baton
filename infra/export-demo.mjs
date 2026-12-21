@@ -89,6 +89,7 @@ try {
   BATON_AIDER_HOME: path.join(sandbox, 'aider-home'),
   BATON_ROO_DIR: path.join(sandbox, 'roo'),
   BATON_KILO_DIR: path.join(sandbox, 'kilo'),
+  BATON_ZED_DIR: path.join(sandbox, 'zed'),
     GIT_CONFIG_GLOBAL: path.join(sandbox, 'gitconfig'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'alice',

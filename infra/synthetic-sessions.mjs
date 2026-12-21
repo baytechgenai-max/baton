@@ -10,6 +10,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdir, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 /**
  * A short Claude Code transcript for `cwd` under `claudeDir` (what CLAUDE_CONFIG_DIR points at), in
@@ -534,4 +535,57 @@ export async function writeKiloSession(kiloDir, cwd) {
   const file = path.join(storage, 'session', project, `${id}.json`);
   await put(file, info);
   return { layout: 'storage/', file };
+}
+
+/** Whether this Node can write (and so Baton, run by it, read) Zed's zstd-compressed threads: 22.15 and later. */
+export const canZstd = typeof zlib.zstdCompressSync === 'function' && typeof zlib.zstdDecompressSync === 'function';
+
+/**
+ * A short Zed agent thread for `cwd` under `zedDir` (BATON_ZED_DIR here; Zed keeps `threads/threads.db` in its data
+ * folder), as Zed 1.33 keeps it (see code/test/zed-fixtures.ts): one row of the `threads` table, its JSON compressed
+ * with zstd (`data_type` zstd), `folder_paths` naming the project. An edit of greet.js (Zed's own diff is in the
+ * tool's output), two runs of test.js with the exit code in each result (one fails), a run that ended with no exit
+ * code, and a question nobody answered. Zed has no to-do tool, so no plan. Returns the database file, or undefined
+ * when this Node cannot write zstd or no SQLite writer is here.
+ */
+export async function writeZedThread(zedDir, cwd) {
+  const write = sqliteWriter();
+  if (!canZstd || !write) return undefined;
+  const text = (t) => ({ Text: t });
+  const use = (id, name, value) => ({ ToolUse: { id, name, raw_input: JSON.stringify(value), input: { type: 'json', value }, is_input_complete: true, thought_signature: null } });
+  const done = (id, name, body, extra = {}) => ({ tool_use_id: id, tool_name: name, is_error: false, content: [text(body)], output: null, ...extra });
+  const agent = (content, results = []) => ({ Agent: { content, tool_results: Object.fromEntries(results.map((r) => [r.tool_use_id, r])), reasoning_details: null } });
+  const file = path.join(cwd, 'greet.js');
+  const before = "console.log('hello ' + (process.env.GREETING || 'world'));\n";
+  const after = "console.log('hello ' + (process.env.GREETING?.trim() || 'world'));\n";
+  const messages = [
+    { User: { id: 'u1', content: [text('Make greet() ignore spaces around GREETING.')] } },
+    agent(
+      [use('t1', 'edit_file', { path: file, edits: [{ old_text: 'process.env.GREETING ||', new_text: 'process.env.GREETING?.trim() ||' }] })],
+      [done('t1', 'edit_file', `Edited ${file} successfully`, { output: { input_path: file, old_text: before, new_text: after, diff: '@@ -1 +1 @@\n-old\n+new\n' } })],
+    ),
+    agent([use('t2', 'terminal', { command: 'GREETING=hi node test.js', cd: path.basename(cwd) })], [done('t2', 'terminal', '```\nok\n```')]),
+    agent([use('t3', 'terminal', { command: "GREETING=' hi ' node test.js", cd: path.basename(cwd) })], [done('t3', 'terminal', 'Command "GREETING=\' hi \' node test.js" failed with exit code 1.\n\n```\nexpected hi\n```')]),
+    agent([use('t4', 'terminal', { command: 'npm run e2e', cd: path.basename(cwd) })], [done('t4', 'terminal', 'Command terminated unexpectedly. Output captured:\n\n```\n```')]),
+    agent([text('The test still reads GREETING untrimmed. Should test.js trim GREETING too?')]),
+  ];
+  const now = Date.now();
+  const iso = (ms) => new Date(ms).toISOString();
+  const thread = { title: 'GREETING in greet.js', messages, updated_at: iso(now), model: { provider: 'anthropic', model: 'claude-sonnet-4' }, profile: 'write', subagent_context: null, version: '0.3.0' };
+  const blob = zlib.zstdCompressSync(Buffer.from(JSON.stringify(thread), 'utf8'));
+  const q = (v) => (v === null || v === undefined ? 'NULL' : `'${String(v).replaceAll("'", "''")}'`);
+  const db = path.join(zedDir, 'threads', 'threads.db');
+  await mkdir(path.dirname(db), { recursive: true });
+  write(
+    db,
+    [
+      'CREATE TABLE threads (id TEXT PRIMARY KEY, summary TEXT NOT NULL, updated_at TEXT NOT NULL, data_type TEXT NOT NULL, data BLOB NOT NULL);',
+      'ALTER TABLE threads ADD COLUMN parent_id TEXT;',
+      'ALTER TABLE threads ADD COLUMN folder_paths TEXT;',
+      'ALTER TABLE threads ADD COLUMN folder_paths_order TEXT;',
+      'ALTER TABLE threads ADD COLUMN created_at TEXT;',
+      `INSERT INTO threads (id, summary, updated_at, data_type, data, parent_id, folder_paths, folder_paths_order, created_at) VALUES ('f3a9c1d2-7e44-4b0a-9c1e-5d2b8a6f1e30', ${q(thread.title)}, ${q(thread.updated_at)}, 'zstd', X'${blob.toString('hex')}', NULL, ${q(cwd)}, '0', ${q(iso(now - 40_000))});`,
+    ].join('\n'),
+  );
+  return db;
 }

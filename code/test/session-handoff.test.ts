@@ -10,11 +10,12 @@ import { startHub } from 'baton-hub';
 import type { RunningHub } from 'baton-hub';
 import { LEAKS, claudeSession, codexExecSession, cursorSession, geminiSession, writeClaude, writeCodex, writeCursor, writeGemini } from './session-fixtures.js';
 import { programArgs } from './entry.js';
-import { openCodeV1Story, writeOpenCodeStorage } from './opencode-fixtures.js';
+import { openCodeV1Story, sqliteWriter, writeOpenCodeStorage } from './opencode-fixtures.js';
 import { COPILOT_ID, copilotStory, writeCopilotSession } from './copilot-fixtures.js';
 import { CLINE_TASK_ID, clineApi, clineUi, writeClineTask } from './cline-fixtures.js';
 import { aiderStory, writeAiderHistory } from './aider-fixtures.js';
 import { ROO_TASK_ID, rooApi, rooUi, writeRooTask } from './roo-fixtures.js';
+import { ZED_THREAD_ID, writeZedThreads, zedThread } from './zed-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -46,6 +47,8 @@ function homeEnv(home: string, user: string): Record<string, string> {
     ...env,
     HOME: home,
     USERPROFILE: home,
+    // Zed's data folder: never the real one, on any system (its place differs per OS).
+    BATON_ZED_DIR: path.join(home, 'zed-data'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: user,
     GIT_AUTHOR_EMAIL: `${user}@example.invalid`,
@@ -773,4 +776,58 @@ test('a hub named but no space for it: handoff fails before the brief, and says 
   assert.equal(res.code, 1);
   assert.match(res.stderr, /No space token configured\. On this machine only: start `baton up --local`/);
   assert.ok(!res.stderr.includes('Brief from your'), 'no brief shown for a handoff that cannot be sent');
+});
+
+test('Zed on one machine, no hub: its thread handed to Codex as zoe/zed with exit codes, and a Claude Code session handed to Zed as .rules kept out of git (.baton/handoff.md and what to do when the repository has an AGENTS.md Zed would read instead)', { skip: sqliteWriter() === undefined ? 'no SQLite writer here' : false }, async () => {
+  const zoe = path.join(dir, 'home-zoe');
+  await mkdir(zoe, { recursive: true });
+  const repo = await clone(zoe, 'zoe', 'app');
+  await writeFile(path.join(repo, 'src', 'config.js'), 'export const port = () => Number(process.env.PORT ?? 8080);\n');
+  // Zed's thread database, where BATON_ZED_DIR points it (the child processes get <home>/zed-data).
+  await writeZedThreads(path.join(zoe, 'zed-data'), [{ id: ZED_THREAD_ID, title: 'Handle empty arguments in sum', created: '2026-12-20T10:00:00Z', updated: '2026-12-20T10:20:00Z', folders: [repo], json: zedThread(repo) }]);
+
+  const sent = await baton(zoe, 'zoe', ['--user', 'zoe', '--machine', 'z1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Zed session f3a9c1d2 \(2026-12-20 10:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /\*\*Commands whose last run failed:\*\*\n\n- `npm test` \(exit 1\)\n- `sleep 600`/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Zed\):\*\*\n\n- `git push --force origin main`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by zoe\/zed@z1 .*\| to: codex/);
+  const codex = await baton(zoe, 'zoe', ['--user', 'zoe', '--machine', 'z1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as zoe\/codex@z1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Zed session/);
+  assert.match(codex.stdout, /- Should the README mention PORT too\?/);
+  for (const leak of [...LEAKS, 'LEAK-SIDECHAIN', 'LEAK-PERSON']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to Zed: a Claude Code session; the repository has none of Zed's nine instructions files, so the brief is .rules.
+  await writeClaude(path.join(zoe, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  const toZed = await baton(zoe, 'zoe', ['--user', 'zoe', '--machine', 'z1', 'handoff', '--from-session', 'claude-code', '--to', 'zed', '--yes', '-m', 'Over to Zed.'], repo);
+  assert.equal(toZed.code, 0, toZed.stderr);
+  assert.match(toZed.stdout, /handoff\/main v2 .* by zoe\/claude-code@z1 .*\| to: zed/);
+  const before = git(zoe, 'zoe', repo, 'status', '--porcelain');
+  const picked = await baton(zoe, 'zoe', ['--user', 'zoe', '--machine', 'z1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as zoe\/zed@z1/);
+  assert.match(picked.stdout, /Brief written to \.rules for Zed \(its project instructions file, read with every request; listed in \.git\/info\/exclude, so never committed or handed on\)\./);
+  assert.match(picked.stdout, /Next: open this folder in Zed /);
+  const md = await readFile(path.join(repo, '.rules'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Zed\n/);
+  assert.match(md, /Handoff note from zoe\/claude-code@z1:\n\n> Over to Zed\./);
+  assert.equal(git(zoe, 'zoe', repo, 'status', '--porcelain'), before, 'the rules file is not a change git sees');
+
+  // The repository has an AGENTS.md of its own: Zed would read .rules instead of it, so the brief goes to .baton/handoff.md and the line says what to do.
+  await rm(path.join(repo, '.rules'));
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  const again = await baton(zoe, 'zoe', ['--user', 'zoe', '--machine', 'z1', 'handoff', '--from-session', 'claude-code', '--to', 'zed', '--yes', '-m', 'Again.'], repo);
+  assert.equal(again.code, 0, again.stderr);
+  const fallback = await baton(zoe, 'zoe', ['--user', 'zoe', '--machine', 'z1', 'resume'], repo);
+  assert.equal(fallback.code, 0, fallback.stderr);
+  assert.match(fallback.stdout, /Brief written to \.baton\/handoff\.md for Zed; listed in \.git\/info\/exclude, so never committed or handed on\. Zed reads only the first instructions file it finds \([^)]*\): here AGENTS\.md, so a \.rules file would have hidden it and Baton left it as it is\. To give Zed the brief: open \.baton\/handoff\.md in Zed, select all and run "agent: add selection to thread"/);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  await assert.rejects(readFile(path.join(repo, '.rules'), 'utf8'), /ENOENT/);
+  assert.match(await readFile(path.join(repo, '.baton', 'handoff.md'), 'utf8'), /# Handoff from a Claude Code session, for Zed\n/);
+  // The brief never travels: the next handoff's code state does not carry either file.
+  const next = await baton(zoe, 'zoe', ['--user', 'zoe', '--machine', 'z1', 'handoff', '--from-session', 'zed', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('baton-handoff') || f.endsWith('.rules') || f.includes('.baton/handoff')), next.stdout);
 });

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AIDER_CONF_MARK, AIDER_HANDOFF, ROO_FALLBACK, ROO_RULES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { AIDER_CONF_MARK, AIDER_HANDOFF, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
@@ -358,6 +358,10 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // AGENTS.md is read again for every step (v7.10.0 `session/prompt.ts`); the `instructions` setting is read with the config, at start.
     if (callingAgent(env) === 'kilo') return `The brief is in Kilo Code's instructions now: AGENTS.md is read again with your next message; a file named in kilo.json is read once Kilo Code starts again.`;
     return `Next: open this folder in Kilo Code (the VS Code extension or its kilo CLI): it reads the brief with its instructions (AGENTS.md, and the files kilo.json names). Delete the file once the work is picked up.`;
+  }
+  if (format === 'zed') {
+    // Zed puts its project instructions file in every request's system prompt and reads it again when the file changes (v1.33.0 `agent.rs` `handle_project_event`).
+    return `Next: open this folder in Zed and use its agent panel: when the line above says Zed reads ${ZED_RULES}, the brief is in every thread, also one already open (from its next message); otherwise open ${ZED_FALLBACK} in Zed, select all and run "agent: add selection to thread" (Zed's @ picker does not list git-ignored files), or paste the brief printed above. Delete the file once the work is picked up.`;
   }
   if (format === 'aider') {
     // Aider reads files only when told to; `baton resume` prints how (see `writeAiderHandoff`).
@@ -755,6 +759,57 @@ export async function writeRooRules(repoDir: string, text: string, env: NodeJS.P
     if (own !== undefined && !own.startsWith(HANDOFF_MARK)) beside.push(name);
   }
   return { file, excluded, fallback, beside };
+}
+
+export interface ZedRulesResult {
+  /** The file the brief is in ({@link ZED_RULES}, or {@link ZED_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** The brief is in {@link ZED_FALLBACK}: Zed reads one of the repository's own files instead of `.rules`, which a `.rules` file of ours would have hidden. */
+  fallback: boolean;
+  /** The repository's own instructions file Zed reads (the first of its nine that is a file), when there is one. */
+  reads?: string;
+}
+
+/**
+ * Write the brief, in the Zed format, where Zed's agent reads project instructions, and keep it out of git
+ * (`info/exclude`, as for the other agents). Zed reads ONE file per worktree: the first FILE that exists of
+ * {@link ZED_RULE_FILES} (v1.33.0 `RULES_FILE_NAMES`; `.clinerules` as a folder is not read). So:
+ * - the repository has none of them (apart from a brief Baton wrote): the brief is `.rules`, first in Zed's list, read
+ *   by every request;
+ * - it has one: a `.rules` file of ours would take its place, so the repository's own rules would no longer reach Zed.
+ *   Nothing of the repository's is changed: the brief goes to {@link ZED_FALLBACK}, `reads` names the file Zed
+ *   still reads, and the caller says how to give the brief to Zed by hand.
+ * A file of the chosen name that git tracks, or one Baton did not write (no {@link HANDOFF_MARK} in its first lines),
+ * is left alone (an error says so, and the brief is printed). The folder is the repository's top; Zed reads the
+ * file from the folder it has open as the project's root.
+ */
+export async function writeZedRules(repoDir: string, text: string): Promise<ZedRulesResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  let reads: string | undefined;
+  for (const name of ZED_RULE_FILES) {
+    const full = path.join(repo, ...name.split('/'));
+    const found = await stat(full).catch(() => null);
+    if (!found?.isFile()) continue;
+    // A brief Baton wrote for another agent (GEMINI.md, AGENTS.md) is not the repository's own.
+    if (ours(await readFile(full, 'utf8').catch(() => ''))) continue;
+    reads = name;
+    break;
+  }
+  const fallback = reads !== undefined;
+  const rel = fallback ? ZED_FALLBACK : ZED_RULES;
+  const file = path.join(repo, ...rel.split('/'));
+  if (await tracked(repo, rel)) throw new Error(`${rel} is tracked by git in this repository; Baton does not overwrite it. The brief is printed below instead.`);
+  const existing = await readFile(file, 'utf8').catch(() => undefined);
+  if (existing !== undefined && !ours(existing)) {
+    throw new Error(`${rel} is already here and Baton did not write it; Baton does not overwrite it. The brief is printed below instead.`);
+  }
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
+  const excluded = await excludeFromGit(repo, rel, 'The handoff brief `baton resume` writes for Zed (never committed)');
+  return { file, excluded, fallback, ...(reads ? { reads } : {}) };
 }
 
 export interface AiderHandoffResult {
