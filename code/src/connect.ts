@@ -231,6 +231,18 @@
  *   It connects no MCP server in a folder the person has not trusted (docs/users/features/mcp.md). The terminal
  *   does not draw MCP Apps views; its Web Shell (`qwen serve`) does (`McpApp.tsx`), not tried with Baton. The agent
  *   label is `qwen`, the name a handoff `--to qwen` is addressed to (and `<user>/qwen` in the roster).
+ * - Crush (Charm's terminal agent), as read in github.com/charmbracelet/crush at tag v1.1.0 (fab3133); Crush was not run
+ *   here. Its global JSON config: `$CRUSH_GLOBAL_CONFIG/crush.json`, else `crush/crush.json` in `$XDG_CONFIG_HOME`, else in
+ *   `~/.config` (on Windows too: `internal/config/load.go` `GlobalConfig`, `internal/home/home.go`). Top-level `mcp`,
+ *   entries `{ type: "stdio", command, args, env? }` (`config.go` `MCPConfig`, docs/integrations/01-mcps.md). Crush checks
+ *   the file with `json.Valid`: plain JSON, no comments. Crush now prefers a Bash `crushrc` beside it and calls the JSON
+ *   "legacy" but still reads it and merges both (a crushrc wins on the same key; docs/configuration/index.md); Baton edits
+ *   the JSON, which it can change without running anyone's script. Crush runs `command` and each of `args` through its
+ *   shell's here-document expansion when it starts the server (`createTransport`, `shell.ExpandValueInDir`): `$`, a
+ *   backquote and a backslash before one of those three would change, so they are escaped ({@link crushLiteral}). The
+ *   terminal draws no MCP Apps views (nothing in its source reads `ui://` resources): the tools answer in text and the
+ *   gallery is a link. Its MCP client is `crush`; the agent label is `crush`, the name a handoff `--to crush` is addressed
+ *   to (and `<user>/crush` in the roster).
  *
  * The desktop apps (Claude Desktop, VS Code, Cursor) get this Node by its absolute path, since an
  * app started from the Dock or Start menu may not see the shell's PATH; the terminal agents get
@@ -241,7 +253,7 @@ import path from 'node:path';
 import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goose-yaml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -259,6 +271,7 @@ export const CLIENT_NAMES: Record<Client, string> = {
   continue: 'Continue',
   goose: 'Goose',
   qwen: 'Qwen Code',
+  crush: 'Crush',
 };
 /** Clients with a second, user-wide file (`--global`). */
 export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue'];
@@ -514,6 +527,8 @@ export function entryFor(client: Client, input: ConnectInput): StdioEntry | Open
   const args = [input.mcp, '--agent', input.agent];
   if (client === 'opencode' || client === 'kilo') return { type: 'local', command: [command, ...args], enabled: true };
   if (client === 'copilot') return { type: 'local', command, args, tools: ['*'] };
+  // Crush expands $, backquotes and backslashes in both: they are written so they come out as they are.
+  if (client === 'crush') return { type: 'stdio', command: crushLiteral(command), args: args.map(crushLiteral) };
   // VS Code needs the type; Claude Code writes it itself (`claude mcp add-json`).
   return client === 'vscode' || client === 'claude-code' || client === 'cline' || client === 'roo' ? { type: 'stdio', command, args } : { command, args };
 }
@@ -565,7 +580,21 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'qwen':
       // One file for every project (the user scope): --global is not taken.
       return p.join(qwenConfigDir(p, home, input.project, env), 'settings.json');
+    case 'crush':
+      // One file for every project (Crush's global JSON config): --global is not taken.
+      return p.join(env.CRUSH_GLOBAL_CONFIG || p.join(env.XDG_CONFIG_HOME || p.join(home, '.config'), 'crush'), 'crush.json');
   }
+}
+
+/**
+ * A value for Crush's `mcp` `command` / `args`, which Crush expands as a here-document word (mvdan.cc/sh `expand.Document`,
+ * v3.15.0): there a backslash escapes only `\`, `$` and a backquote, so escaping those three gives the value back as it is
+ * written. Crush escapes the same three when its own `mcp add` turns a crushrc line into this JSON
+ * (`internal/shellconfig/flags.go` `templateEscaper`). A value with none of them that has no backslash before one of
+ * them comes back unchanged anyway, and is left so (a Windows path stays readable).
+ */
+export function crushLiteral(value: string): string {
+  return /[$`]|\\[\\$`]/.test(value) ? value.replace(/[\\$`]/g, '\\$&') : value;
 }
 
 /**
@@ -605,7 +634,7 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
     client,
     file: configFile(client, input, options),
     format: client === 'codex' ? 'toml' : client === 'continue' ? 'yaml' : client === 'goose' ? 'goose-yaml' : 'json',
-    key: ownVscodeFile ? 'servers' : client === 'opencode' || client === 'kilo' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'goose' ? 'extensions' : 'mcpServers',
+    key: ownVscodeFile ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'goose' ? 'extensions' : 'mcpServers',
     // The project's .mcp.json is shared with Claude Code, which reads plain JSON: no comments there.
     comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'copilot' || client === 'zed',
     trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed',
@@ -1650,6 +1679,12 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         "Qwen Code's terminal does not draw MCP Apps views, so Baton's gallery does not draw there: the tools still answer in text.",
         "(Its Web Shell, `qwen serve`, renders MCP Apps views, read in its source, v0.30.9; not tried with Baton.)",
       ].join('\n');
+    case 'crush':
+      return [
+        "That is Crush's global JSON config: it applies to every project (Baton is not tied to one). A crushrc of yours beside it still wins on any key it sets.",
+        `Crush reads it when it starts: start crush again (any folder: the server starts in the folder Crush runs in); its sidebar lists ${SERVER_NAME} under MCPs, and Toggle MCPs in its command palette turns it off and on.`,
+        "Crush is a terminal and draws no MCP Apps views, so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
+      ].join('\n');
     case 'copilot':
       return [
         'Start copilot (any folder: the server starts in the folder you run it in); `/mcp` lists the servers, `/mcp reload` picks up a change in a running session.',
@@ -1669,7 +1704,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {

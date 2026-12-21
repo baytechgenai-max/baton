@@ -15,6 +15,7 @@ import {
   clineFiles,
   configFile,
   continueYaml,
+  crushLiteral,
   entryFor,
   openCodeServersEntry,
   planJson,
@@ -124,7 +125,7 @@ function servers(client: Client, text: string): Record<string, unknown> {
     return out;
   }
   const parsed = JSON.parse(blankTrailingCommas(blankJsonComments(text))) as Record<string, Record<string, unknown>>;
-  return parsed[client === 'vscode' ? 'servers' : client === 'opencode' || client === 'kilo' ? 'mcp' : client === 'zed' ? 'context_servers' : 'mcpServers'] ?? {};
+  return parsed[client === 'vscode' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' ? 'mcp' : client === 'zed' ? 'context_servers' : 'mcpServers'] ?? {};
 }
 
 /** A file with another server, comments where the client allows them, odd indentation, and optionally a stale baton entry. */
@@ -148,6 +149,12 @@ function fixture(client: Client, stale: boolean): { text: string; keep: string[]
       return {
         text: `// Zed settings\n{\n  "theme": "One Dark",\n  "context_servers": {\n    "other": {\n      "command": "other-server",\n      "args": ["--flag"],\n    }, // kept: after the other server\n${stale ? `    "baton": { "command": "node", "args": [${old}] },\n` : ''}  },\n  "agent": { "default_model": { "provider": "anthropic", "model": "claude-sonnet-4" } },\n}\n`,
         keep: ['// Zed settings', '  "theme": "One Dark",', '      "args": ["--flag"],\n    }, // kept: after the other server\n', '  "agent": { "default_model": { "provider": "anthropic", "model": "claude-sonnet-4" } },\n}\n'],
+      };
+    case 'crush':
+      // Crush's crush.json is plain JSON (it checks it with json.Valid): no comments; a $schema, other settings, a stdio server.
+      return {
+        text: `{\n  "$schema": "https://charm.land/crush.json",\n  "options": { "debug": false },\n  "mcp": {\n    "other": { "type": "stdio", "command": "other-server", "args": ["--flag"], "timeout": 30 }${stale ? `,\n    "baton": { "type": "stdio", "command": "node", "args": [${old}] }` : ''}\n  }\n}\n`,
+        keep: ['  "$schema": "https://charm.land/crush.json",', '  "options": { "debug": false },', '    "other": { "type": "stdio", "command": "other-server", "args": ["--flag"], "timeout": 30 }'],
       };
     case 'vscode':
     case 'cursor':
@@ -316,6 +323,13 @@ test('the files are where each client reads them, inside the temporary HOME, APP
   assert.equal(configFile('copilot', win, { home: 'C:\\Users\\u', env: { COPILOT_HOME: 'D:\\cp' } }), 'D:\\cp\\mcp-config.json');
   assert.equal(configFile('gemini', mac, opts), '/h/.gemini/settings.json');
   assert.equal(configFile('gemini', mac, { ...opts, env: { GEMINI_CLI_HOME: '/g' } }), '/g/.gemini/settings.json');
+  // Crush: its global crush.json in ~/.config/crush (Windows too), $XDG_CONFIG_HOME/crush, or $CRUSH_GLOBAL_CONFIG; one file for every project.
+  assert.equal(configFile('crush', mac, { home: '/h', env: {} }), path.posix.join('/h', '.config', 'crush', 'crush.json'));
+  assert.equal(configFile('crush', linux, opts), path.posix.join('/h/.xdg', 'crush', 'crush.json'));
+  assert.equal(configFile('crush', mac, { home: '/h', env: { CRUSH_GLOBAL_CONFIG: '/cc', XDG_CONFIG_HOME: '/x' } }), path.posix.join('/cc', 'crush.json'));
+  assert.equal(configFile('crush', mac, { home: '/h', env: {}, global: true }), path.posix.join('/h', '.config', 'crush', 'crush.json'), 'one file for every project');
+  assert.equal(configFile('crush', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.config', 'crush', 'crush.json'));
+  assert.equal(configFile('crush', win, { home: 'C:\\Users\\u', env: { CRUSH_GLOBAL_CONFIG: 'D:\\cc' } }), path.win32.join('D:\\cc', 'crush.json'));
   // Qwen Code: ~/.qwen/settings.json; QWEN_HOME replaces ~/.qwen itself (~ is the home folder, a relative one is from the project).
   assert.equal(configFile('qwen', mac, opts), path.posix.join('/h', '.qwen', 'settings.json'));
   assert.equal(configFile('qwen', linux, { ...opts, env: { QWEN_HOME: '/q' } }), path.posix.join('/q', 'settings.json'));
@@ -348,6 +362,16 @@ test('the files are where each client reads them, inside the temporary HOME, APP
   }
 });
 
+test('crushLiteral: a value Crush expands comes back as written; a plain path (a Windows one too) is left readable', () => {
+  // Crush expands command and args as a here-document word: a backslash escapes only \\, $ and a backquote there.
+  assert.equal(crushLiteral('/usr/local/bin/node'), '/usr/local/bin/node');
+  assert.equal(crushLiteral('C:\\Program Files\\nodejs\\node.exe'), 'C:\\Program Files\\nodejs\\node.exe');
+  assert.equal(crushLiteral('/a/$b'), '/a/\\$b');
+  assert.equal(crushLiteral('/a/`b`'), '/a/\\`b\\`');
+  assert.equal(crushLiteral('\\\\server\\share\\mcp.js'), '\\\\\\\\server\\\\share\\\\mcp.js', 'a UNC path: every backslash doubled');
+  assert.equal(crushLiteral('C:\\$x'), 'C:\\\\\\$x');
+});
+
 test('the entries: the printed server and agent; an absolute Node for the desktop apps; VS Code and Claude Code typed', () => {
   const input: ConnectInput = { mcp: '/c/code/dist/mcp.js', agent: 'x', node: 'node', nodeAbsolute: '/n/bin/node', project: '/p', platform: 'darwin' };
   const args = ['/c/code/dist/mcp.js', '--agent', 'x'];
@@ -359,6 +383,9 @@ test('the entries: the printed server and agent; an absolute Node for the deskto
   assert.deepEqual(entryFor('gemini', input), { command: 'node', args });
   // Qwen Code: Gemini CLI's shape; a terminal agent, so `node`.
   assert.deepEqual(entryFor('qwen', input), { command: 'node', args });
+  // Crush: typed stdio under "mcp"; a terminal agent, so `node`; $, backquotes and backslashes before them escaped for its expansion.
+  assert.deepEqual(entryFor('crush', input), { type: 'stdio', command: 'node', args });
+  assert.deepEqual(entryFor('crush', { ...input, mcp: '/c/$HOME/co`de/mcp.js' }), { type: 'stdio', command: 'node', args: ['/c/\\$HOME/co\\`de/mcp.js', '--agent', 'x'] });
   assert.deepEqual(entryFor('opencode', input), { type: 'local', command: ['/n/bin/node', ...args], enabled: true });
   // Copilot CLI: its own type word, all tools, a terminal agent so `node` (its token is never in it).
   assert.deepEqual(entryFor('copilot', input), { type: 'local', command: 'node', args, tools: ['*'] });
@@ -1469,6 +1496,7 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['continue', ['--global']],
     ['goose', []],
     ['qwen', []],
+    ['crush', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // Goose's config.yaml must exist (its own first run makes it): a minimal one, as `goose configure` leaves it.
   const goose = configFile('goose', { platform: process.platform, project: c.project }, { home: c.home, env: c.env });
@@ -1575,7 +1603,7 @@ test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --
 
 test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
   const c = cliSandbox();
-  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush'].map((client) => baton(c, ['mcp-config', '--client', client])));
   const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
   const args = (agent: string) => [mcp, '--agent', agent];
   // Byte for byte what mcp-config printed before --write existed.
@@ -1613,7 +1641,10 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.equal(qwen.code, 0, qwen.stderr);
   assert.deepEqual(JSON.parse(qwen.stdout), { mcpServers: { baton: { command: 'node', args: args('qwen') } } });
   assert.match(qwen.stderr, /Merge this into "mcpServers" in .*\.qwen[\\/]settings\.json .*qwen mcp add --scope user baton node -- .*--write\. Qwen Code connects servers only in a folder you trust/);
-  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  assert.equal(crush.code, 0, crush.stderr);
+  assert.deepEqual(JSON.parse(crush.stdout), { mcp: { baton: { type: 'stdio', command: 'node', args: args('crush').map(crushLiteral) } } });
+  assert.match(crush.stderr, /Merge this into "mcp" in .*crush[\\/]crush\.json .*plain JSON.*mcp add baton --command node --args '.*' --args '--agent' --args 'crush'; or run this again with --write\. Crush answers in text: the gallery is a link\./);
+  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.deepEqual(readdirSync(c.project), []);
 });
 

@@ -1,6 +1,6 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue and Qwen Code ones further down), written where those agents keep them (under a
+// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code and Crush ones further down), written where those agents keep them (under a
 // sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
 // BATON_CLINE_DIR, BATON_ROO_DIR and BATON_KILO_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
 // opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts, aider-fixtures.ts and roo-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
@@ -750,4 +750,49 @@ export async function writeQwenSession(qwenDir, cwd) {
   const file = path.join(dir, `${id}.jsonl`);
   await writeFile(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
   return file;
+}
+
+/**
+ * A short Crush session under `dataDir` (BATON_CRUSH_DIR here, standing in for the project's `.crush` folder; Crush keeps
+ * one `crush.db` per project, with a `.gitignore` of `*` beside it), as Crush v1.1.0 writes it (see
+ * code/test/crush-fixtures.ts): messages whose `parts` are `{ type, data }`, tool calls with their input as JSON text and
+ * their results in `tool` messages. A to-do list, an edit of greet.js, two runs of test.js (one ends with Crush's
+ * `Exit code 1`), a run moved to the background, and a question nobody answered.
+ */
+export async function writeCrushSession(dataDir, cwd) {
+  const write = sqliteWriter();
+  if (!write) return undefined;
+  const call = (id, name, input) => ({ type: 'tool_call', data: { id, name, input: JSON.stringify(input), provider_executed: false, finished: true } });
+  const result = (id, name, content, meta = {}) => ({ type: 'tool_result', data: { tool_call_id: id, name, content, data: '', mime_type: '', metadata: JSON.stringify(meta), is_error: false } });
+  const text = (t) => ({ type: 'text', data: { text: t } });
+  const todos = (second) => [
+    { content: 'trim GREETING in greet.js', status: second ? 'completed' : 'in_progress', active_form: 'Trimming GREETING' },
+    { content: 'make test.js pass with spaces', status: second ? 'in_progress' : 'pending', active_form: 'Fixing test.js' },
+  ];
+  const messages = [
+    ['user', [text('Make greet() ignore spaces around GREETING.')]],
+    ['assistant', [call('t1', 'todos', { todos: todos(false) }), call('t2', 'edit', { file_path: path.join(cwd, 'greet.js'), old_string: 'process.env.GREETING ||', new_string: 'process.env.GREETING?.trim() ||' })]],
+    ['tool', [result('t1', 'todos', 'Todo list updated'), result('t2', 'edit', `Content replaced in file: ${path.join(cwd, 'greet.js')}`, { additions: 1, removals: 1 })]],
+    ['assistant', [call('t3', 'bash', { command: 'GREETING=hi node test.js' }), call('t4', 'bash', { command: "GREETING=' hi ' node test.js" }), call('t5', 'bash', { command: 'npm run e2e' })]],
+    ['tool', [result('t3', 'bash', 'ok'), result('t4', 'bash', 'expected hi\nExit code 1'), result('t5', 'bash', 'Command is taking longer than expected and has been moved to background.\n\nBackground shell ID: 001', { background: true, shell_id: '001' })]],
+    ['assistant', [call('t6', 'todos', { todos: todos(true) })]],
+    ['tool', [result('t6', 'todos', 'Todo list updated')]],
+    ['assistant', [text('The test still reads GREETING untrimmed. Should test.js trim GREETING too?')]],
+  ];
+  const q = (v) => `'${String(v).replaceAll("'", "''")}'`;
+  const now = Math.floor(Date.now() / 1000);
+  const id = '8e4f1a2b-3c5d-4e6f-9a0b-1c2d3e4f5a6b';
+  await mkdir(dataDir, { recursive: true });
+  await writeFile(path.join(dataDir, '.gitignore'), '*\n');
+  const db = path.join(dataDir, 'crush.db');
+  write(
+    db,
+    [
+      'CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, title TEXT NOT NULL, message_count INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL, todos TEXT);',
+      "CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL, parts TEXT NOT NULL DEFAULT '[]', model TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, finished_at INTEGER, is_summary_message INTEGER DEFAULT 0 NOT NULL);",
+      `INSERT INTO sessions (id, title, updated_at, created_at, todos) VALUES (${q(id)}, 'GREETING in greet.js', ${now}, ${now - 40}, ${q(JSON.stringify(todos(true)))});`,
+      ...messages.map(([role, parts], i) => `INSERT INTO messages (id, session_id, role, parts, created_at, updated_at) VALUES (${q(`m${i}`)}, ${q(id)}, '${role}', ${q(JSON.stringify(parts))}, ${now - 40 + i * 4}, ${now - 40 + i * 4});`),
+    ].join('\n'),
+  );
+  return db;
 }

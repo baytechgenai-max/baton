@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CONTINUE_RULES, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
@@ -311,12 +311,13 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * runs (1.x `packages/opencode/src/index.ts`, 2.x `packages/core/src/tool/plugin/shell.ts`);
  * Copilot CLI sets `COPILOT_CLI=1` in its shells' environment (`@github/copilot@1.0.62` `app.js`); Kilo Code 7
  * sets `KILO=1` (and `OPENCODE=1`, as the OpenCode it forks does); Roo Code sets `ROO_ACTIVE=true` in its terminals;
- * Qwen Code sets `QWEN_CODE=1` for the commands its shell tool runs (v0.30.9 `services/shellExecutionService.ts`).
+ * Qwen Code sets `QWEN_CODE=1` for the commands its shell tool runs (v0.30.9 `services/shellExecutionService.ts`); Crush
+ * sets `CRUSH=1`, `AGENT=crush` and `AI_AGENT=crush` in every shell it starts (v1.1.0 `internal/shell/shell.go`).
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
-export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | undefined {
-  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen')[] = [];
+export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | undefined {
+  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush')[] = [];
   if (env.CLAUDECODE === '1') found.push('claude-code');
   if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED) found.push('codex');
   if (env.GEMINI_CLI === '1') found.push('gemini');
@@ -327,6 +328,7 @@ export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code
   // Roo Code puts ROO_ACTIVE=true in its terminals' environment (v3.54.0 `integrations/terminal/Terminal.ts`).
   if (env.ROO_ACTIVE === 'true') found.push('roo');
   if (env.QWEN_CODE === '1') found.push('qwen');
+  if (env.CRUSH === '1' && env.AGENT === 'crush') found.push('crush');
   return found.length === 1 ? found[0] : undefined;
 }
 
@@ -346,6 +348,11 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // Qwen Code reads its context files when a session starts (v0.30.9 `memoryDiscovery.ts`); it has no command to read them again.
     if (callingAgent(env) === 'qwen') return `The brief is in Qwen Code's context files now (${QWEN_LOCAL}, or the file named above): they are read when a session starts, so read the file now, or start a new session in this folder.`;
     return `Next: start Qwen Code (qwen) in this folder, in a folder you trust (Qwen Code reads no project context in an untrusted one): when the line above says ${QWEN_LOCAL}, a session started now has the brief with its context files. Otherwise tell Qwen Code "read ${QWEN_FALLBACK}" in your first message. Delete the file once the work is picked up.`;
+  }
+  if (format === 'crush') {
+    // Crush reads its context files when it starts (v1.1.0 `internal/agent/prompt/prompt.go`, built with the agent); a running Crush does not read them again.
+    if (callingAgent(env) === 'crush') return `The brief is in Crush's context files now (${CRUSH_LOCAL}, or the file named above): Crush reads them when it starts, so read the file now, or start Crush again in this folder.`;
+    return `Next: start Crush (crush) at the top of this repository (it reads context files only from the folder it starts in): when the line above says ${CRUSH_LOCAL}, Crush has the brief with its context files. Otherwise tell Crush "read ${CRUSH_FALLBACK}" in your first message. Delete the file once the work is picked up.`;
   }
   if (format === 'opencode') {
     if (callingAgent(env) === 'opencode') return 'The brief is in OpenCode\'s instructions now: AGENTS.md is read again with your next message; a file named in opencode.json is read once OpenCode starts again.';
@@ -960,6 +967,64 @@ export async function writeQwenContext(repoDir: string, text: string): Promise<Q
     return { file, via, excluded: await excludeFromGit(repo, rel, why), beside };
   }
   throw new Error(`This repository has a ${QWEN_LOCAL} that Baton did not write (or git tracks it) and a ${QWEN_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
+}
+
+export interface CrushContextResult {
+  /** The file the brief is in ({@link CRUSH_LOCAL}, or {@link CRUSH_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** `local`: `CRUSH.local.md`, a context file Crush reads when it starts; `file`: a plain file Crush is told to read. */
+  via: 'local' | 'file';
+  /** The repository's own context files Crush reads too (AGENTS.md, CRUSH.md, ... at the top), left as they are. */
+  beside: string[];
+}
+
+/**
+ * Write the brief, in the Crush format, where Crush reads project context, and keep it out of git (`info/exclude`, as
+ * for the other agents). Crush (v1.1.0 `defaultContextPaths`) reads AGENTS.md, CRUSH.md, CLAUDE.md, GEMINI.md and
+ * others, and the personal `CRUSH.local.md` (any of its letter cases), from the folder it starts in:
+ * - no `CRUSH.local.md` of the person's (none, or one Baton wrote: {@link HANDOFF_MARK} in its first lines): the brief is
+ *   that file, read beside the repository's own context files, which stay as they are;
+ * - the person's own: {@link CRUSH_FALLBACK}, a plain file; the caller says how to have Crush read it.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the
+ * brief is printed).
+ */
+export async function writeCrushContext(repoDir: string, text: string): Promise<CrushContextResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for Crush (never committed)';
+  const names = await readdir(repo).catch(() => [] as string[]);
+  const beside: string[] = [];
+  for (const name of ['AGENTS.md', 'CRUSH.md', 'crush.md', 'Crush.md', 'CLAUDE.md', 'GEMINI.md']) {
+    if (!names.includes(name)) continue;
+    // A brief Baton wrote for another agent (AGENTS.md for OpenCode, GEMINI.md for Gemini CLI) is not the repository's own.
+    const own = await readFile(path.join(repo, name), 'utf8').catch(() => undefined);
+    if (own !== undefined && !ours(own)) beside.push(name);
+  }
+  // Crush reads every letter case of the personal file: any of them that is the person's keeps the brief out.
+  const locals = names.filter((n) => n.toLowerCase() === CRUSH_LOCAL.toLowerCase());
+  let localFree = !(await tracked(repo, CRUSH_LOCAL));
+  for (const name of locals) {
+    const existing = await readFile(path.join(repo, name), 'utf8').catch(() => undefined);
+    if ((existing !== undefined && !ours(existing)) || (await tracked(repo, name))) localFree = false;
+  }
+  if (localFree) {
+    // Where a file of another letter case is ours already, it is the one rewritten (a case-insensitive disk has one file).
+    const rel = locals[0] ?? CRUSH_LOCAL;
+    const file = path.join(repo, rel);
+    await writeFile(file, body);
+    return { file, via: 'local', excluded: await excludeFromGit(repo, rel, why), beside };
+  }
+  const existing = await readFile(path.join(repo, ...CRUSH_FALLBACK.split('/')), 'utf8').catch(() => undefined);
+  if ((existing === undefined || ours(existing)) && !(await tracked(repo, CRUSH_FALLBACK))) {
+    const file = path.join(repo, ...CRUSH_FALLBACK.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'file', excluded: await excludeFromGit(repo, CRUSH_FALLBACK, why), beside };
+  }
+  throw new Error(`This repository has a ${CRUSH_LOCAL} that Baton did not write (or git tracks it) and a ${CRUSH_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface AiderHandoffResult {

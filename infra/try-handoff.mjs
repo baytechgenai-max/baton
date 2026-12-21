@@ -63,10 +63,14 @@
 //  Qwen Code (a). baton handoff --from-session qwen, then baton resume: its to-do list and exit codes, for Codex
 //  Qwen Code (b). baton handoff --from-session claude-code --to qwen, then baton resume: the brief written as
 //      .qwen/QWEN.local.md (Qwen Code's personal context file), beside the project's AGENTS.md, kept out of git
+// and Crush (crush.db under the sandbox's BATON_CRUSH_DIR, standing in for the project's .crush folder):
+//  Crush (a). baton handoff --from-session crush, then baton resume: its to-do list and exit codes, for Codex
+//  Crush (b). baton handoff --from-session claude-code --to crush, then baton resume: the brief written as
+//      CRUSH.local.md (a context file Crush reads when it starts), beside the project's AGENTS.md, kept out of git
 //  27. baton handoff --from-session codex ...  now published to the hub's space
 //  28. baton resume handoff/main               in a separate clone (another machine): rebuilt
 // Nothing touches your ~/.baton, ~/.claude, ~/.codex, ~/.cursor, ~/.gemini, ~/.local/share/opencode, ~/.copilot, Cline's
-// VS Code or ~/.cline folders, Roo Code's, Kilo Code's, Zed's, Goose's, Continue's or Qwen Code's folders (VS Code globalStorage, ~/.vscode-mock, ~/.local/share/kilo, Zed's data folder, ~/.local/share/goose), ~/.aider.conf.yml or git config, and nothing listens beyond 127.0.0.1.
+// VS Code or ~/.cline folders, Roo Code's, Kilo Code's, Zed's, Goose's, Continue's, Qwen Code's or Crush's folders (VS Code globalStorage, ~/.vscode-mock, ~/.local/share/kilo, Zed's data folder, ~/.local/share/goose), ~/.aider.conf.yml or git config, and nothing listens beyond 127.0.0.1.
 //
 //   npm run build && npm run try          (add -- --keep to keep the sandbox and print its path)
 //   node infra/try-handoff.mjs --cli <cli.js>   the same with another build of `baton`, such as the one
@@ -76,7 +80,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeGooseSession, writeKiloSession, writeOpenCodeSession, writeRooTask, writeVscodeChat, writeZedThread, writeContinueSession, writeQwenSession, canZstd } from './synthetic-sessions.mjs';
+import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeGooseSession, writeKiloSession, writeOpenCodeSession, writeRooTask, writeVscodeChat, writeZedThread, writeContinueSession, writeQwenSession, writeCrushSession, canZstd } from './synthetic-sessions.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cliAt = process.argv.indexOf('--cli');
@@ -113,6 +117,8 @@ const env = {
   CONTINUE_GLOBAL_DIR: path.join(sandbox, 'continue'),
   // Qwen Code's folders (~/.qwen, $QWEN_HOME, $QWEN_RUNTIME_DIR): the sandbox's, via our own override.
   BATON_QWEN_DIR: path.join(sandbox, 'qwen'),
+  // Crush's data folder (the project's .crush, or the one projects.json, $CRUSH_DATA_DIR or data_directory names): the sandbox's, via our own override.
+  BATON_CRUSH_DIR: path.join(sandbox, 'crush'),
   // Aider's home folder (its ~/.aider.conf.yml is looked at before Baton makes a config in the project): the sandbox's.
   BATON_AIDER_HOME: path.join(sandbox, 'aider-home'),
   // A scratch identity for the scratch project's commits; your own git config is not read or changed.
@@ -125,7 +131,7 @@ const env = {
 };
 // BATON_* would point at your own hub; CLAUDECODE / CODEX_* / GEMINI_CLI / OPENCODE / COPILOT_CLI say which agent runs the command
 // (when you run this inside one), and the try plays every agent itself.
-for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE']) delete env[name];
+for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT']) delete env[name];
 
 let hub;
 async function cleanup() {
@@ -617,6 +623,40 @@ try {
     throw new Error('The Qwen Code brief is not in .qwen/QWEN.local.md, git sees it, or AGENTS.md changed.');
   }
 
+  // Crush: crush.db under BATON_CRUSH_DIR.
+  const crush = await writeCrushSession(path.join(sandbox, 'crush'), project);
+  if (!crush) {
+    console.log('\nCrush (a) and (b): skipped. Crush keeps its sessions in SQLite, and neither Node\'s sqlite (22.13 or later) nor the sqlite3 command is here to write or read one.');
+  } else {
+    console.log(`\n   (Crush works on in ${path.basename(project)}/: its session is rows of .crush/crush.db, here under BATON_CRUSH_DIR.)`);
+    await baton(
+      'Crush (a). Crush stops. `--from-session crush` names it (to Codex by default); Crush ends each command\'s output with its exit code, and its todos are the plan:',
+      ['handoff', '--from-session', 'crush', '--yes', '-m', 'Over to Codex: GREETING=" hi " still fails.'],
+      project,
+      /handoff\/main v\d+ .* by \S+\/crush@\S+ .*\| to: codex/,
+      { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' },
+    );
+    await baton(
+      '    Codex, in the same folder:',
+      ['resume'],
+      project,
+      /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from a Crush session[\s\S]*\[in_progress\] make test\.js pass with spaces[\s\S]*`greet\.js` \(edited\)[\s\S]*- `GREETING=' hi ' node test\.js` \(exit 1\)[\s\S]*outcome not recorded by Crush[\s\S]*`npm run e2e`[\s\S]*Should test\.js trim GREETING too\?/,
+    );
+    await baton('Crush (b). And to Crush: hand the Claude Code session over by name, to Crush:', ['handoff', '--from-session', 'claude-code', '--to', 'crush', '--yes', '-m', 'Over to Crush.'], project, /handoff\/main v\d+ .* by \S+\/claude-code@\S+ .*\| to: crush/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+    await baton(
+      '    Crush, in the same folder (or `baton resume --agent crush`): the brief is CRUSH.local.md, a context file Crush reads when it starts, beside the project\'s AGENTS.md, which stays as it is',
+      ['resume'],
+      project,
+      /as \S+\/crush@[\s\S]*Brief written to CRUSH\.local\.md for Crush[\s\S]*own AGENTS\.md is left as it is[\s\S]*# Handoff from a Claude Code session, for Crush/,
+      { headOnly: 12, then: 'the brief itself, as written to CRUSH.local.md' },
+    );
+    const crushMd = await readFile(path.join(project, 'CRUSH.local.md'), 'utf8');
+    const crushSeen = await git(project, 'status', '--porcelain', '--untracked-files=all');
+    if (!crushMd.startsWith('<!-- baton-handoff:') || !crushMd.includes('# Handoff from a Claude Code session, for Crush') || /CRUSH/.test(crushSeen) || !(await readFile(path.join(project, 'AGENTS.md'), 'utf8')).startsWith('# How we work here')) {
+      throw new Error('The Crush brief is not in CRUSH.local.md, git sees it, or AGENTS.md changed.');
+    }
+  }
+
   // A teammate's machine needs a hub. `baton up --local` (this machine only) stands in for `baton up`.
   console.log('\nFor a teammate or another machine you need a hub; you would leave this running in another terminal\n(`baton up` for the LAN; here `--local`, so nothing listens beyond 127.0.0.1):\n  $ baton up --local');
   hub = spawn(process.execPath, [cli, 'up', '--local', '--port', '0', '--mcp-port', '0', '--data', path.join(sandbox, 'hub'), '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -648,7 +688,7 @@ try {
   console.log(
     [
       '',
-      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor, Gemini CLI to Claude Code, Codex to Gemini CLI and Gemini CLI to Codex, OpenCode to Claude Code and Codex to OpenCode, Copilot CLI to Codex and Claude Code to Copilot CLI, Cline to Codex and Claude Code to Cline, Aider to Codex and Claude Code to Aider, Roo Code to Codex and Claude Code to Roo Code, Kilo Code to Codex and Claude Code to Kilo Code${zed ? ', Zed to Codex and Claude Code to Zed' : ' (Zed skipped: its threads need Node 22.15 or later to read)'}${goose ? ', Goose to Codex and Claude Code to Goose' : ' (Goose skipped: no SQLite reader here)'}, Continue to Codex and Claude Code to Continue, Qwen Code to Codex and Claude Code to Qwen Code with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
+      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor, Gemini CLI to Claude Code, Codex to Gemini CLI and Gemini CLI to Codex, OpenCode to Claude Code and Codex to OpenCode, Copilot CLI to Codex and Claude Code to Copilot CLI, Cline to Codex and Claude Code to Cline, Aider to Codex and Claude Code to Aider, Roo Code to Codex and Claude Code to Roo Code, Kilo Code to Codex and Claude Code to Kilo Code${zed ? ', Zed to Codex and Claude Code to Zed' : ' (Zed skipped: its threads need Node 22.15 or later to read)'}${goose ? ', Goose to Codex and Claude Code to Goose' : ' (Goose skipped: no SQLite reader here)'}, Continue to Codex and Claude Code to Continue, Qwen Code to Codex and Claude Code to Qwen Code${crush ? ', Crush to Codex and Claude Code to Crush' : ' (Crush skipped: no SQLite reader here)'} with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
       '',
       'Your turn, with your own project (after `npm link -w code` puts baton and baton-mcp on your PATH;',
       `without it, run alias baton="node '${cli}'" in each terminal, or type that path;`,
@@ -656,9 +696,9 @@ try {
       '  in the folder Claude Code worked in:       baton handoff --from-session',
       '  Codex, in the same folder or a worktree:   baton resume',
       '  and back: the same two commands; the newest session (Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI,',
-      '  Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue or Qwen Code) is the one handed off, or name it: --from-session cursor (or claude-code, codex, gemini, opencode,',
-      '  copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue and Qwen Code pick up with: baton resume --agent cursor',
-      '  (or --agent gemini, opencode, copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen)',
+      '  Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code or Crush) is the one handed off, or name it: --from-session cursor (or claude-code, codex, gemini, opencode,',
+      '  copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code and Crush pick up with: baton resume --agent cursor',
+      '  (or --agent gemini, opencode, copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush)',
       '  For a teammate\'s machine: `baton up --for <name>` once, then the same two commands.',
     ].join('\n'),
   );
