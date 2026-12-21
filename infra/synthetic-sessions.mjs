@@ -637,3 +637,44 @@ export async function writeVscodeChat(userDir, cwd) {
   await writeFile(file, `${entries.map((e) => JSON.stringify(e)).join('\n')}\n`);
   return file;
 }
+
+/**
+ * A short Goose session for `cwd` under `gooseDir` (BATON_GOOSE_DIR here; Goose keeps `sessions/sessions.db` in its data
+ * folder), as Goose 1.64 keeps it (see code/test/goose-fixtures.ts): one row of `sessions`, its `messages` with the
+ * developer extension's `edit` and `shell` calls (the shell result carries `exit_code`), a `todo__todo_write` note
+ * as the plan, and a question nobody answered. Returns the database file, or undefined when no SQLite writer is here.
+ */
+export async function writeGooseSession(gooseDir, cwd) {
+  const write = sqliteWriter();
+  if (!write) return undefined;
+  const text = (t) => ({ type: 'text', text: t });
+  const request = (id, name, args) => ({ type: 'toolRequest', id, toolCall: { status: 'success', value: { name, arguments: args } } });
+  const done = (id, body, structured, isError = false) => ({ type: 'toolResponse', id, toolResult: { status: 'success', value: { content: [{ type: 'text', text: body }], isError, ...(structured ? { structuredContent: structured } : {}) } } });
+  const meta = { userVisible: true, agentVisible: true };
+  const now = Math.floor(Date.now() / 1000);
+  const messages = [
+    ['user', [text('Make greet() ignore spaces around GREETING.')]],
+    ['assistant', [request('t1', 'todo__todo_write', { content: '- [ ] Trim GREETING in greet.js\n- [ ] Cover GREETING=" hi " in test.js' }), request('t2', 'developer__edit', { path: 'greet.js', before: 'process.env.GREETING ||', after: 'process.env.GREETING?.trim() ||' })]],
+    ['user', [done('t1', 'Updated (66 chars)'), done('t2', 'Edited greet.js (1 lines -> 1 lines)')]],
+    ['assistant', [request('t3', 'developer__shell', { command: 'GREETING=hi node test.js' }), request('t4', 'developer__shell', { command: "GREETING=' hi ' node test.js" }), request('t5', 'developer__shell', { command: 'npm run e2e' })]],
+    ['user', [done('t3', 'ok', { stdout: 'ok', stderr: '', exit_code: 0 }), done('t4', 'expected hi\n\nCommand exited with code 1', { stdout: '', stderr: 'expected hi', exit_code: 1 }, true)]],
+    ['assistant', [request('t6', 'todo__todo_write', { content: '- [x] Trim GREETING in greet.js\n- [-] Cover GREETING=" hi " in test.js' })]],
+    ['user', [done('t6', 'Updated (70 chars)')]],
+    ['assistant', [text('The test still reads GREETING untrimmed. Should test.js trim GREETING too?')]],
+  ];
+  const q = (v) => `'${String(v).replaceAll("'", "''")}'`;
+  const stamp = (secs) => new Date(secs * 1000).toISOString().slice(0, 19).replace('T', ' ');
+  const sessionId = '20261220_1';
+  const db = path.join(gooseDir, 'sessions', 'sessions.db');
+  await mkdir(path.dirname(db), { recursive: true });
+  write(
+    db,
+    [
+      'CREATE TABLE sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT \'\', session_type TEXT NOT NULL DEFAULT \'user\', working_dir TEXT NOT NULL, created_at TIMESTAMP, updated_at TIMESTAMP, parent_session_id TEXT);',
+      'CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT, session_id TEXT NOT NULL, role TEXT NOT NULL, content_json TEXT NOT NULL, created_timestamp INTEGER NOT NULL, metadata_json TEXT);',
+      `INSERT INTO sessions (id, name, working_dir, created_at, updated_at) VALUES (${q(sessionId)}, 'GREETING in greet.js', ${q(cwd)}, ${q(stamp(now - 40))}, ${q(stamp(now))});`,
+      ...messages.map(([role, content], i) => `INSERT INTO messages (message_id, session_id, role, content_json, created_timestamp, metadata_json) VALUES (${q(`msg_${i}`)}, ${q(sessionId)}, '${role}', ${q(JSON.stringify(content))}, ${now - 40 + i * 4}, ${q(JSON.stringify(meta))});`),
+    ].join('\n'),
+  );
+  return db;
+}

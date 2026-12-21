@@ -52,10 +52,14 @@
 //  VS Code (a). baton handoff --from-session vscode, then baton resume: its to-do list and exit codes, for Codex
 //  VS Code (b). baton handoff --from-session claude-code --to vscode, then baton resume: the brief written as
 //      .github/instructions/baton-handoff.instructions.md (applyTo "**"), beside the project's AGENTS.md, kept out of git
+// and Goose (sessions/sessions.db under the sandbox's BATON_GOOSE_DIR; SQLite read through Node's sqlite or the sqlite3 command):
+//  Goose (a). baton handoff --from-session goose, then baton resume: Goose's plan (its todo note) and exit codes, for Codex
+//  Goose (b). baton handoff --from-session claude-code --to goose, then baton resume: the brief written as .goosehints,
+//      beside the project's AGENTS.md, kept out of git
 //  27. baton handoff --from-session codex ...  now published to the hub's space
 //  28. baton resume handoff/main               in a separate clone (another machine): rebuilt
 // Nothing touches your ~/.baton, ~/.claude, ~/.codex, ~/.cursor, ~/.gemini, ~/.local/share/opencode, ~/.copilot, Cline's
-// VS Code or ~/.cline folders, Roo Code's, Kilo Code's or Zed's folders (VS Code globalStorage, ~/.vscode-mock, ~/.local/share/kilo, Zed's data folder), ~/.aider.conf.yml or git config, and nothing listens beyond 127.0.0.1.
+// VS Code or ~/.cline folders, Roo Code's, Kilo Code's, Zed's or Goose's folders (VS Code globalStorage, ~/.vscode-mock, ~/.local/share/kilo, Zed's data folder, ~/.local/share/goose), ~/.aider.conf.yml or git config, and nothing listens beyond 127.0.0.1.
 //
 //   npm run build && npm run try          (add -- --keep to keep the sandbox and print its path)
 //   node infra/try-handoff.mjs --cli <cli.js>   the same with another build of `baton`, such as the one
@@ -65,7 +69,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeKiloSession, writeOpenCodeSession, writeRooTask, writeVscodeChat, writeZedThread, canZstd } from './synthetic-sessions.mjs';
+import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeGooseSession, writeKiloSession, writeOpenCodeSession, writeRooTask, writeVscodeChat, writeZedThread, canZstd } from './synthetic-sessions.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cliAt = process.argv.indexOf('--cli');
@@ -96,6 +100,8 @@ const env = {
   BATON_ZED_DIR: path.join(sandbox, 'zed'),
   // VS Code's user data folders (Code, Insiders, VSCodium; macOS ~/Library/Application Support/Code ...): the sandbox's.
   BATON_VSCODE_DIR: path.join(sandbox, 'vscode'),
+  // Goose's data folder (~/.local/share/goose, %APPDATA%\\Block\\goose\\data on Windows, or $GOOSE_PATH_ROOT/data): the sandbox's.
+  BATON_GOOSE_DIR: path.join(sandbox, 'goose'),
   // Aider's home folder (its ~/.aider.conf.yml is looked at before Baton makes a config in the project): the sandbox's.
   BATON_AIDER_HOME: path.join(sandbox, 'aider-home'),
   // A scratch identity for the scratch project's commits; your own git config is not read or changed.
@@ -108,7 +114,7 @@ const env = {
 };
 // BATON_* would point at your own hub; CLAUDECODE / CODEX_* / GEMINI_CLI / OPENCODE / COPILOT_CLI say which agent runs the command
 // (when you run this inside one), and the try plays every agent itself.
-for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB']) delete env[name];
+for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT']) delete env[name];
 
 let hub;
 async function cleanup() {
@@ -152,7 +158,7 @@ async function baton(step, args, cwd, expect, { headOnly = 0, then = 'the same b
   const out = stdoutOnly && r.code === 0 ? r.stdout : [r.stderr, r.stdout].filter((s) => s.trim()).join('\n');
   const shown = headOnly ? out.split('\n').slice(0, headOnly).join('\n') + `\n(then ${then})` : out;
   console.log(indent(shown));
-  if (r.code !== 0 || !expect.test(r.stdout)) throw new Error(`\`baton ${args.join(' ')}\` did not do what it should (exit ${r.code}).`);
+  if (r.code !== 0 || !expect.test(r.stdout)) throw new Error(`\`baton ${args.join(' ')}\` did not do what it should (exit ${r.code}).${r.code !== 0 ? ` ${r.stderr.trim().split('\n').slice(0, 4).join(' | ')}` : ''}`);
   return r.stdout;
 }
 
@@ -506,6 +512,40 @@ try {
     throw new Error('The VS Code brief is not in .github/instructions/baton-handoff.instructions.md with applyTo "**", git sees it, or AGENTS.md changed.');
   }
 
+  // Goose: sessions/sessions.db under BATON_GOOSE_DIR.
+  const goose = await writeGooseSession(path.join(sandbox, 'goose'), project);
+  if (!goose) {
+    console.log('\nGoose (a) and (b): skipped. Goose keeps its sessions in SQLite, and neither Node\'s sqlite (22.13 or later) nor the sqlite3 command is here to write or read one.');
+  } else {
+    console.log(`\n   (Goose works on in ${path.basename(project)}/: its session is a row of sessions/sessions.db under BATON_GOOSE_DIR.)`);
+    await baton(
+      'Goose (a). Goose stops. `--from-session goose` names it (to Codex by default); Goose writes each exit code in a command\'s result, and its todo note is the plan:',
+      ['handoff', '--from-session', 'goose', '--yes', '-m', 'Over to Codex: GREETING=" hi " still fails.'],
+      project,
+      /handoff\/main v\d+ .* by \S+\/goose@\S+ .*\| to: codex/,
+      { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' },
+    );
+    await baton(
+      '    Codex, in the same folder:',
+      ['resume'],
+      project,
+      /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from a Goose session[\s\S]*1\. \[completed\] Trim GREETING in greet\.js\n2\. \[in_progress\] Cover GREETING=" hi " in test\.js[\s\S]*`greet\.js` \(edited\)[\s\S]*- `GREETING=' hi ' node test\.js` \(exit 1\)[\s\S]*outcome not recorded by Goose[\s\S]*`npm run e2e`[\s\S]*Should test\.js trim GREETING too\?/,
+    );
+    await baton('Goose (b). And to Goose: hand the Claude Code session over by name, to Goose:', ['handoff', '--from-session', 'claude-code', '--to', 'goose', '--yes', '-m', 'Over to Goose.'], project, /handoff\/main v\d+ .* by \S+\/claude-code@\S+ .*\| to: goose/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+    await baton(
+      '    Goose, in the same folder (or `baton resume --agent goose`): Goose reads .goosehints and AGENTS.md both, so the brief is .goosehints beside the project\'s own AGENTS.md',
+      ['resume'],
+      project,
+      /as \S+\/goose@[\s\S]*Brief written to \.goosehints for Goose[\s\S]*never committed[\s\S]*# Handoff from a Claude Code session, for Goose/,
+      { headOnly: 14, then: 'the brief itself, as written to .goosehints' },
+    );
+    const gooseMd = await readFile(path.join(project, '.goosehints'), 'utf8');
+    const gooseSeen = await git(project, 'status', '--porcelain', '--untracked-files=all');
+    if (!gooseMd.includes('# Handoff from a Claude Code session, for Goose') || /goosehints/.test(gooseSeen) || !(await readFile(path.join(project, 'AGENTS.md'), 'utf8')).startsWith('# How we work here')) {
+      throw new Error('The Goose brief is not in .goosehints, git sees it, or AGENTS.md changed.');
+    }
+  }
+
   // A teammate's machine needs a hub. `baton up --local` (this machine only) stands in for `baton up`.
   console.log('\nFor a teammate or another machine you need a hub; you would leave this running in another terminal\n(`baton up` for the LAN; here `--local`, so nothing listens beyond 127.0.0.1):\n  $ baton up --local');
   hub = spawn(process.execPath, [cli, 'up', '--local', '--port', '0', '--mcp-port', '0', '--data', path.join(sandbox, 'hub'), '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -537,7 +577,7 @@ try {
   console.log(
     [
       '',
-      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor, Gemini CLI to Claude Code, Codex to Gemini CLI and Gemini CLI to Codex, OpenCode to Claude Code and Codex to OpenCode, Copilot CLI to Codex and Claude Code to Copilot CLI, Cline to Codex and Claude Code to Cline, Aider to Codex and Claude Code to Aider, Roo Code to Codex and Claude Code to Roo Code, Kilo Code to Codex and Claude Code to Kilo Code${zed ? ', Zed to Codex and Claude Code to Zed' : ' (Zed skipped: its threads need Node 22.15 or later to read)'} with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
+      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor, Gemini CLI to Claude Code, Codex to Gemini CLI and Gemini CLI to Codex, OpenCode to Claude Code and Codex to OpenCode, Copilot CLI to Codex and Claude Code to Copilot CLI, Cline to Codex and Claude Code to Cline, Aider to Codex and Claude Code to Aider, Roo Code to Codex and Claude Code to Roo Code, Kilo Code to Codex and Claude Code to Kilo Code${zed ? ', Zed to Codex and Claude Code to Zed' : ' (Zed skipped: its threads need Node 22.15 or later to read)'}${goose ? ', Goose to Codex and Claude Code to Goose' : ' (Goose skipped: no SQLite reader here)'} with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
       '',
       'Your turn, with your own project (after `npm link -w code` puts baton and baton-mcp on your PATH;',
       `without it, run alias baton="node '${cli}'" in each terminal, or type that path;`,
@@ -545,9 +585,9 @@ try {
       '  in the folder Claude Code worked in:       baton handoff --from-session',
       '  Codex, in the same folder or a worktree:   baton resume',
       '  and back: the same two commands; the newest session (Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI,',
-      '  Cline, Aider, Roo Code, Kilo Code, Zed or Copilot Chat in VS Code) is the one handed off, or name it: --from-session cursor (or claude-code, codex, gemini, opencode,',
-      '  copilot, cline, aider, roo, kilo, zed, vscode). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed and Copilot Chat in VS Code pick up with: baton resume --agent cursor',
-      '  (or --agent gemini, opencode, copilot, cline, aider, roo, kilo, zed, vscode)',
+      '  Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code or Goose) is the one handed off, or name it: --from-session cursor (or claude-code, codex, gemini, opencode,',
+      '  copilot, cline, aider, roo, kilo, zed, vscode, goose). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code and Goose pick up with: baton resume --agent cursor',
+      '  (or --agent gemini, opencode, copilot, cline, aider, roo, kilo, zed, vscode, goose)',
       '  For a teammate\'s machine: `baton up --for <name>` once, then the same two commands.',
     ].join('\n'),
   );

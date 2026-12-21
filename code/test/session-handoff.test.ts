@@ -17,6 +17,7 @@ import { aiderStory, writeAiderHistory } from './aider-fixtures.js';
 import { ROO_TASK_ID, rooApi, rooUi, writeRooTask } from './roo-fixtures.js';
 import { ZED_THREAD_ID, writeZedThreads, zedThread } from './zed-fixtures.js';
 import { VSCODE_SESSION_ID, chatLog, folderMeta, vscodeChat, writeVscodeChat } from './vscode-fixtures.js';
+import { GOOSE_ID, gooseMessages, writeGooseDb } from './goose-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -42,7 +43,7 @@ const clients: Client[] = [];
 function homeEnv(home: string, user: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'].includes(k)) env[k] = v;
+    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'].includes(k)) env[k] = v;
   }
   return {
     ...env,
@@ -52,6 +53,8 @@ function homeEnv(home: string, user: string): Record<string, string> {
     BATON_ZED_DIR: path.join(home, 'zed-data'),
     // VS Code's user data folder: never the real one, on any system.
     BATON_VSCODE_DIR: path.join(home, 'vscode-data'),
+    // Goose's data folder: never the real one (~/.local/share/goose, %APPDATA%\\Block\\goose\\data on Windows).
+    BATON_GOOSE_DIR: path.join(home, 'goose-data'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: user,
     GIT_AUTHOR_EMAIL: `${user}@example.invalid`,
@@ -880,4 +883,67 @@ test('Copilot Chat in VS Code on one machine, no hub: its chat log handed to Cod
   const next = await baton(vic, 'vic', ['--user', 'vic', '--machine', 'v1', 'handoff', '--from-session', 'vscode', '--yes', '--json'], repo);
   assert.equal(next.code, 0, next.stderr);
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('baton-handoff')), next.stdout);
+});
+
+test('Goose on one machine, no hub: its session handed to Codex as gil/goose with exit codes and the plan, and a Claude Code session handed to Goose as .goosehints kept out of git (AGENTS.md when the repository has its own .goosehints, .baton/handoff.md when it has both)', { skip: sqliteWriter() === undefined ? 'no SQLite writer here' : false }, async () => {
+  const gil = path.join(dir, 'home-gil');
+  await mkdir(gil, { recursive: true });
+  const repo = await clone(gil, 'gil', 'app');
+  // Goose's session database, where BATON_GOOSE_DIR points it (the child processes get <home>/goose-data).
+  await writeGooseDb(path.join(gil, 'goose-data'), [{ id: GOOSE_ID, cwd: repo, messages: gooseMessages(), updated: 20 * 60 }]);
+
+  const sent = await baton(gil, 'gil', ['--user', 'gil', '--machine', 'g1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Goose session 20261220 \(2026-12-20 10:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /\*\*Commands whose last run failed:\*\*\n\n- `npm test` \(exit 1\)\n- `sleep 600`/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Goose\):\*\*\n\n- `npm run build`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by gil\/goose@g1 .*\| to: codex/);
+  const codex = await baton(gil, 'gil', ['--user', 'gil', '--machine', 'g1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as gil\/codex@g1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Goose session/);
+  assert.match(codex.stdout, /\[in_progress\] run the linter/);
+  assert.match(codex.stdout, /- Should the README mention PORT too\?/);
+  for (const leak of [...LEAKS, 'LEAK-SIDECHAIN', 'LEAK-PERSON']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to Goose: a Claude Code session; the repository has no hints of its own, so the brief is .goosehints.
+  await writeClaude(path.join(gil, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  const toGoose = await baton(gil, 'gil', ['--user', 'gil', '--machine', 'g1', 'handoff', '--from-session', 'claude-code', '--to', 'goose', '--yes', '-m', 'Over to Goose.'], repo);
+  assert.equal(toGoose.code, 0, toGoose.stderr);
+  assert.match(toGoose.stdout, /handoff\/main v2 .* by gil\/claude-code@g1 .*\| to: goose/);
+  const before = git(gil, 'gil', repo, 'status', '--porcelain');
+  const picked = await baton(gil, 'gil', ['--user', 'gil', '--machine', 'g1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as gil\/goose@g1/);
+  assert.match(picked.stdout, /Brief written to \.goosehints for Goose \(its project hints, put in the system prompt when a session starts in this folder; listed in \.git\/info\/exclude, so never committed or handed on\)\./);
+  assert.match(picked.stdout, /Next: start Goose /);
+  const md = await readFile(path.join(repo, '.goosehints'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Goose\n/);
+  assert.match(md, /Handoff note from gil\/claude-code@g1:\n\n> Over to Goose\./);
+  assert.equal(git(gil, 'gil', repo, 'status', '--porcelain'), before, 'the hints file is not a change git sees');
+
+  // The repository has a .goosehints of its own: the brief goes to AGENTS.md, which Goose reads too.
+  await rm(path.join(repo, '.goosehints'));
+  await writeFile(path.join(repo, '.goosehints'), '# Our own hints\n');
+  const again = await baton(gil, 'gil', ['--user', 'gil', '--machine', 'g1', 'handoff', '--from-session', 'claude-code', '--to', 'goose', '--yes', '-m', 'Again.'], repo);
+  assert.equal(again.code, 0, again.stderr);
+  const viaAgents = await baton(gil, 'gil', ['--user', 'gil', '--machine', 'g1', 'resume'], repo);
+  assert.equal(viaAgents.code, 0, viaAgents.stderr);
+  assert.match(viaAgents.stdout, /Brief written to AGENTS\.md for Goose; listed in \.git\/info\/exclude, so never committed or handed on\. This repository has its own \.goosehints, which Baton left as it is: Goose reads both files by default/);
+  assert.equal(await readFile(path.join(repo, '.goosehints'), 'utf8'), '# Our own hints\n');
+  assert.match(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), /# Handoff from a Claude Code session, for Goose\n/);
+
+  // Both of its own: .baton/handoff.md and what to tell Goose.
+  await rm(path.join(repo, 'AGENTS.md'));
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  const more = await baton(gil, 'gil', ['--user', 'gil', '--machine', 'g1', 'handoff', '--from-session', 'claude-code', '--to', 'goose', '--yes', '-m', 'Once more.'], repo);
+  assert.equal(more.code, 0, more.stderr);
+  const fallback = await baton(gil, 'gil', ['--user', 'gil', '--machine', 'g1', 'resume'], repo);
+  assert.equal(fallback.code, 0, fallback.stderr);
+  assert.match(fallback.stdout, /Brief written to \.baton\/handoff\.md for Goose; listed in \.git\/info\/exclude, so never committed or handed on\. This repository has its own \.goosehints and AGENTS\.md, which Baton left as they are\. To give Goose the brief, tell it "read \.baton\/handoff\.md"/);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  // The brief never travels: the next handoff's code state does not carry the files.
+  const next = await baton(gil, 'gil', ['--user', 'gil', '--machine', 'g1', 'handoff', '--from-session', 'goose', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('baton-handoff') || f.includes('.baton/handoff')), next.stdout);
 });

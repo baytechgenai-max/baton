@@ -91,6 +91,7 @@ try {
   BATON_KILO_DIR: path.join(sandbox, 'kilo'),
   BATON_ZED_DIR: path.join(sandbox, 'zed'),
   BATON_VSCODE_DIR: path.join(sandbox, 'vscode'),
+  BATON_GOOSE_DIR: path.join(sandbox, 'goose'),
     GIT_CONFIG_GLOBAL: path.join(sandbox, 'gitconfig'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'alice',
@@ -100,7 +101,7 @@ try {
   };
   // No hub is set up for story 1 (no BATON_HUB, no saved config); the agent is read from the session
   // and from who runs `resume`, not from the shell this runs in.
-  for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB']) delete env[name];
+  for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT']) delete env[name];
   const exec = (file, args, cwd, extra = {}) =>
     new Promise((resolve) => {
       execFile(file, args, { cwd, env: { ...env, ...extra }, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {

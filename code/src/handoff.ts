@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AIDER_CONF_MARK, AIDER_HANDOFF, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
@@ -362,6 +362,10 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // AGENTS.md is read again for every step (v7.10.0 `session/prompt.ts`); the `instructions` setting is read with the config, at start.
     if (callingAgent(env) === 'kilo') return `The brief is in Kilo Code's instructions now: AGENTS.md is read again with your next message; a file named in kilo.json is read once Kilo Code starts again.`;
     return `Next: open this folder in Kilo Code (the VS Code extension or its kilo CLI): it reads the brief with its instructions (AGENTS.md, and the files kilo.json names). Delete the file once the work is picked up.`;
+  }
+  if (format === 'goose') {
+    // Goose puts its hints files in the system prompt when a session starts (v1.64.0 `agents/prompt_manager.rs` `with_hints`).
+    return `Next: start Goose (goose session, or its desktop app) in this folder: when the line above says Goose reads the brief with its hints, a session started now has it (one already open may not re-read the files: start a new one). Otherwise tell Goose "read ${GOOSE_FALLBACK}" in your first message. Delete the file once the work is picked up.`;
   }
   if (format === 'zed') {
     // Zed puts its project instructions file in every request's system prompt and reads it again when the file changes (v1.33.0 `agent.rs` `handle_project_event`).
@@ -814,6 +818,49 @@ export async function writeZedRules(repoDir: string, text: string): Promise<ZedR
   await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
   const excluded = await excludeFromGit(repo, rel, 'The handoff brief `baton resume` writes for Zed (never committed)');
   return { file, excluded, fallback, ...(reads ? { reads } : {}) };
+}
+
+export interface GooseHintsResult {
+  /** The file the brief is in ({@link GOOSE_HINTS}, {@link GOOSE_AGENTS} or {@link GOOSE_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** Where it went: `.goosehints`, `AGENTS.md` (the repository has its own `.goosehints`) or the plain file Goose is told to read. */
+  via: 'goosehints' | 'agents' | 'file';
+}
+
+/**
+ * Write the brief, in the Goose format, where Goose reads project hints, and keep it out of git (`info/exclude`, as for
+ * the other agents). Goose reads every file of its `CONTEXT_FILE_NAMES` (default `AGENTS.md` and `.goosehints`) from the
+ * repository's top down, so a new file beside the repository's own does not hide it (v1.64.0 `hints/load_hints.rs`):
+ * - no `.goosehints` (or one Baton wrote: {@link HANDOFF_MARK} in its first lines): the brief is `.goosehints`;
+ * - the repository has its own `.goosehints` and no AGENTS.md (or one Baton wrote): the brief is AGENTS.md, which Goose
+ *   reads by default (not when the person's `CONTEXT_FILE_NAMES` leaves it out);
+ * - it has both: {@link GOOSE_FALLBACK}, a plain file; the caller says how to have Goose read it.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the
+ * brief is printed). Goose also expands `@path` references to files inside the repository: a brief that names one
+ * gets that file's text in place, in Goose's prompt only.
+ */
+export async function writeGooseHints(repoDir: string, text: string): Promise<GooseHintsResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for Goose (never committed)';
+  // A candidate is free when it is not there, or is a brief of ours, and git does not track it.
+  const free = async (rel: string): Promise<boolean> => {
+    const existing = await readFile(path.join(repo, ...rel.split('/')), 'utf8').catch(() => undefined);
+    return (existing === undefined || ours(existing)) && !(await tracked(repo, rel));
+  };
+  const put = async (rel: string, via: GooseHintsResult['via']): Promise<GooseHintsResult> => {
+    const file = path.join(repo, ...rel.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via, excluded: await excludeFromGit(repo, rel, why) };
+  };
+  if (await free(GOOSE_HINTS)) return put(GOOSE_HINTS, 'goosehints');
+  if (await free(GOOSE_AGENTS)) return put(GOOSE_AGENTS, 'agents');
+  if (await free(GOOSE_FALLBACK)) return put(GOOSE_FALLBACK, 'file');
+  throw new Error(`This repository has its own ${GOOSE_HINTS} and ${GOOSE_AGENTS} and tracks a ${GOOSE_FALLBACK} (or one Baton did not write is there); Baton overwrites none of them. The brief is printed below instead.`);
 }
 
 export interface AiderHandoffResult {
