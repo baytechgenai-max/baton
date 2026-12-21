@@ -439,9 +439,9 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
         version: z.number().int().positive().optional().describe('Specific version; latest when omitted.'),
         branch: z.string().max(L.branch).regex(/^[\w./-]+$/).optional().describe('Branch to create. Default baton/<handoff name>.'),
         format: z
-          .enum(['auto', 'codex', 'claude-code', 'cursor', 'gemini', 'opencode', 'copilot', 'cline'])
+          .enum(['auto', 'codex', 'claude-code', 'cursor', 'gemini', 'opencode', 'copilot', 'cline', 'aider'])
           .optional()
-          .describe('How to write the session brief: codex (an AGENTS.md block, plan for update_plan), claude-code (a CLAUDE.md block, todo list for TodoWrite), cursor (a .cursor/rules project rule, to-dos for TodoWrite) gemini (a GEMINI.md, to-dos for write_todos), opencode (an AGENTS.md for OpenCode, to-dos for todowrite) copilot (a .github/instructions file for Copilot CLI, to-dos for update_todo) or cline (a .clinerules/baton-handoff.md rules file, its focus chain for task_progress). Default auto: your agent name.'),
+          .describe('How to write the session brief: codex (an AGENTS.md block, plan for update_plan), claude-code (a CLAUDE.md block, todo list for TodoWrite), cursor (a .cursor/rules project rule, to-dos for TodoWrite) gemini (a GEMINI.md, to-dos for write_todos), opencode (an AGENTS.md for OpenCode, to-dos for todowrite) copilot (a .github/instructions file for Copilot CLI, to-dos for update_todo) cline (a .clinerules/baton-handoff.md rules file, its focus chain for task_progress) or aider (a file for /read; Aider reads no instruction file by itself). Default auto: your agent name.'),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     },

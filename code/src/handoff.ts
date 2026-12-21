@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { AIDER_CONF_MARK, AIDER_HANDOFF, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
@@ -51,8 +51,8 @@ export interface CapturedState {
 /** Largest total patch carried in one handoff (commits + working tree). Bigger: commit and push instead. */
 export const MAX_PATCH_BYTES = 5 * 1024 * 1024;
 
-/** Untracked files never carried: names that usually hold credentials. */
-const SECRET_NAME = /(^|\/)(\.env(\..*)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|\.npmrc|\.netrc|credentials(\.json)?)$/i;
+/** Untracked files never carried: names that usually hold credentials (Aider's config can hold API keys; its chat, input and LLM histories hold whatever was typed and answered). */
+const SECRET_NAME = /(^|\/)(\.env(\..*)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|\.npmrc|\.netrc|credentials(\.json)?|\.aider\.(conf\.yml|chat\.history\.md|input\.history|llm\.history))$/i;
 
 interface GitResult {
   code: number;
@@ -343,6 +343,10 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // GitHub's documentation: instruction files changed during a session are read when it is resumed or a new one starts.
     if (callingAgent(env) === 'copilot') return `The brief is in Copilot CLI's custom instructions now (${COPILOT_INSTRUCTIONS}): it is read when a session starts, so run /new (or exit and copilot --continue), or read the file now.`;
     return `Next: start Copilot CLI (copilot) in this folder: it reads the brief with its custom instructions (/instructions lists them). Delete ${COPILOT_INSTRUCTIONS} once the work is picked up.`;
+  }
+  if (format === 'aider') {
+    // Aider reads files only when told to; `baton resume` prints how (see `writeAiderHandoff`).
+    return `Next: start Aider (aider) in this folder: it reads the brief when the line above says .aider.conf.yml loads it; otherwise, or in an Aider already running, type the /read command above. Delete ${AIDER_HANDOFF} (and the .aider.conf.yml Baton made) once the work is picked up.`;
   }
   if (format === 'cline') {
     // Cline builds its custom instructions again for every model request (v3.88.1 `attemptApiRequest`), and a new rule file is on by default.
@@ -655,6 +659,80 @@ export async function writeClineRules(repoDir: string, text: string): Promise<Cl
     } else beside.push(name);
   }
   return { file, excluded, fallback, beside };
+}
+
+export interface AiderHandoffResult {
+  /** The file the brief is in ({@link AIDER_HANDOFF}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** The `.aider.conf.yml` Baton made (or made again) so a new Aider reads the brief: absolute path. */
+  conf?: string;
+  /** Why Baton did not make one: the repository's own `.aider.conf.yml`, or a `read:` in the home folder's, or one that git tracks. */
+  confSkipped?: string;
+  /** What a person types in a running Aider to load the brief. */
+  command: string;
+}
+
+/** `/read` takes quoted names (`parse_quoted_filenames` in Aider's `commands.py`): a name with a space is double-quoted. */
+const readCommand = (rel: string): string => `/read ${/\s/.test(rel) ? `"${rel}"` : rel}`;
+
+/** The home folder Aider looks in for `.aider.conf.yml` (`Path.home()`); `BATON_AIDER_HOME` replaces it (tests). */
+const aiderHome = (env: NodeJS.ProcessEnv): string => env.BATON_AIDER_HOME || env.HOME || env.USERPROFILE || os.homedir();
+
+/**
+ * Write the brief where Aider can be told to read it, and keep it out of git (`info/exclude`, as for
+ * the other agents). Aider reads no instruction file on its own: a file is in its chat, read-only, when
+ * named by `--read`, `/read`, or `read:` in a `.aider.conf.yml` (the home folder's, the repository's
+ * top, the current folder's, loaded in that order, later ones taking priority; Aider v0.86.2 docs
+ * `config/aider_conf.md`, `usage/conventions.md`). So the brief is {@link AIDER_HANDOFF}, never one of
+ * the repository's own files, and:
+ *
+ * - no `.aider.conf.yml` at the top of the checkout (git tracks none, the home folder's has no `read:`
+ *   that a new one would replace): Baton makes one (first line {@link AIDER_CONF_MARK}, kept out of git)
+ *   with `read:` naming the brief by its absolute path, so the next `aider` started in the repository
+ *   loads it;
+ * - one Baton made earlier: made again (the same);
+ * - the repository's own (or a home `read:`): left exactly as it is; `confSkipped` says why, and the
+ *   person types the `/read` command, or starts `aider --read .baton/handoff.md`.
+ *
+ * A file of the brief's name that git tracks, or one Baton did not write, is left alone (an error says so).
+ */
+export async function writeAiderHandoff(repoDir: string, text: string, env: NodeJS.ProcessEnv = process.env): Promise<AiderHandoffResult> {
+  const repo = await topOf(repoDir);
+  const file = path.join(repo, ...AIDER_HANDOFF.split('/'));
+  if (await tracked(repo, AIDER_HANDOFF)) throw new Error(`${AIDER_HANDOFF} is tracked by git in this repository; Baton does not overwrite it. The brief is printed below instead.`);
+  const existing = await readFile(file, 'utf8').catch(() => undefined);
+  if (existing !== undefined && !existing.split('\n').slice(0, 8).includes(HANDOFF_MARK)) {
+    throw new Error(`${AIDER_HANDOFF} is already here and Baton did not write it; Baton does not overwrite it. The brief is printed below instead.`);
+  }
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
+  const excluded = await excludeFromGit(repo, AIDER_HANDOFF, 'The handoff brief `baton resume` writes for Aider (never committed)');
+  const result: AiderHandoffResult = { file, excluded, command: readCommand(AIDER_HANDOFF) };
+  const confRel = '.aider.conf.yml';
+  const conf = path.join(repo, confRel);
+  const own = await readFile(conf, 'utf8').catch(() => undefined);
+  if (own !== undefined && !own.startsWith(AIDER_CONF_MARK)) {
+    result.confSkipped = `this repository has its own ${confRel}, which Baton does not edit`;
+    return result;
+  }
+  if (own === undefined) {
+    if (await tracked(repo, confRel)) {
+      result.confSkipped = `${confRel} is tracked by git here, and Baton does not edit it`;
+      return result;
+    }
+    const home = await readFile(path.join(aiderHome(env), confRel), 'utf8').catch(() => '');
+    if (/^read:/m.test(home)) {
+      result.confSkipped = `your ${confRel} in the home folder sets "read:", which a new one in the repository would replace`;
+      return result;
+    }
+  }
+  const quoted = `'${file.replace(/'/g, "''")}'`;
+  await writeFile(conf, `${AIDER_CONF_MARK}\nread: [${quoted}]\n`);
+  if (own === undefined) result.excluded = (await excludeFromGit(repo, confRel, 'Aider config `baton resume` made to load its handoff brief (never committed)')) && excluded;
+  result.conf = conf;
+  return result;
 }
 
 const AGENT_NAME = /^[A-Za-z0-9][\w.-]{0,39}$/;

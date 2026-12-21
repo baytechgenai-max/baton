@@ -13,6 +13,7 @@ import { programArgs } from './entry.js';
 import { openCodeV1Story, writeOpenCodeStorage } from './opencode-fixtures.js';
 import { COPILOT_ID, copilotStory, writeCopilotSession } from './copilot-fixtures.js';
 import { CLINE_TASK_ID, clineApi, clineUi, writeClineTask } from './cline-fixtures.js';
+import { aiderStory, writeAiderHistory } from './aider-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -38,7 +39,7 @@ const clients: Client[] = [];
 function homeEnv(home: string, user: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'].includes(k)) env[k] = v;
+    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'].includes(k)) env[k] = v;
   }
   return {
     ...env,
@@ -608,6 +609,66 @@ test('Cline on one machine, no hub: its task handed to Codex as drew/cline with 
   const next = await baton(drew, 'drew', ['--user', 'drew', '--machine', 'd1', 'handoff', '--from-session', 'cline', '--yes', '--json'], repo);
   assert.equal(next.code, 0, next.stderr);
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('baton-handoff')), next.stdout);
+});
+
+test('Aider on one machine, no hub: its history handed to Codex as ada/aider with no exit codes, and a Claude Code session handed to Aider as .baton/handoff.md read by a config Baton made, never over the repository\'s own', async () => {
+  const ada = path.join(dir, 'home-ada');
+  await mkdir(ada, { recursive: true });
+  const repo = await clone(ada, 'ada', 'app');
+  await writeFile(path.join(repo, 'src', 'config.js'), 'export const port = () => Number(process.env.PORT ?? 8080);\n');
+  // Aider's history, at the top of the repository (not in the repository's .gitignore here: it must still not travel).
+  await writeAiderHistory(repo, aiderStory());
+
+  const sent = await baton(ada, 'ada', ['--user', 'ada', '--machine', 'a1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Aider session 20261220 \(2026-12-20 \d\d:\d\d to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /\*\*Commands whose last run failed:\*\*\n\n- `npm test`\n- `aider's auto-lint`\n/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Aider\):\*\*\n\n- `npm run build`\n- `npm run e2e`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by ada\/aider@a1 .*\| to: codex/);
+  assert.match(sent.stdout, /left out \(names suggest secrets\): \.aider\.chat\.history\.md/);
+
+  const codex = await baton(ada, 'ada', ['--user', 'ada', '--machine', 'a1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as ada\/codex@a1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from an Aider session/);
+  assert.match(codex.stdout, /`src\/config\.js` \(created\)/);
+  assert.match(codex.stdout, /Commits the session made \(Aider commits each edit itself\): `3f2a9c1 feat: read PORT from the environment`/);
+  assert.match(codex.stdout, /- Should the README also list the default port, 3000\?/);
+  for (const leak of [...LEAKS, 'LEAK-FILE-BODY', 'LEAK-OLD-SESSION', 'LEAK-TOOL-OUTPUT']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to Aider: a Claude Code session, handed over by name; the repository has no .aider.conf.yml, so Baton makes one.
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  await writeClaude(path.join(ada, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  const toAider = await baton(ada, 'ada', ['--user', 'ada', '--machine', 'a1', 'handoff', '--from-session', 'claude-code', '--to', 'aider', '--yes', '-m', 'Over to Aider.'], repo);
+  assert.equal(toAider.code, 0, toAider.stderr);
+  const before = git(ada, 'ada', repo, 'status', '--porcelain');
+  const picked = await baton(ada, 'ada', ['--user', 'ada', '--machine', 'a1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as ada\/aider@a1/);
+  assert.match(picked.stdout, /Brief written to \.baton\/handoff\.md for Aider \(a read-only file in its chat; listed in \.git\/info\/exclude, so never committed or handed on\)\. A new Aider started in this repository reads it: Baton made \.aider\.conf\.yml here with "read:" naming it \(also kept out of git; delete it with the brief\)\. In an Aider already running, type:  \/read \.baton\/handoff\.md/);
+  assert.match(picked.stdout, /Next: start Aider \(aider\) in this folder/);
+  const md = await readFile(path.join(repo, '.baton', 'handoff.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Aider\n/);
+  assert.match(md, /Handoff note from ada\/claude-code@a1:\n\n> Over to Aider\./);
+  const conf = await readFile(path.join(repo, '.aider.conf.yml'), 'utf8');
+  assert.match(conf, /^# baton-handoff: [^\n]*\nread: \['.*handoff\.md'\]\n$/);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  assert.equal(git(ada, 'ada', repo, 'status', '--porcelain'), before, 'neither file is a change git sees');
+  // The repository's own .aider.conf.yml: left exactly as it is, and the command is given instead.
+  await rm(path.join(repo, '.aider.conf.yml'));
+  await writeFile(path.join(repo, '.aider.conf.yml'), 'model: sonnet\n');
+  const third = await baton(ada, 'ada', ['--user', 'ada', '--machine', 'a1', 'handoff', '--from-session', 'claude-code', '--to', 'aider', '--yes', '-m', 'Again.'], repo);
+  assert.equal(third.code, 0, third.stderr);
+  const own = await baton(ada, 'ada', ['--user', 'ada', '--machine', 'a1', 'resume'], repo);
+  assert.equal(own.code, 0, own.stderr);
+  assert.equal(await readFile(path.join(repo, '.aider.conf.yml'), 'utf8'), 'model: sonnet\n');
+  assert.match(own.stdout, /Baton left \.aider\.conf\.yml alone: this repository has its own \.aider\.conf\.yml, which Baton does not edit\)/);
+  assert.match(own.stdout, /aider --read \.baton\/handoff\.md/);
+  // The brief never travels: the next handoff's code state carries neither the history nor the brief.
+  const next = await baton(ada, 'ada', ['--user', 'ada', '--machine', 'a1', 'handoff', '--from-session', 'aider', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  const files: string[] = JSON.parse(next.stdout).code_state.files;
+  assert.ok(!files.some((f) => f.includes('baton') || f.includes('.aider.chat')), next.stdout);
 });
 
 test('a hub named but no space for it: handoff fails before the brief, and says how to start one', async () => {

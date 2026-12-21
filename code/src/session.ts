@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { aiderHistoryFile, findAiderSessions, parseAiderHistory, readAiderSession } from './aider-session.js';
 import { clineTaskFile, findClineSessionsWith, parseClineSession, readClineSession } from './cline-session.js';
 import { copilotSessionFile, findCopilotSessions, parseCopilotSession, readCopilotSession } from './copilot-session.js';
 import { findOpenCodeSessions, openCodeSessionFile, readOpenCodeSession } from './opencode-session.js';
@@ -26,7 +27,8 @@ import { findOpenCodeSessions, openCodeSessionFile, readOpenCodeSession } from '
  * files in its 1.0 and 1.1 releases, a SQLite database (`opencode.db`) since; each session names
  * its folder. See `opencode-session.ts`. GitHub Copilot CLI keeps one event log per session under
  * `~/.copilot/session-state/<id>/events.jsonl` (`COPILOT_HOME` replaces `~/.copilot`), its folder named
- * in `workspace.yaml` beside it and in the log's first line. See `copilot-session.ts`. Cline (the VS Code
+ * in `workspace.yaml` beside it and in the log's first line. See `copilot-session.ts`. Aider keeps one Markdown
+ * chat history for a repository, `.aider.chat.history.md` at its top; its newest session is read (`aider-session.ts`). Cline (the VS Code
  * extension `saoudrizwan.claude-dev`) keeps each task as `tasks/<id>/api_conversation_history.json` and
  * `ui_messages.json` under its global storage; see `cline-session.ts`.
  *
@@ -65,11 +67,11 @@ import { findOpenCodeSessions, openCodeSessionFile, readOpenCodeSession } from '
  * and its older one-object `.json` files (as listed at {@link GeminiSession}).
  */
 
-export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'cline';
+export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'cline' | 'aider';
 
-export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini', 'opencode', 'copilot', 'cline'];
+export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini', 'opencode', 'copilot', 'cline', 'aider'];
 
-export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI', cline: 'Cline' };
+export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI', cline: 'Cline', aider: 'Aider' };
 
 export type StepStatus = 'pending' | 'in_progress' | 'completed';
 
@@ -108,6 +110,8 @@ export interface SessionRecord {
   /** Questions still open when the session's record ends. */
   questions: string[];
   toolCalls: number;
+  /** Commits the session made (Aider commits each edit itself): `<short hash> <message>`, oldest first. */
+  commits?: string[];
 }
 
 /** An empty record for one agent's session (shared with the OpenCode, Copilot CLI and Cline readers). */
@@ -1117,6 +1121,8 @@ export function parseSession(agent: SessionAgent, text: string, cwd?: string): S
   if (agent === 'copilot') return parseCopilotSession(text, cwd);
   // Cline: the text is the task's api_conversation_history.json (its ui_messages.json, with times, is read by readSession).
   if (agent === 'cline') return parseClineSession(text, cwd);
+  // Aider: the text is the repository's .aider.chat.history.md (the newest session in it is read).
+  if (agent === 'aider') return parseAiderHistory(text, cwd);
   const parser = agent === 'claude-code' ? new ClaudeSession() : agent === 'codex' ? new CodexSession() : new CursorSession(cwd);
   for (const line of text.split('\n')) if (line.trim()) parser.line(line);
   return parser.finish();
@@ -1337,7 +1343,7 @@ async function jsonlFiles(dir: string, depth: number, out: string[] = []): Promi
 const MAX_CODEX_HEADS = 2000;
 
 /**
- * The Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI and Cline sessions that ran in
+ * The Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline and Aider sessions that ran in
  * `root` or a folder inside it, newest first. Sub-agents' records are not listed. Cursor's and Gemini CLI's records do
  * not name their folder (Gemini CLI's only its hash), so only those filed under `root` itself are
  * found (a Cursor workspace or a Gemini CLI session started in a folder inside the repository is
@@ -1435,6 +1441,8 @@ export async function findSessions(root: string | string[], env: NodeJS.ProcessE
   // Cline: tasks/<id>/ under VS Code's global storage (or ~/.cline/data), the folder named in the task, and 4.x's own sessions beside them.
   const cline = await findClineSessionsWith(roots, env);
   found.push(...cline.sessions);
+  // Aider: .aider.chat.history.md at the top of the repository (or where AIDER_CHAT_HISTORY_FILE / .aider.conf.yml put it).
+  found.push(...(await findAiderSessions(roots, env)));
   const list: SessionList = found.sort((a, b) => b.modified - a.modified);
   if (opencode.unreadable) list.unreadable = opencode.unreadable;
   if (cline.unreadable) {
@@ -1446,12 +1454,20 @@ export async function findSessions(root: string | string[], env: NodeJS.ProcessE
 
 /**
  * Pick a session: `latest` (or nothing) = the newest; `claude-code` / `codex` / `cursor` / `gemini` /
- * `opencode` / `copilot` / `cline` = that agent's newest; a path to a `.jsonl` file (a Copilot CLI
+ * `opencode` / `copilot` / `cline` / `aider` = that agent's newest; a path to a `.jsonl` file (a Copilot CLI
  * `events.jsonl` among them; or a Gemini CLI `.json` one, a Cline task's `api_conversation_history.json` or `ui_messages.json`, or an OpenCode 1.x `storage/session/.../<id>.json`); or an id, or an id prefix of at least 4 characters.
  */
 export async function pickSession(sessions: SessionList, wanted: string | undefined, root: string): Promise<SessionFile> {
   // `root` only names the folder in messages.
   const w = (wanted ?? 'latest').trim();
+  if (w.toLowerCase().endsWith('.md')) {
+    const file = path.resolve(w);
+    const info = await fs.stat(file).catch(() => null);
+    if (!info?.isFile()) throw new Error(`Session file not found: ${file}`);
+    if (!(await aiderHistoryFile(file))) throw new Error(`${file} is not an Aider chat history (.aider.chat.history.md: it has no "# aider chat started at" line).`);
+    const rec = parseAiderHistory(await fs.readFile(file, 'utf8'));
+    return { agent: 'aider', id: rec.id || path.basename(file), file, modified: info.mtimeMs, cwd: path.dirname(file) };
+  }
   if (w.endsWith('.jsonl') || w.endsWith('.json')) {
     const file = path.resolve(w);
     const info = await fs.stat(file).catch(() => null);
@@ -1481,8 +1497,8 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
     const why = agent ? sessions.unreadableBy?.[agent] : sessions.unreadable;
     const unreadable = why ? ` ${why}` : '';
     throw new Error(
-      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI or Cline'} session found for ${path.basename(root)}.${unreadable} ` +
-        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode, and the Cline task folders (VS Code globalStorage/saoudrizwan.claude-dev, ~/.cline/data) (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME / BATON_CLINE_DIR); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, or a Gemini CLI .json one>.',
+      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline or Aider'} session found for ${path.basename(root)}.${unreadable} ` +
+        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode, the Cline task folders (VS Code globalStorage/saoudrizwan.claude-dev, ~/.cline/data) and the repository .aider.chat.history.md (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME / BATON_CLINE_DIR / AIDER_CHAT_HISTORY_FILE); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, a Gemini CLI .json one, or an Aider .aider.chat.history.md>.',
     );
   }
   if (w === 'latest' || agent) return pool[0]!;
@@ -1497,6 +1513,7 @@ export async function readSession(session: SessionFile, env: NodeJS.ProcessEnv =
   if (session.agent === 'opencode') return readOpenCodeSession(session, env);
   if (session.agent === 'copilot') return readCopilotSession(session, env);
   if (session.agent === 'cline') return readClineSession(session);
+  if (session.agent === 'aider') return readAiderSession(session);
   if (session.agent === 'gemini') {
     const parser = new GeminiSession(session.cwd);
     let parsed = 0;

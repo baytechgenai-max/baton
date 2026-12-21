@@ -60,6 +60,7 @@ const env = {
   XDG_DATA_HOME: path.join(scratch, 'data'),
   COPILOT_HOME: path.join(scratch, 'copilot'),
   BATON_CLINE_DIR: path.join(scratch, 'cline'),
+  BATON_AIDER_HOME: path.join(scratch, 'aider-home'),
   GIT_CONFIG_GLOBAL: path.join(scratch, 'gitconfig'),
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'You',

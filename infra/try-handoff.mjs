@@ -32,10 +32,14 @@
 //  17. baton handoff --from-session cline, then baton resume: Cline's exit codes, for Codex
 //  18. baton handoff --from-session claude-code --to cline, then baton resume: the brief written as
 //      .clinerules/baton-handoff.md, beside the project's AGENTS.md, kept out of git
-//  19. baton handoff --from-session codex ...  now published to the hub's space
-//  20. baton resume handoff/main               in a separate clone (another machine): rebuilt
+// and Aider (.aider.chat.history.md at the top of the project; Aider records no exit codes):
+//  19. baton handoff --from-session aider, then baton resume: its last session, for Codex
+//  20. baton handoff --from-session claude-code --to aider, then baton resume: the brief written as
+//      .baton/handoff.md with a .aider.conf.yml that reads it, both kept out of git
+//  21. baton handoff --from-session codex ...  now published to the hub's space
+//  22. baton resume handoff/main               in a separate clone (another machine): rebuilt
 // Nothing touches your ~/.baton, ~/.claude, ~/.codex, ~/.cursor, ~/.gemini, ~/.local/share/opencode, ~/.copilot, Cline's
-// VS Code or ~/.cline folders or git config, and nothing listens beyond 127.0.0.1.
+// VS Code or ~/.cline folders, ~/.aider.conf.yml or git config, and nothing listens beyond 127.0.0.1.
 //
 //   npm run build && npm run try          (add -- --keep to keep the sandbox and print its path)
 //   node infra/try-handoff.mjs --cli <cli.js>   the same with another build of `baton`, such as the one
@@ -45,7 +49,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeOpenCodeSession } from './synthetic-sessions.mjs';
+import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeOpenCodeSession } from './synthetic-sessions.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cliAt = process.argv.indexOf('--cli');
@@ -69,6 +73,8 @@ const env = {
   COPILOT_HOME: path.join(sandbox, 'copilot'),
   // Cline's tasks (VS Code's globalStorage/saoudrizwan.claude-dev, ~/.cline/data): here the sandbox's, via our own override.
   BATON_CLINE_DIR: path.join(sandbox, 'cline'),
+  // Aider's home folder (its ~/.aider.conf.yml is looked at before Baton makes a config in the project): the sandbox's.
+  BATON_AIDER_HOME: path.join(sandbox, 'aider-home'),
   // A scratch identity for the scratch project's commits; your own git config is not read or changed.
   GIT_CONFIG_GLOBAL: path.join(sandbox, 'gitconfig'),
   GIT_CONFIG_NOSYSTEM: '1',
@@ -79,7 +85,7 @@ const env = {
 };
 // BATON_* would point at your own hub; CLAUDECODE / CODEX_* / GEMINI_CLI / OPENCODE / COPILOT_CLI say which agent runs the command
 // (when you run this inside one), and the try plays every agent itself.
-for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLINE_DIR', 'CLINE_DIR']) delete env[name];
+for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE']) delete env[name];
 
 let hub;
 async function cleanup() {
@@ -315,6 +321,37 @@ try {
     throw new Error('The Cline brief is not where Cline reads it, git sees it, or AGENTS.md changed.');
   }
 
+  // Aider: its chat history at the top of the project.
+  await writeAiderHistory(project);
+  console.log(`\n   (Aider works on in ${path.basename(project)}/: its history is ${path.basename(project)}/.aider.chat.history.md, which Aider writes in the repository; it is never handed on as code: its name is on Baton's list of files that may hold secrets.)`);
+  await baton(
+    '19. Aider stops. `--from-session aider` names it (to Codex by default); Aider records no exit code, so only a failed /test shows, and the rest is "not recorded":',
+    ['handoff', '--from-session', 'aider', '--yes', '-m', 'Over to Codex: the GREETING=" hi " case still fails.'],
+    project,
+    /handoff\/main v14 .* by \S+\/aider@\S+ .*\| to: codex/,
+    { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' },
+  );
+  await baton(
+    '    Codex, in the same folder:',
+    ['resume'],
+    project,
+    /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from an Aider session[\s\S]*`greet\.js` \(edited\)[\s\S]*Commits the session made[^\n]*`1a2b3c4 fix: trim GREETING in greet\(\)`[\s\S]*- `GREETING=" hi " node test\.js`\n[\s\S]*- `npm run e2e` \(outcome not recorded by Aider\)[\s\S]*Should test\.js trim GREETING too\?/,
+  );
+  await baton('20. And to Aider: hand the Claude Code session over by name, to Aider:', ['handoff', '--from-session', 'claude-code', '--to', 'aider', '--yes', '-m', 'Over to Aider.'], project, /handoff\/main v15 .* by \S+\/claude-code@\S+ .*\| to: aider/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+  await baton(
+    '    Aider, in the same folder (or `baton resume --agent aider`): Aider reads no file by itself, so the brief is a file it is told to read: .baton/handoff.md, with a .aider.conf.yml (made only because the project has none) that names it',
+    ['resume'],
+    project,
+    /as \S+\/aider@[\s\S]*Brief written to \.baton\/handoff\.md for Aider[\s\S]*Baton made \.aider\.conf\.yml here with "read:" naming it[\s\S]*type:  \/read \.baton\/handoff\.md[\s\S]*# Handoff from a Claude Code session, for Aider/,
+    { headOnly: 14, then: 'the brief itself, as written to .baton/handoff.md' },
+  );
+  const aiderMd = await readFile(path.join(project, '.baton', 'handoff.md'), 'utf8');
+  const aiderConf = await readFile(path.join(project, '.aider.conf.yml'), 'utf8');
+  const aiderSeen = await git(project, 'status', '--porcelain', '--untracked-files=all');
+  if (!aiderMd.startsWith('<!-- baton-handoff:') || !aiderConf.startsWith('# baton-handoff:') || !/^read: \['.*handoff\.md'\]$/m.test(aiderConf) || /\.baton|\.aider\.conf/.test(aiderSeen) || !(await readFile(path.join(project, 'AGENTS.md'), 'utf8')).startsWith('# How we work here')) {
+    throw new Error('The Aider brief is not where Aider is told to read it, git sees it, or AGENTS.md changed.');
+  }
+
   // A teammate's machine needs a hub. `baton up --local` (this machine only) stands in for `baton up`.
   console.log('\nFor a teammate or another machine you need a hub; you would leave this running in another terminal\n(`baton up` for the LAN; here `--local`, so nothing listens beyond 127.0.0.1):\n  $ baton up --local');
   hub = spawn(process.execPath, [cli, 'up', '--local', '--port', '0', '--mcp-port', '0', '--data', path.join(sandbox, 'hub'), '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -337,26 +374,26 @@ try {
     });
   });
   console.log(indent(`Baton is up: space "${info.space.name}", hub ${info.localHub}, saved as the default, so handoffs now go there.`));
-  await baton('19. With a hub set up, the same command publishes to the space:', ['handoff', '--from-session', 'codex', '--yes', '-m', 'For a teammate: the empty GREETING case is still open.'], project, /Handed off: handoff\/main v1 .* by \S+\/codex@/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4; the brief preview printed first is left out here' });
+  await baton('21. With a hub set up, the same command publishes to the space:', ['handoff', '--from-session', 'codex', '--yes', '-m', 'For a teammate: the empty GREETING case is still open.'], project, /Handed off: handoff\/main v1 .* by \S+\/codex@/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4; the brief preview printed first is left out here' });
   const clone = path.join(sandbox, 'greeter-teammate');
   await git(sandbox, 'clone', '--quiet', origin, clone);
-  await baton(`20. In a separate clone (as on a teammate's machine), ${path.basename(clone)}/:`, ['resume', name], clone, /Resumed [\s\S]*matches the sender's byte for byte[\s\S]*Acknowledged as/, { headOnly: 5, then: 'the CLAUDE.md brief, as in step 5' });
+  await baton(`22. In a separate clone (as on a teammate's machine), ${path.basename(clone)}/:`, ['resume', name], clone, /Resumed [\s\S]*matches the sender's byte for byte[\s\S]*Acknowledged as/, { headOnly: 5, then: 'the CLAUDE.md brief, as in step 5' });
 
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
   console.log(
     [
       '',
-      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor, Gemini CLI to Claude Code, Codex to Gemini CLI and Gemini CLI to Codex, OpenCode to Claude Code and Codex to OpenCode, Copilot CLI to Codex and Claude Code to Copilot CLI, Cline to Codex and Claude Code to Cline with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
+      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor, Gemini CLI to Claude Code, Codex to Gemini CLI and Gemini CLI to Codex, OpenCode to Claude Code and Codex to OpenCode, Copilot CLI to Codex and Claude Code to Copilot CLI, Cline to Codex and Claude Code to Cline, Aider to Codex and Claude Code to Aider with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
       '',
       'Your turn, with your own project (after `npm link -w code` puts baton and baton-mcp on your PATH;',
       `without it, run alias baton="node '${cli}'" in each terminal, or type that path;`,
       "with no checkout at all: alias baton='npx -y github:baytechgenai-max/baton#main'):",
       '  in the folder Claude Code worked in:       baton handoff --from-session',
       '  Codex, in the same folder or a worktree:   baton resume',
-      '  and back: the same two commands; the newest session (Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI',
-      '  or Cline) is the one handed off, or name it: --from-session cursor (or claude-code, codex, gemini, opencode, copilot,',
-      '  cline). Cursor, Gemini CLI, OpenCode, Copilot CLI and Cline pick up with: baton resume --agent cursor (or --agent gemini,',
-      '  opencode, copilot, cline)',
+      '  and back: the same two commands; the newest session (Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI,',
+      '  Cline or Aider) is the one handed off, or name it: --from-session cursor (or claude-code, codex, gemini, opencode, copilot,',
+      '  cline, aider). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline and Aider pick up with: baton resume --agent cursor (or --agent gemini,',
+      '  opencode, copilot, cline, aider)',
       '  For a teammate\'s machine: `baton up --for <name>` once, then the same two commands.',
     ].join('\n'),
   );

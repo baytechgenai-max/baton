@@ -1,9 +1,9 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session, a GitHub Copilot CLI session and a Cline task, written where those agents keep them (under a
+// session, a GitHub Copilot CLI session, a Cline task and an Aider chat history, written where those agents keep them (under a
 // sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
-// and BATON_CLINE_DIR), in the shapes the real agents write (see code/test/session-fixtures.ts,
-// opencode-fixtures.ts, copilot-fixtures.ts and cline-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
+// and BATON_CLINE_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
+// opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts and aider-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
 // it reads a real session.
 //
 // Used by infra/try-handoff.mjs (`npm run try`) and infra/export-demo.mjs (`npm run demo:static`).
@@ -388,5 +388,42 @@ export async function writeClineTask(clineDir, cwd) {
   const file = path.join(dir, 'api_conversation_history.json');
   await writeFile(file, JSON.stringify(api, null, 1));
   await writeFile(path.join(dir, 'ui_messages.json'), JSON.stringify(ui, null, 1));
+  return file;
+}
+
+/**
+ * A short Aider chat history for `cwd`: `.aider.chat.history.md` at the top of the project, as Aider
+ * writes it (see code/test/aider-fixtures.ts and code/src/aider-session.ts; Aider-AI/aider v0.86.2
+ * `aider/io.py`). An older session, then the one handed off: an edit of greet.js and its commit, a
+ * `/test` that fails (Aider adds the output to the chat only on a non-zero exit; it records no exit
+ * code), a `/run` it records no outcome for, and a last reply that ends in a question.
+ */
+export async function writeAiderHistory(cwd) {
+  const tool = (t) => `> ${t}  `;
+  const you = (t) => `#### ${t}  `;
+  const start = (at) => `\n# aider chat started at ${at}\n\n${tool('Aider v0.86.2')}\n${tool('Main model: claude-sonnet-4 with diff edit format')}\n${tool('Git repo: .git with 5 files')}\n${tool('Repo-map: using 4096 tokens, auto refresh')}\n`;
+  const text = [
+    start('2026-12-19 09:00:00'),
+    you('Add a greet() helper.'),
+    '\nDone.\n',
+    tool('Applied edit to greet.js'),
+    start('2026-12-20 10:00:00'),
+    you('Make greet() ignore spaces around GREETING.'),
+    '\nI will trim the variable.\n\ngreet.js\n```javascript\n<<<<<<< SEARCH\nprocess.env.GREETING ||\n=======\nprocess.env.GREETING?.trim() ||\n>>>>>>> REPLACE\n```\n',
+    tool('Applied edit to greet.js'),
+    tool('Commit 1a2b3c4 fix: trim GREETING in greet()'),
+    '',
+    you('/test GREETING=" hi " node test.js'),
+    tool('Added 6 lines of output to the chat.'),
+    '',
+    you('/run npm run e2e'),
+    tool('Add 0.4k tokens of command output to the chat? (Y)es/(N)o [Yes]: n'),
+    '',
+    you('Fix the failing case.'),
+    '\nThe test still reads GREETING untrimmed.\n\nShould test.js trim GREETING too?\n',
+    '',
+  ].join('\n');
+  const file = path.join(cwd, '.aider.chat.history.md');
+  await writeFile(file, text);
   return file;
 }
