@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { clineTaskFile, findClineSessions, parseClineSession, readClineSession } from './cline-session.js';
 import { copilotSessionFile, findCopilotSessions, parseCopilotSession, readCopilotSession } from './copilot-session.js';
 import { findOpenCodeSessions, openCodeSessionFile, readOpenCodeSession } from './opencode-session.js';
 
@@ -25,7 +26,9 @@ import { findOpenCodeSessions, openCodeSessionFile, readOpenCodeSession } from '
  * files in its 1.0 and 1.1 releases, a SQLite database (`opencode.db`) since; each session names
  * its folder. See `opencode-session.ts`. GitHub Copilot CLI keeps one event log per session under
  * `~/.copilot/session-state/<id>/events.jsonl` (`COPILOT_HOME` replaces `~/.copilot`), its folder named
- * in `workspace.yaml` beside it and in the log's first line. See `copilot-session.ts`.
+ * in `workspace.yaml` beside it and in the log's first line. See `copilot-session.ts`. Cline (the VS Code
+ * extension `saoudrizwan.claude-dev`) keeps each task as `tasks/<id>/api_conversation_history.json` and
+ * `ui_messages.json` under its global storage; see `cline-session.ts`.
  *
  * What is read, and nothing else:
  * - the user's prompts (typed text only; harness notes such as `<system-reminder>`, command
@@ -33,7 +36,7 @@ import { findOpenCodeSessions, openCodeSessionFile, readOpenCodeSession } from '
  * - the plan or todo list: Claude Code's `TodoWrite` (and `TaskCreate` / `TaskUpdate`), Codex's
  *   `update_plan`, Cursor's `CreatePlan` and `TodoWrite` (merged by todo id), Gemini CLI's
  *   `write_todos`, OpenCode's `todowrite`, Copilot CLI's `update_todo` (or its plan mode's `todos`
- *   table); the last state wins;
+ *   table), Cline's focus chain (its `task_progress` checklist); the last state wins;
  * - which files the edit tools changed (paths only, never the text written), and the files its
  *   successful shell commands wrote, as far as the command line shows (`sed -i`, `> file`, ...);
  * - shell command lines and whether each run failed (the exit code only, never the output).
@@ -43,7 +46,8 @@ import { findOpenCodeSessions, openCodeSessionFile, readOpenCodeSession } from '
  *   Gemini CLI keeps each command's output, and the exit code is read from its closing lines
  *   (only the code, never the output); a run whose output was kept without them is "not recorded".
  *   OpenCode keeps each command's exit code in the tool call's metadata; Copilot CLI in the result
- *   (`shellExecution.exitCode`, or the line that closes the output);
+ *   (`shellExecution.exitCode`, or the line that closes the output); Cline at the head of the result
+ *   (`Command failed with exit code N.`);
  * - questions the agent asked: `AskUserQuestion` (Cursor: `AskQuestion`) calls left unanswered,
  *   and question sentences in the agent's last message after the user's last prompt.
  * Never read into the brief: reasoning / thinking blocks, tool outputs, file contents, the
@@ -61,11 +65,11 @@ import { findOpenCodeSessions, openCodeSessionFile, readOpenCodeSession } from '
  * and its older one-object `.json` files (as listed at {@link GeminiSession}).
  */
 
-export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini' | 'opencode' | 'copilot';
+export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'cline';
 
-export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini', 'opencode', 'copilot'];
+export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini', 'opencode', 'copilot', 'cline'];
 
-export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI' };
+export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI', cline: 'Cline' };
 
 export type StepStatus = 'pending' | 'in_progress' | 'completed';
 
@@ -106,7 +110,7 @@ export interface SessionRecord {
   toolCalls: number;
 }
 
-/** An empty record for one agent's session (shared with the OpenCode and Copilot CLI readers). */
+/** An empty record for one agent's session (shared with the OpenCode, Copilot CLI and Cline readers). */
 export function emptyRecord(agent: SessionAgent): SessionRecord {
   return { agent, id: '', prompts: [], plan: [], files: new Map(), commands: [], questions: [], toolCalls: 0 };
 }
@@ -1111,6 +1115,8 @@ export function parseSession(agent: SessionAgent, text: string, cwd?: string): S
   if (agent === 'gemini') return parseGemini(text, cwd);
   if (agent === 'opencode') throw new Error('An OpenCode session is not one file of text: read it with readSession.');
   if (agent === 'copilot') return parseCopilotSession(text, cwd);
+  // Cline: the text is the task's api_conversation_history.json (its ui_messages.json, with times, is read by readSession).
+  if (agent === 'cline') return parseClineSession(text, cwd);
   const parser = agent === 'claude-code' ? new ClaudeSession() : agent === 'codex' ? new CodexSession() : new CursorSession(cwd);
   for (const line of text.split('\n')) if (line.trim()) parser.line(line);
   return parser.finish();
@@ -1331,8 +1337,8 @@ async function jsonlFiles(dir: string, depth: number, out: string[] = []): Promi
 const MAX_CODEX_HEADS = 2000;
 
 /**
- * The Claude Code, Codex, Cursor, Gemini CLI, OpenCode and Copilot CLI sessions that ran in `root` or
- * a folder inside it, newest first. Sub-agents' records are not listed. Cursor's and Gemini CLI's records do
+ * The Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI and Cline sessions that ran in
+ * `root` or a folder inside it, newest first. Sub-agents' records are not listed. Cursor's and Gemini CLI's records do
  * not name their folder (Gemini CLI's only its hash), so only those filed under `root` itself are
  * found (a Cursor workspace or a Gemini CLI session started in a folder inside the repository is
  * not). When OpenCode's database is there but cannot be read, the list's `unreadable` says so.
@@ -1426,6 +1432,8 @@ export async function findSessions(root: string | string[], env: NodeJS.ProcessE
   found.push(...opencode.sessions);
   // Copilot CLI: session-state/<id>/events.jsonl, its folder named in workspace.yaml and the log's first line.
   found.push(...(await findCopilotSessions(roots, env)));
+  // Cline: tasks/<id>/ under VS Code's global storage (or ~/.cline/data), the folder named in the task.
+  found.push(...(await findClineSessions(roots, env)));
   const list: SessionList = found.sort((a, b) => b.modified - a.modified);
   if (opencode.unreadable) list.unreadable = opencode.unreadable;
   return list;
@@ -1433,8 +1441,8 @@ export async function findSessions(root: string | string[], env: NodeJS.ProcessE
 
 /**
  * Pick a session: `latest` (or nothing) = the newest; `claude-code` / `codex` / `cursor` / `gemini` /
- * `opencode` / `copilot` = that agent's newest; a path to a `.jsonl` file (a Copilot CLI
- * `events.jsonl` among them; or a Gemini CLI `.json` one, or an OpenCode 1.x `storage/session/.../<id>.json`); or an id, or an id prefix of at least 4 characters.
+ * `opencode` / `copilot` / `cline` = that agent's newest; a path to a `.jsonl` file (a Copilot CLI
+ * `events.jsonl` among them; or a Gemini CLI `.json` one, a Cline task's `api_conversation_history.json` or `ui_messages.json`, or an OpenCode 1.x `storage/session/.../<id>.json`); or an id, or an id prefix of at least 4 characters.
  */
 export async function pickSession(sessions: SessionList, wanted: string | undefined, root: string): Promise<SessionFile> {
   // `root` only names the folder in messages.
@@ -1446,9 +1454,11 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
     const gemini = await isGeminiFile(file);
     if (gemini) return { agent: 'gemini', id: gemini.id ?? path.basename(file).replace(/\.jsonl?$/, ''), file, modified: info.mtimeMs, cwd: path.resolve(root) };
     if (w.endsWith('.json')) {
+      const cline = await clineTaskFile(file);
+      if (cline) return { agent: 'cline', id: cline.id, file, modified: info.mtimeMs, cwd: cline.cwd ?? path.resolve(root) };
       const opencode = await openCodeSessionFile(file);
       if (opencode) return { agent: 'opencode', id: opencode.id, file, modified: info.mtimeMs, cwd: opencode.cwd };
-      throw new Error(`${file} is not a Gemini CLI session, nor an OpenCode 1.x one (the agents that keep sessions as .json files).`);
+      throw new Error(`${file} is not a Gemini CLI session, nor a Cline task's api_conversation_history.json / ui_messages.json, nor an OpenCode 1.x one (the agents that keep sessions as .json files).`);
     }
     const copilot = await copilotSessionFile(file);
     if (copilot) {
@@ -1465,8 +1475,8 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
   if (pool.length === 0) {
     const unreadable = sessions.unreadable && (!agent || agent === 'opencode') ? ` ${sessions.unreadable}` : '';
     throw new Error(
-      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor, Gemini CLI, OpenCode or Copilot CLI'} session found for ${path.basename(root)}.${unreadable} ` +
-        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, or a Gemini CLI .json one>.',
+      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI or Cline'} session found for ${path.basename(root)}.${unreadable} ` +
+        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode, and the Cline task folders (VS Code globalStorage/saoudrizwan.claude-dev, ~/.cline/data) (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME / BATON_CLINE_DIR); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, or a Gemini CLI .json one>.',
     );
   }
   if (w === 'latest' || agent) return pool[0]!;
@@ -1480,6 +1490,7 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
 export async function readSession(session: SessionFile, env: NodeJS.ProcessEnv = process.env): Promise<SessionRecord> {
   if (session.agent === 'opencode') return readOpenCodeSession(session, env);
   if (session.agent === 'copilot') return readCopilotSession(session, env);
+  if (session.agent === 'cline') return readClineSession(session);
   if (session.agent === 'gemini') {
     const parser = new GeminiSession(session.cwd);
     let parsed = 0;

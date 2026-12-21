@@ -12,6 +12,7 @@ import { LEAKS, claudeSession, codexExecSession, cursorSession, geminiSession, w
 import { programArgs } from './entry.js';
 import { openCodeV1Story, writeOpenCodeStorage } from './opencode-fixtures.js';
 import { COPILOT_ID, copilotStory, writeCopilotSession } from './copilot-fixtures.js';
+import { CLINE_TASK_ID, clineApi, clineUi, writeClineTask } from './cline-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -37,7 +38,7 @@ const clients: Client[] = [];
 function homeEnv(home: string, user: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'].includes(k)) env[k] = v;
+    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'].includes(k)) env[k] = v;
   }
   return {
     ...env,
@@ -547,6 +548,64 @@ test('Copilot CLI on one machine, no hub: its session handed to Codex as cleo/co
   assert.equal(exclude.split('\n').filter((l) => l === '/.github/instructions/baton-handoff.instructions.md').length, 1);
   // The brief never travels: the next handoff's code state does not carry it.
   const next = await baton(cleo, 'cleo', ['--user', 'cleo', '--machine', 'c1', 'handoff', '--from-session', 'copilot', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('baton-handoff')), next.stdout);
+});
+
+test('Cline on one machine, no hub: its task handed to Codex as drew/cline with exit codes, and a Claude Code session handed to Cline as a rules file kept out of git, beside the repository\'s own', async () => {
+  const drew = path.join(dir, 'home-drew');
+  await mkdir(drew, { recursive: true });
+  const repo = await clone(drew, 'drew', 'app');
+  await writeFile(path.join(repo, 'src', 'config.js'), 'export const port = () => Number(process.env.PORT ?? 8080);\n');
+  // Cline's task folder, where its standalone build keeps them: ~/.cline/data/tasks/<id>/ (no BATON_CLINE_DIR here).
+  await writeClineTask(path.join(drew, '.cline', 'data'), CLINE_TASK_ID, clineApi(repo), clineUi());
+
+  const sent = await baton(drew, 'drew', ['--user', 'drew', '--machine', 'd1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Cline session 17977608 \(2026-12-20 10:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /\*\*Commands whose last run failed:\*\*\n\n- `npm test` \(exit 1\)\n- `sleep 30`/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Cline\):\*\*\n\n- `npm run e2e`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by drew\/cline@d1 .*\| to: codex/);
+
+  const codex = await baton(drew, 'drew', ['--user', 'drew', '--machine', 'd1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as drew\/codex@d1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Cline session/);
+  assert.match(codex.stdout, /1\. \[completed\] Read PORT in src\/server\.js\n2\. \[completed\] Update the server tests\n3\. \[pending\] Document PORT in the README/);
+  assert.match(codex.stdout, /`src\/config\.js` \(created\)/);
+  assert.match(codex.stdout, /- `npm run build` \(outcome not recorded by Cline\)/);
+  assert.match(codex.stdout, /- Should the README mention PORT as well\?/);
+  for (const leak of [...LEAKS, 'LEAK-SIDECHAIN', 'LEAK-PERSON']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to Cline: a Claude Code session, handed over by name; the brief goes where Cline reads its rules, beside AGENTS.md.
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  await writeClaude(path.join(drew, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  const toCline = await baton(drew, 'drew', ['--user', 'drew', '--machine', 'd1', 'handoff', '--from-session', 'claude-code', '--to', 'cline', '--yes', '-m', 'Over to Cline.'], repo);
+  assert.equal(toCline.code, 0, toCline.stderr);
+  assert.match(toCline.stdout, /handoff\/main v2 .* by drew\/claude-code@d1 .*\| to: cline/);
+  const before = git(drew, 'drew', repo, 'status', '--porcelain');
+  const picked = await baton(drew, 'drew', ['--user', 'drew', '--machine', 'd1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as drew\/cline@d1/);
+  assert.match(picked.stdout, /Brief written to \.clinerules\/baton-handoff\.md for Cline \(a rules file that applies to every request; listed in \.git\/info\/exclude, so never committed or handed on\)\. This repository's own AGENTS\.md is left as it is: Cline reads them together\./);
+  assert.match(picked.stdout, /Next: open this folder in Cline /);
+  const md = await readFile(path.join(repo, '.clinerules', 'baton-handoff.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Cline\n/);
+  assert.match(md, /Handoff note from drew\/claude-code@d1:\n\n> Over to Cline\./);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  assert.equal(git(drew, 'drew', repo, 'status', '--porcelain'), before, 'the rules file is not a change git sees');
+  // A repository whose .clinerules is a file: the brief goes to Cursor's rules folder, which Cline reads too, and the file stays as it is.
+  await rm(path.join(repo, '.clinerules'), { recursive: true });
+  await writeFile(path.join(repo, '.clinerules'), 'Always be terse.\n');
+  const third = await baton(drew, 'drew', ['--user', 'drew', '--machine', 'd1', 'handoff', '--from-session', 'claude-code', '--to', 'cline', '--yes', '-m', 'Again.'], repo);
+  assert.equal(third.code, 0, third.stderr);
+  const fallback = await baton(drew, 'drew', ['--user', 'drew', '--machine', 'd1', 'resume', '--json'], repo);
+  assert.equal(fallback.code, 0, fallback.stderr);
+  assert.equal(JSON.parse(fallback.stdout).rule, path.join(await realpath(repo), '.cursor', 'rules', 'baton-handoff-cline.mdc'));
+  assert.equal(await readFile(path.join(repo, '.clinerules'), 'utf8'), 'Always be terse.\n');
+  assert.match(await readFile(path.join(repo, '.git', 'info', 'exclude'), 'utf8'), /\n\/\.cursor\/rules\/baton-handoff-cline\.mdc\n/);
+  // The brief never travels: the next handoff's code state does not carry either file.
+  const next = await baton(drew, 'drew', ['--user', 'drew', '--machine', 'd1', 'handoff', '--from-session', 'cline', '--yes', '--json'], repo);
   assert.equal(next.code, 0, next.stderr);
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('baton-handoff')), next.stdout);
 });

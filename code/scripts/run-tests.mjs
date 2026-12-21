@@ -20,11 +20,12 @@ if (files.length === 0) {
   console.error('No test/*.test.ts files found.');
   process.exit(1);
 }
-// No test reads the real OpenCode or Copilot CLI store: one that names no folder of its own gets a
+// No test reads the real OpenCode, Copilot CLI or Cline store: one that names no folder of its own gets a
 // folder that does not exist (OpenCode's is $XDG_DATA_HOME/opencode, else ~/.local/share/opencode;
-// Copilot CLI's $COPILOT_HOME, else ~/.copilot).
-const env = { ...process.env, XDG_DATA_HOME: path.join(os.tmpdir(), 'baton-test-no-data-home'), COPILOT_HOME: path.join(os.tmpdir(), 'baton-test-no-copilot-home') };
-for (const name of ['OPENCODE', 'OPENCODE_DB', 'BATON_OPENCODE_DIR', 'BATON_SQLITE', 'BATON_SQLITE3', 'COPILOT_CLI', 'XDG_STATE_HOME']) delete env[name];
+// Copilot CLI's $COPILOT_HOME, else ~/.copilot; Cline's are VS Code's globalStorage and ~/.cline/data, replaced by
+// $BATON_CLINE_DIR).
+const env = { ...process.env, XDG_DATA_HOME: path.join(os.tmpdir(), 'baton-test-no-data-home'), COPILOT_HOME: path.join(os.tmpdir(), 'baton-test-no-copilot-home'), BATON_CLINE_DIR: path.join(os.tmpdir(), 'baton-test-no-cline-dir') };
+for (const name of ['OPENCODE', 'OPENCODE_DB', 'BATON_OPENCODE_DIR', 'BATON_SQLITE', 'BATON_SQLITE3', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLINE_DIR']) delete env[name];
 const res = spawnSync(process.execPath, ['--import', 'tsx', '--test', ...process.argv.slice(2), ...files], { cwd: pkg, stdio: 'inherit', env });
 if (res.error) throw res.error;
 process.exit(res.status ?? 1);

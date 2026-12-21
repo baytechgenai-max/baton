@@ -1,8 +1,9 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session and a GitHub Copilot CLI session, written where those agents keep them (under a sandbox's
-// CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME and COPILOT_HOME), in
-// the shapes the real agents write (see code/test/session-fixtures.ts, opencode-fixtures.ts and copilot-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
+// session, a GitHub Copilot CLI session and a Cline task, written where those agents keep them (under a
+// sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
+// and BATON_CLINE_DIR), in the shapes the real agents write (see code/test/session-fixtures.ts,
+// opencode-fixtures.ts, copilot-fixtures.ts and cline-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
 // it reads a real session.
 //
 // Used by infra/try-handoff.mjs (`npm run try`) and infra/export-demo.mjs (`npm run demo:static`).
@@ -348,5 +349,44 @@ export async function writeCopilotSession(copilotHome, cwd) {
   const file = path.join(dir, 'events.jsonl');
   await writeFile(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
   await writeFile(path.join(dir, 'workspace.yaml'), `id: ${id}\ncwd: ${JSON.stringify(cwd)}\nname: Trim GREETING\nuser_named: false\n`);
+  return file;
+}
+
+/**
+ * A short Cline task for `cwd` under `clineDir` (BATON_CLINE_DIR here; Cline keeps tasks in VS Code's
+ * globalStorage/saoudrizwan.claude-dev or ~/.cline/data), as Cline 3.x keeps it (see
+ * code/test/cline-fixtures.ts): `tasks/<id>/api_conversation_history.json` and `ui_messages.json`. A
+ * focus chain, an edit of greet.js, two runs of test.js with the exit code Cline writes at the head of
+ * each result (one fails), a run Cline recorded without an exit code, and a question nobody answered.
+ */
+export async function writeClineTask(clineDir, cwd) {
+  const id = String(Date.now() - 40_000);
+  const base = Number(id);
+  const text = (t) => ({ type: 'text', text: t });
+  const use = (tid, name, input) => ({ type: 'tool_use', id: tid, name, input });
+  const done = (tid, what, t) => ({ type: 'tool_result', tool_use_id: tid, content: `[${what}] Result:\n${t}` });
+  const chain = (a, b) => `- [${a ? 'x' : ' '}] Trim GREETING in greet.js\n- [${b ? 'x' : ' '}] Cover GREETING=" hi " in test.js`;
+  const api = [
+    { role: 'user', content: [text('<task>\nMake greet() ignore spaces around GREETING.\n</task>'), text(`<environment_details>\n# Current Working Directory (${cwd}) Files\ngreet.js\ntest.js\n</environment_details>`)] },
+    { role: 'assistant', content: [use('c1', 'replace_in_file', { path: 'greet.js', diff: "------- SEARCH\nprocess.env.GREETING ||\n=======\nprocess.env.GREETING?.trim() ||\n+++++++ REPLACE", task_progress: chain(true, false) })] },
+    { role: 'user', content: [done('c1', "replace_in_file for 'greet.js'", 'The content was successfully saved to greet.js.')] },
+    { role: 'assistant', content: [use('c2', 'execute_command', { command: 'GREETING=hi node test.js' })] },
+    { role: 'user', content: [done('c2', "execute_command for 'GREETING=hi node test.js'", 'Command executed successfully (exit code 0).\nOutput:\nok')] },
+    { role: 'assistant', content: [use('c3', 'execute_command', { command: "GREETING=' hi ' node test.js" })] },
+    { role: 'user', content: [done('c3', "execute_command for 'GREETING=\' hi \' node test.js'", 'Command failed with exit code 1.\nOutput:\nexpected hi')] },
+    { role: 'assistant', content: [use('c4', 'execute_command', { command: 'npm run e2e' })] },
+    { role: 'user', content: [done('c4', "execute_command for 'npm run e2e'", 'Command executed.\nOutput:\n')] },
+    { role: 'assistant', content: [use('c5', 'ask_followup_question', { question: 'Should test.js trim GREETING too?', options: '["Yes","No"]' })] },
+  ];
+  const ui = [
+    { type: 'say', say: 'task', text: 'Make greet() ignore spaces around GREETING.', ts: base, conversationHistoryIndex: -1 },
+    { type: 'say', say: 'task_progress', text: chain(true, false), ts: base + 10_000, conversationHistoryIndex: 0 },
+    { type: 'say', say: 'tool', text: '{"tool":"editedExistingFile","path":"greet.js"}', ts: base + 20_000, conversationHistoryIndex: 0 },
+  ];
+  const dir = path.join(clineDir, 'tasks', id);
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, 'api_conversation_history.json');
+  await writeFile(file, JSON.stringify(api, null, 1));
+  await writeFile(path.join(dir, 'ui_messages.json'), JSON.stringify(ui, null, 1));
   return file;
 }

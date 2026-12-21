@@ -11,9 +11,9 @@ import type { ArtifactMeta } from './client.js';
 import { configPath, hubConfigured, loadConfig, parseInvite, writeConfigFile } from './config.js';
 import { fetchLocal, findLocal, listLocal, listLocalArtifacts, localDir, localLine, markSent, resumeLocal, saveLocal } from './local.js';
 import { createInterface } from 'node:readline/promises';
-import { BRIEF_FORMATS, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_CONTEXT, OPENCODE_CONTEXT, buildBrief, formatBrief, formatFor, knownAgent, parseBrief, renderBriefSection, sessionSpan } from './brief.js';
+import { BRIEF_FORMATS, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_CONTEXT, OPENCODE_CONTEXT, buildBrief, formatBrief, formatFor, knownAgent, parseBrief, renderBriefSection, sessionSpan } from './brief.js';
 import type { BriefFormat } from './brief.js';
-import { briefNextStep, captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary, writeCopilotInstructions, writeCursorRule, writeGeminiContext, writeOpenCodeInstructions } from './handoff.js';
+import { briefNextStep, captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary, writeClineRules, writeCopilotInstructions, writeCursorRule, writeGeminiContext, writeOpenCodeInstructions } from './handoff.js';
 import type { CodeState } from './handoff.js';
 import { AGENT_LABEL, findSessions, pickSession, readSession } from './session.js';
 import { joinSnippets, up } from './up.js';
@@ -56,22 +56,24 @@ const HELP = [
   '  committed, seen from every worktree of it, no daemon. With a hub, it goes to the space.',
   '  handoff [note-file]    hand off with this checkout\'s code state: unpushed commits and uncommitted',
   '                         changes as patches  [--to WHO] [-m NOTE] [--name N] [--repo DIR] [--local]',
-  '                         --from-session [latest|ID|claude-code|codex|cursor|gemini|opencode|copilot|FILE]: add',
-  '                         a brief of your Claude Code, Codex, Cursor, Gemini CLI, OpenCode or Copilot CLI session (plan,',
-  '                         files, commands, open questions; latest = the newest, an agent name = that agent\'s newest);',
-  '                         then --to names the receiving agent (codex|claude-code|cursor|gemini|opencode|copilot)',
+  '                         --from-session [latest|ID|claude-code|codex|cursor|gemini|opencode|copilot|cline|FILE]: add',
+  '                         a brief of your Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI or Cline session',
+  '                         (plan, files, commands, open questions; latest = the newest, an agent name = that agent\'s',
+  '                         newest); then --to names the receiving agent (codex|claude-code|cursor|gemini|opencode|copilot|cline)',
   '                         [--to-user bob]',
   '                         [--prompts] also send your first and latest prompt (left out by default)',
   '                         [-y, --yes] publish without asking',
   '  resume [name|id]       rebuild that code state here on a new branch and acknowledge the handoff',
-  '                         [--repo DIR] [--branch NAME] [--format codex|claude-code|cursor|gemini|opencode|copilot]',
+  '                         [--repo DIR] [--branch NAME] [--format codex|claude-code|cursor|gemini|opencode|copilot|cline]',
   '                         for the brief;',
   '                         as Cursor (--agent cursor, or a handoff --to cursor) the brief is also written',
   '                         to .cursor/rules/baton-handoff.mdc, a rule Cursor applies to every chat; as Gemini CLI',
   '                         to GEMINI.md (or, beside your own GEMINI.md, BATON-HANDOFF.md named in .gemini/settings.json);',
   '                         as OpenCode to AGENTS.md (or, beside your own AGENTS.md or CLAUDE.md, BATON-HANDOFF.md',
   '                         named in opencode.json "instructions"); as Copilot CLI to',
-  '                         .github/instructions/baton-handoff.instructions.md, read beside your own; kept out of git;',
+  '                         .github/instructions/baton-handoff.instructions.md, read beside your own; as Cline to',
+  '                         .clinerules/baton-handoff.md (beside your own rules; .cursor/rules/baton-handoff-cline.mdc when',
+  '                         your .clinerules is a file); kept out of git;',
   '                         in the very folder it came from: checks the files, rebuilds nothing.',
   '                         No name: the newest handoff waiting in this repository. [--local]',
   '                         [--list] the handoffs kept in this repository, waiting and picked up',
@@ -169,9 +171,26 @@ async function copilotInstructions(repoDir: string, text: string): Promise<{ fil
   }
 }
 
-/** Where the brief is written for the receiving agent, by its format (Cursor, Gemini CLI, OpenCode and Copilot CLI read it from a file). */
+/**
+ * The brief for Cline goes where it reads its rules ({@link CLINE_RULES}, beside the repository's own
+ * rules); a repository whose `.clinerules` is a file gets {@link CLINE_RULES_FALLBACK}. The line that says so.
+ */
+async function clineRules(repoDir: string, text: string): Promise<{ file?: string; line: string }> {
+  try {
+    const r = await writeClineRules(repoDir, text);
+    const rel = r.fallback ? CLINE_RULES_FALLBACK : CLINE_RULES;
+    const kept = r.excluded ? '; listed in .git/info/exclude, so never committed or handed on' : '';
+    const why = r.fallback ? ' This repository\'s .clinerules is a file, which cannot also be a folder, so the brief is in Cursor\'s rules folder, which Cline reads too.' : '';
+    const own = r.beside.length ? ` This repository's own ${r.beside.join(', ')} ${r.beside.length > 1 ? 'are' : 'is'} left as ${r.beside.length > 1 ? 'they are' : 'it is'}: Cline reads them together.` : '';
+    return { file: r.file, line: `Brief written to ${rel} for Cline (a rules file that applies to every request${kept}).${why}${own}` };
+  } catch (err) {
+    return { line: `warning: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/** Where the brief is written for the receiving agent, by its format (Cursor, Gemini CLI, OpenCode, Copilot CLI and Cline read it from a file). */
 const writeFor = (format: BriefFormat | undefined, repoDir: string, text: string): Promise<{ file?: string; line: string }> | undefined =>
-  format === 'cursor' ? cursorRule(repoDir, text) : format === 'gemini' ? geminiContext(repoDir, text) : format === 'opencode' ? openCodeInstructions(repoDir, text) : format === 'copilot' ? copilotInstructions(repoDir, text) : undefined;
+  format === 'cursor' ? cursorRule(repoDir, text) : format === 'gemini' ? geminiContext(repoDir, text) : format === 'opencode' ? openCodeInstructions(repoDir, text) : format === 'copilot' ? copilotInstructions(repoDir, text) : format === 'cline' ? clineRules(repoDir, text) : undefined;
 
 /** The `claude` CLI, for `mcp-config --client claude-code --global --write` (connect.ts). */
 const realClaude: ClaudeCli = {
@@ -603,7 +622,7 @@ async function main(): Promise<void> {
         // OpenCode's database could not be read here: its sessions were not among those to pick from.
         if (sessions.unreadable && session.agent !== 'opencode') console.error(`warning: ${sessions.unreadable}`);
         const rec = await readSession(session);
-        // The receiving agent: --to, or by default the other of Claude Code and Codex (from Cursor, Gemini CLI, OpenCode or Copilot CLI: Codex).
+        // The receiving agent: --to, or by default the other of Claude Code and Codex (from Cursor, Gemini CLI, OpenCode, Copilot CLI or Cline: Codex).
         const target = values.to ?? (session.agent === 'codex' ? 'claude-code' : 'codex');
         // Published as the agent whose session this is (alice/claude-code), unless --agent or the config names one.
         if (!values.agent && ident.agent === 'cli') ident.agent = session.agent;
@@ -683,7 +702,7 @@ async function main(): Promise<void> {
     }
 
     case 'resume': {
-      if (values.format !== undefined && !(BRIEF_FORMATS as readonly string[]).includes(values.format)) throw new Error('--format must be codex, claude-code, cursor, gemini, opencode or copilot.');
+      if (values.format !== undefined && !(BRIEF_FORMATS as readonly string[]).includes(values.format)) throw new Error('--format must be codex, claude-code, cursor, gemini, opencode, copilot or cline.');
       const repoDir = path.resolve(values.repo ?? '.');
       if (values.list) {
         const all = await listLocal(repoDir);

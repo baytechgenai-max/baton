@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
@@ -344,6 +344,10 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     if (callingAgent(env) === 'copilot') return `The brief is in Copilot CLI's custom instructions now (${COPILOT_INSTRUCTIONS}): it is read when a session starts, so run /new (or exit and copilot --continue), or read the file now.`;
     return `Next: start Copilot CLI (copilot) in this folder: it reads the brief with its custom instructions (/instructions lists them). Delete ${COPILOT_INSTRUCTIONS} once the work is picked up.`;
   }
+  if (format === 'cline') {
+    // Cline builds its custom instructions again for every model request (v3.88.1 `attemptApiRequest`), and a new rule file is on by default.
+    return `Next: open this folder in Cline (VS Code or its standalone build): it reads the brief with its rules (the Rules and Workflows panel lists them), in a new task or from the next message of one already open. Delete the file once the work is picked up.`;
+  }
   if (callingAgent(env)) return undefined;
   const [agent, file] = format === 'claude-code' ? ['Claude Code', 'CLAUDE.md'] : ['Codex', 'AGENTS.md'];
   return `Next: start ${agent} in this folder and give it the ${file} block below (paste it as your first message, or add it to ${file}); ${agent} running \`baton resume\` itself, or the baton_resume tool, gets it directly.`;
@@ -599,6 +603,58 @@ export async function writeCopilotInstructions(repoDir: string, text: string): P
     if (own !== undefined && !own.startsWith(HANDOFF_MARK)) beside.push(rel);
   }
   return { file, excluded, beside };
+}
+
+export interface ClineRulesResult {
+  /** The file the brief is in ({@link CLINE_RULES}, or {@link CLINE_RULES_FALLBACK} when `.clinerules` is a file). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** The repository has a `.clinerules` file, which cannot also be a folder: the brief is in the fallback. */
+  fallback: boolean;
+  /** The repository's own rule files the brief sits beside (Cline reads them all). */
+  beside: string[];
+}
+
+/** The rules Cline reads at the top of a checkout, besides `.clinerules/` (see {@link CLINE_RULES}). */
+const CLINE_OWN = ['.clinerules', '.cursorrules', '.windsurfrules', 'AGENTS.md'];
+
+/**
+ * Write the brief, in the Cline format, where Cline reads its rules ({@link CLINE_RULES}), and keep it
+ * out of git (`info/exclude`, as for the other agents). Cline combines `.clinerules`, `.cursorrules`,
+ * `.cursor/rules/*.mdc`, `.windsurfrules` and AGENTS.md, so none of the repository's own rules is
+ * changed or displaced. `.clinerules` is a file or a folder, never both: a repository whose is a file
+ * (a rule Cline reads, owned by the repository) gets the brief in {@link CLINE_RULES_FALLBACK} instead,
+ * which Cline reads from Cursor's rules folder. A file of the chosen name that git tracks, or one Baton
+ * did not write (no {@link HANDOFF_MARK} in its first lines), is left alone (an error says so).
+ */
+export async function writeClineRules(repoDir: string, text: string): Promise<ClineRulesResult> {
+  const repo = await topOf(repoDir);
+  const own = await stat(path.join(repo, '.clinerules')).catch(() => null);
+  const fallback = Boolean(own && !own.isDirectory());
+  const rel = fallback ? CLINE_RULES_FALLBACK : CLINE_RULES;
+  const file = path.join(repo, ...rel.split('/'));
+  if (await tracked(repo, rel)) throw new Error(`${rel} is tracked by git in this repository; Baton does not overwrite it. The brief is printed below instead.`);
+  const existing = await readFile(file, 'utf8').catch(() => undefined);
+  if (existing !== undefined && !existing.split('\n').slice(0, 8).includes(HANDOFF_MARK)) {
+    throw new Error(`${rel} is already here and Baton did not write it; Baton does not overwrite it. The brief is printed below instead.`);
+  }
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
+  const excluded = await excludeFromGit(repo, rel, 'The handoff brief `baton resume` writes for Cline (never committed)');
+  const beside: string[] = [];
+  for (const name of CLINE_OWN) {
+    const found = await stat(path.join(repo, name)).catch(() => null);
+    if (!found) continue;
+    // A brief Baton wrote for another agent (AGENTS.md for OpenCode) is not the repository's own.
+    if (found.isFile() && (await readFile(path.join(repo, name), 'utf8').catch(() => '')).startsWith(HANDOFF_MARK)) continue;
+    if (found.isDirectory()) {
+      // The brief's own folder: the repository's rules are the other files in it.
+      const others = (await readdir(path.join(repo, name)).catch(() => [] as string[])).filter((n) => !(name === '.clinerules' && n === 'baton-handoff.md'));
+      if (others.length > 0) beside.push(`${name}/`);
+    } else beside.push(name);
+  }
+  return { file, excluded, fallback, beside };
 }
 
 const AGENT_NAME = /^[A-Za-z0-9][\w.-]{0,39}$/;
