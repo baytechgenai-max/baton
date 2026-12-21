@@ -32,8 +32,8 @@ baton up [name]          # hub + MCP gateway on the LAN, with links another mach
                          # --tls: HTTPS with the hub's own certificate; the printed join line pins it (--pin sha256:...)
 baton handoff -m NOTE    # hand off with this checkout's code state (unpushed commits, uncommitted changes)
 baton handoff --from-session --to codex [--to-user bob] [--prompts] [--yes]
-                         # ... plus a brief from your Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code or Zed session, shown to you first
-                         # (--from-session cursor | gemini | opencode | copilot | cline | aider | roo | kilo | zed | claude-code | codex picks that agent's newest)
+                         # ... plus a brief from your Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed or Copilot Chat in VS Code session, shown to you first
+                         # (--from-session cursor | gemini | opencode | copilot | cline | aider | roo | kilo | zed | vscode | claude-code | codex picks that agent's newest)
                          # no hub set up (or --local): kept in the repository, .git/baton/, no daemon
 baton resume [name]      # rebuild that code state here on a new branch, check it matches, acknowledge
                          # no name: the newest handoff waiting in this repository; --list: all of them
@@ -49,6 +49,7 @@ baton resume [name]      # rebuild that code state here on a new branch, check i
                          # .roo/rules/baton-handoff.md (AGENTS.local.md when a .roorules file would be hidden), as Kilo Code
                          # (--agent kilo) like OpenCode (AGENTS.md, or BATON-HANDOFF.md named in kilo.json "instructions"), as Zed (--agent zed) to
                          # .rules when the repo has none of Zed's nine instructions files, else .baton/handoff.md and how to add it (Zed reads only the first)
+                         # (--agent vscode) .github/instructions/baton-handoff.instructions.md, the file Copilot CLI reads too (VS Code Copilot Chat reads it with every request)
 baton init | join | whoami | mcp-config
 baton push <file> | pull <name|id> | ls [search] | history <name>
 baton inbox [--wait 30] | ack <id> [note] | share <id> | rm <id> | watch

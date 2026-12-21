@@ -344,6 +344,10 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     if (callingAgent(env) === 'opencode') return 'The brief is in OpenCode\'s instructions now: AGENTS.md is read again with your next message; a file named in opencode.json is read once OpenCode starts again.';
     return 'Next: start OpenCode in this folder: it reads the brief with its instructions (AGENTS.md, and the files opencode.json names). Delete the file once the work is picked up.';
   }
+  if (format === 'vscode') {
+    // VS Code collects the instruction files for each request (chatServiceImpl.ts, 1.151.1): a chat already open reads the file with its next message.
+    return `Next: open this folder in VS Code and use Copilot Chat (agent mode): it reads the brief with its custom instructions (${COPILOT_INSTRUCTIONS}, applyTo "**") with every request, also in a chat already open; Chat: Open Customizations lists the file. Delete ${COPILOT_INSTRUCTIONS} once the work is picked up.`;
+  }
   if (format === 'copilot') {
     // GitHub's documentation: instruction files changed during a session are read when it is resumed or a new one starts.
     if (callingAgent(env) === 'copilot') return `The brief is in Copilot CLI's custom instructions now (${COPILOT_INSTRUCTIONS}): it is read when a session starts, so run /new (or exit and copilot --continue), or read the file now.`;
@@ -610,7 +614,7 @@ export interface CopilotInstructionsResult {
   beside: string[];
 }
 
-/** The instruction files Copilot CLI reads at the top of a checkout, as GitHub's documentation lists them. */
+/** The instruction files Copilot CLI (and Copilot Chat in VS Code, bar GEMINI.md) reads at the top of a checkout, as the documentation of each lists them. */
 const COPILOT_OWN = ['.github/copilot-instructions.md', 'AGENTS.md', 'CLAUDE.md', '.claude/CLAUDE.md', 'GEMINI.md'];
 
 /**

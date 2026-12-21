@@ -589,3 +589,51 @@ export async function writeZedThread(zedDir, cwd) {
   );
   return db;
 }
+
+/**
+ * A short chat of Copilot Chat in VS Code for `cwd` under `userDir` (BATON_VSCODE_DIR here: an editor's user data
+ * folder), written as VS Code 1.109+ does: `User/workspaceStorage/<hash>/chatSessions/<id>.jsonl`, an append-only log
+ * (Initial entry, then pushes and sets), with the `workspace.json` that names the folder (shapes from
+ * github.com/microsoft/vscode tag 1.151.1; see code/src/vscode-session.ts and code/test/vscode-fixtures.ts). A to-do
+ * list, an edit part, commands with and without an exit code, and a question nobody answered. Returns the chat file.
+ */
+export async function writeVscodeChat(userDir, cwd) {
+  const { pathToFileURL } = await import('node:url');
+  const uri = (file) => ({ $mid: 1, fsPath: file, external: pathToFileURL(file).href, path: file.replace(/\\/g, '/').replace(/^(?!\/)/, '/'), scheme: 'file' });
+  const tool = (toolId, extra) => ({ kind: 'toolInvocationSerialized', toolId, toolCallId: `call_${Math.random().toString(36).slice(2)}`, isConfirmed: { type: 1 }, isComplete: true, invocationMessage: { value: 'working' }, pastTenseMessage: { value: 'done' }, ...extra });
+  const term = (command, exit) => tool('run_in_terminal', { toolSpecificData: { kind: 'terminal', commandLine: { original: command }, language: 'sh', ...(exit === undefined ? {} : { terminalCommandState: { exitCode: exit } }) } });
+  const todo = (items) => tool('manage_todo_list', { toolSpecificData: { kind: 'todoList', todoList: items.map(([title, status], i) => ({ id: String(i + 1), title, status })) } });
+  const now = Date.now();
+  const prompt = 'Make greet() ignore spaces around GREETING.';
+  const response = [
+    { value: 'I will change greet.js and run the test. ' },
+    todo([['Trim GREETING in greet.js', 'completed'], ['Run test.js', 'in-progress']]),
+    { kind: 'textEditGroup', uri: uri(path.join(cwd, 'greet.js')), edits: [[{ range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }, text: 'x' }]], done: true },
+    term('GREETING=hi node test.js', 0),
+    term("GREETING=' hi ' node test.js", 1),
+    term('npm run e2e'),
+    { value: 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?' },
+  ];
+  const id = '7c1d4e2a-9b3f-4a60-8d15-2f6e0a9b4c71';
+  const request = {
+    requestId: 'request_1',
+    timestamp: now - 40_000,
+    message: { text: prompt, parts: [{ range: { start: 0, endExclusive: prompt.length }, text: prompt, kind: 'text' }] },
+    variableData: { variables: [] },
+    response,
+    responseTimestamp: now - 5_000,
+    modelState: { value: 1 },
+  };
+  const entries = [
+    { kind: 0, v: { version: 3, creationDate: now - 60_000, customTitle: 'GREETING in greet.js', initialLocation: 'panel', responderUsername: 'GitHub Copilot', sessionId: id, requests: [] } },
+    { kind: 2, k: ['requests'], v: [{ ...request, response: [], modelState: undefined }] },
+    { kind: 2, k: ['requests', 0, 'response'], v: response },
+    { kind: 1, k: ['requests', 0, 'modelState'], v: request.modelState },
+  ];
+  const space = path.join(userDir, 'User', 'workspaceStorage', 'b5f1c0de4a7e9d2c8f3a6b1e0d9c7a42');
+  await mkdir(path.join(space, 'chatSessions'), { recursive: true });
+  await writeFile(path.join(space, 'workspace.json'), JSON.stringify({ folder: pathToFileURL(cwd).href }, undefined, 2));
+  const file = path.join(space, 'chatSessions', `${id}.jsonl`);
+  await writeFile(file, `${entries.map((e) => JSON.stringify(e)).join('\n')}\n`);
+  return file;
+}

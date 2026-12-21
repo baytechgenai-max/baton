@@ -16,6 +16,7 @@ import { CLINE_TASK_ID, clineApi, clineUi, writeClineTask } from './cline-fixtur
 import { aiderStory, writeAiderHistory } from './aider-fixtures.js';
 import { ROO_TASK_ID, rooApi, rooUi, writeRooTask } from './roo-fixtures.js';
 import { ZED_THREAD_ID, writeZedThreads, zedThread } from './zed-fixtures.js';
+import { VSCODE_SESSION_ID, chatLog, folderMeta, vscodeChat, writeVscodeChat } from './vscode-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -49,6 +50,8 @@ function homeEnv(home: string, user: string): Record<string, string> {
     USERPROFILE: home,
     // Zed's data folder: never the real one, on any system (its place differs per OS).
     BATON_ZED_DIR: path.join(home, 'zed-data'),
+    // VS Code's user data folder: never the real one, on any system.
+    BATON_VSCODE_DIR: path.join(home, 'vscode-data'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: user,
     GIT_AUTHOR_EMAIL: `${user}@example.invalid`,
@@ -830,4 +833,51 @@ test('Zed on one machine, no hub: its thread handed to Codex as zoe/zed with exi
   const next = await baton(zoe, 'zoe', ['--user', 'zoe', '--machine', 'z1', 'handoff', '--from-session', 'zed', '--yes', '--json'], repo);
   assert.equal(next.code, 0, next.stderr);
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('baton-handoff') || f.endsWith('.rules') || f.includes('.baton/handoff')), next.stdout);
+});
+
+test('Copilot Chat in VS Code on one machine, no hub: its chat log handed to Codex as vic/vscode, and a Claude Code session handed to VS Code as the .github/instructions file Copilot CLI reads too, beside the repository\'s own copilot-instructions.md and AGENTS.md, kept out of git', async () => {
+  const vic = path.join(dir, 'home-vic');
+  await mkdir(vic, { recursive: true });
+  const repo = await clone(vic, 'vic', 'app');
+  await writeFile(path.join(repo, 'src', 'config.js'), 'export const port = () => Number(process.env.PORT ?? 8080);\n');
+  // The editor's user data folder, where BATON_VSCODE_DIR points it (the child processes get <home>/vscode-data).
+  await writeVscodeChat(path.join(vic, 'vscode-data'), 'abc123', folderMeta(repo), VSCODE_SESSION_ID, 'jsonl', chatLog(vscodeChat(repo)));
+
+  const sent = await baton(vic, 'vic', ['--user', 'vic', '--machine', 'v1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Copilot Chat in VS Code session 7c1d4e2a \(2026-12-20 10:00 to 10:04 UTC\), for codex:/);
+  assert.match(sent.stderr, /\*\*Commands whose last run failed:\*\*\n\n- `npm test` \(exit 1\)/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Copilot Chat in VS Code\):\*\*\n\n- `git push --force origin main`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by vic\/vscode@v1 .*\| to: codex/);
+  const codex = await baton(vic, 'vic', ['--user', 'vic', '--machine', 'v1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as vic\/codex@v1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Copilot Chat in VS Code session/);
+  assert.match(codex.stdout, /\[in_progress\] Add a test/);
+  assert.match(codex.stdout, /- Should the README mention PORT too\?/);
+  for (const leak of [...LEAKS, 'LEAK-PERSON', 'LEAK-STREAMING-STAND-IN']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to VS Code: a Claude Code session; the repository has its own copilot-instructions.md and AGENTS.md.
+  await mkdir(path.join(repo, '.github'), { recursive: true });
+  await writeFile(path.join(repo, '.github', 'copilot-instructions.md'), '# Our own Copilot rules\n');
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  await writeClaude(path.join(vic, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  const toVscode = await baton(vic, 'vic', ['--user', 'vic', '--machine', 'v1', 'handoff', '--from-session', 'claude-code', '--to', 'vscode', '--yes', '-m', 'Over to VS Code.'], repo);
+  assert.equal(toVscode.code, 0, toVscode.stderr);
+  assert.match(toVscode.stdout, /handoff\/main v2 .* by vic\/claude-code@v1 .*\| to: vscode/);
+  const before = git(vic, 'vic', repo, 'status', '--porcelain');
+  const picked = await baton(vic, 'vic', ['--user', 'vic', '--machine', 'v1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as vic\/vscode@v1/);
+  assert.match(picked.stdout, /Brief written to \.github\/instructions\/baton-handoff\.instructions\.md for Copilot Chat in VS Code \(a custom instructions file for every file, applyTo "\*\*"; listed in \.git\/info\/exclude, so never committed or handed on\)\. This repository's own \.github\/copilot-instructions\.md, AGENTS\.md are left as they are/);
+  assert.match(picked.stdout, /Next: open this folder in VS Code and use Copilot Chat \(agent mode\)/);
+  const md = await readFile(path.join(repo, '.github', 'instructions', 'baton-handoff.instructions.md'), 'utf8');
+  assert.match(md, /^---\napplyTo: "\*\*"\n---\n\n<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Copilot Chat in VS Code\n/);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  assert.equal(await readFile(path.join(repo, '.github', 'copilot-instructions.md'), 'utf8'), '# Our own Copilot rules\n');
+  assert.equal(git(vic, 'vic', repo, 'status', '--porcelain'), before, 'the instructions file is not a change git sees');
+  // The brief never travels: the next handoff's code state does not carry it.
+  const next = await baton(vic, 'vic', ['--user', 'vic', '--machine', 'v1', 'handoff', '--from-session', 'vscode', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('baton-handoff')), next.stdout);
 });

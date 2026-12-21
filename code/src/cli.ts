@@ -67,21 +67,21 @@ const HELP = [
   '  committed, seen from every worktree of it, no daemon. With a hub, it goes to the space.',
   '  handoff [note-file]    hand off with this checkout\'s code state: unpushed commits and uncommitted',
   '                         changes as patches  [--to WHO] [-m NOTE] [--name N] [--repo DIR] [--local]',
-  '                         --from-session [latest|ID|claude-code|codex|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed|FILE]: add',
-  '                         a brief of your Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code or Zed session',
+  '                         --from-session [latest|ID|claude-code|codex|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed|vscode|FILE]: add',
+  '                         a brief of your Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed or Copilot Chat in VS Code session',
   '                         (plan, files, commands, open questions; latest = the newest, an agent name = that agent\'s',
-  '                         newest); then --to names the receiving agent (codex|claude-code|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed)',
+  '                         newest); then --to names the receiving agent (codex|claude-code|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed|vscode)',
   '                         [--to-user bob]',
   '                         [--prompts] also send your first and latest prompt (left out by default)',
   '                         [-y, --yes] publish without asking',
   '  resume [name|id]       rebuild that code state here on a new branch and acknowledge the handoff',
-  '                         [--repo DIR] [--branch NAME] [--format codex|claude-code|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed]',
+  '                         [--repo DIR] [--branch NAME] [--format codex|claude-code|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed|vscode]',
   '                         for the brief;',
   '                         as Cursor (--agent cursor, or a handoff --to cursor) the brief is also written',
   '                         to .cursor/rules/baton-handoff.mdc, a rule Cursor applies to every chat; as Gemini CLI',
   '                         to GEMINI.md (or, beside your own GEMINI.md, BATON-HANDOFF.md named in .gemini/settings.json);',
   '                         as OpenCode to AGENTS.md (or, beside your own AGENTS.md or CLAUDE.md, BATON-HANDOFF.md',
-  '                         named in opencode.json "instructions"); as Copilot CLI to',
+  '                         named in opencode.json "instructions"); as Copilot CLI or Copilot Chat in VS Code to',
   '                         .github/instructions/baton-handoff.instructions.md, read beside your own; as Cline to',
   '                         .clinerules/baton-handoff.md (beside your own rules; .cursor/rules/baton-handoff-cline.mdc when',
   '                         your .clinerules is a file); as Aider to .baton/handoff.md, with a .aider.conf.yml that reads it when',
@@ -178,12 +178,12 @@ async function openCodeInstructions(repoDir: string, text: string, product: 'ope
  * The brief for Copilot CLI goes where it reads custom instructions ({@link COPILOT_INSTRUCTIONS},
  * read beside the repository's own instruction files); the line that says so.
  */
-async function copilotInstructions(repoDir: string, text: string): Promise<{ file?: string; line: string }> {
+async function copilotInstructions(repoDir: string, text: string, label = 'Copilot CLI'): Promise<{ file?: string; line: string }> {
   try {
     const r = await writeCopilotInstructions(repoDir, text);
     const kept = r.excluded ? '; listed in .git/info/exclude, so never committed or handed on' : '';
-    const own = r.beside.length ? ` This repository's own ${r.beside.join(', ')} ${r.beside.length > 1 ? 'are' : 'is'} left as ${r.beside.length > 1 ? 'they are' : 'it is'}: Copilot CLI reads them together.` : '';
-    return { file: r.file, line: `Brief written to ${COPILOT_INSTRUCTIONS} for Copilot CLI (a custom instructions file for every file, applyTo "**"${kept}).${own}` };
+    const own = r.beside.length ? ` This repository's own ${r.beside.join(', ')} ${r.beside.length > 1 ? 'are' : 'is'} left as ${r.beside.length > 1 ? 'they are' : 'it is'}: ${label} reads them together.` : '';
+    return { file: r.file, line: `Brief written to ${COPILOT_INSTRUCTIONS} for ${label} (a custom instructions file for every file, applyTo "**"${kept}).${own}` };
   } catch (err) {
     return { line: `warning: ${err instanceof Error ? err.message : String(err)}` };
   }
@@ -264,7 +264,7 @@ async function zedRules(repoDir: string, text: string): Promise<{ file?: string;
 
 /** Where the brief is written for the receiving agent, by its format (Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code and Zed read it from a file). */
 const writeFor = (format: BriefFormat | undefined, repoDir: string, text: string): Promise<{ file?: string; line: string }> | undefined =>
-  format === 'cursor' ? cursorRule(repoDir, text) : format === 'gemini' ? geminiContext(repoDir, text) : format === 'opencode' ? openCodeInstructions(repoDir, text) : format === 'copilot' ? copilotInstructions(repoDir, text) : format === 'cline' ? clineRules(repoDir, text) : format === 'aider' ? aiderHandoff(repoDir, text) : format === 'roo' ? rooRules(repoDir, text) : format === 'zed' ? zedRules(repoDir, text) : format === 'kilo' ? openCodeInstructions(repoDir, text, 'kilo') : undefined;
+  format === 'cursor' ? cursorRule(repoDir, text) : format === 'gemini' ? geminiContext(repoDir, text) : format === 'opencode' ? openCodeInstructions(repoDir, text) : format === 'copilot' ? copilotInstructions(repoDir, text) : format === 'vscode' ? copilotInstructions(repoDir, text, 'Copilot Chat in VS Code') : format === 'cline' ? clineRules(repoDir, text) : format === 'aider' ? aiderHandoff(repoDir, text) : format === 'roo' ? rooRules(repoDir, text) : format === 'zed' ? zedRules(repoDir, text) : format === 'kilo' ? openCodeInstructions(repoDir, text, 'kilo') : undefined;
 
 /** The `claude` CLI, for `mcp-config --client claude-code --global --write` (connect.ts). */
 const realClaude: ClaudeCli = {
@@ -697,7 +697,7 @@ async function main(): Promise<void> {
         // OpenCode's database or Cline 4.x's could not be read here: its sessions were not (all) among those to pick from.
         for (const [agent, why] of Object.entries(sessions.unreadableBy ?? {})) if (agent !== session.agent) console.error(`warning: ${why}`);
         const rec = await readSession(session);
-        // The receiving agent: --to, or by default the other of Claude Code and Codex (from Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code or Zed: Codex).
+        // The receiving agent: --to, or by default the other of Claude Code and Codex (from Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed or Copilot Chat in VS Code: Codex).
         const target = values.to ?? (session.agent === 'codex' ? 'claude-code' : 'codex');
         // Published as the agent whose session this is (alice/claude-code), unless --agent or the config names one.
         if (!values.agent && ident.agent === 'cli') ident.agent = session.agent;
@@ -777,7 +777,7 @@ async function main(): Promise<void> {
     }
 
     case 'resume': {
-      if (values.format !== undefined && !(BRIEF_FORMATS as readonly string[]).includes(values.format)) throw new Error('--format must be codex, claude-code, cursor, gemini, opencode, copilot, cline, aider, roo, kilo or zed.');
+      if (values.format !== undefined && !(BRIEF_FORMATS as readonly string[]).includes(values.format)) throw new Error('--format must be codex, claude-code, cursor, gemini, opencode, copilot, cline, aider, roo, kilo, zed or vscode.');
       const repoDir = path.resolve(values.repo ?? '.');
       if (values.list) {
         const all = await listLocal(repoDir);

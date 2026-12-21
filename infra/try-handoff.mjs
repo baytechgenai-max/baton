@@ -48,6 +48,10 @@
 //  25. baton handoff --from-session zed, then baton resume: Zed's exit codes, for Codex (Zed keeps no plan)
 //  26. baton handoff --from-session claude-code --to zed, then baton resume: the project has an AGENTS.md, which Zed
 //      reads as its only instructions file, so the brief is .baton/handoff.md and the line says how to give it to Zed
+// and Copilot Chat in VS Code (the chat log under workspaceStorage in the sandbox's BATON_VSCODE_DIR; readable on any Node):
+//  VS Code (a). baton handoff --from-session vscode, then baton resume: its to-do list and exit codes, for Codex
+//  VS Code (b). baton handoff --from-session claude-code --to vscode, then baton resume: the brief written as
+//      .github/instructions/baton-handoff.instructions.md (applyTo "**"), beside the project's AGENTS.md, kept out of git
 //  27. baton handoff --from-session codex ...  now published to the hub's space
 //  28. baton resume handoff/main               in a separate clone (another machine): rebuilt
 // Nothing touches your ~/.baton, ~/.claude, ~/.codex, ~/.cursor, ~/.gemini, ~/.local/share/opencode, ~/.copilot, Cline's
@@ -61,7 +65,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeKiloSession, writeOpenCodeSession, writeRooTask, writeZedThread, canZstd } from './synthetic-sessions.mjs';
+import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeKiloSession, writeOpenCodeSession, writeRooTask, writeVscodeChat, writeZedThread, canZstd } from './synthetic-sessions.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cliAt = process.argv.indexOf('--cli');
@@ -90,6 +94,8 @@ const env = {
   BATON_KILO_DIR: path.join(sandbox, 'kilo'),
   // Zed's data folder (macOS ~/Library/Application Support/Zed, Linux $XDG_DATA_HOME/zed, Windows %LOCALAPPDATA%\\Zed): the sandbox's.
   BATON_ZED_DIR: path.join(sandbox, 'zed'),
+  // VS Code's user data folders (Code, Insiders, VSCodium; macOS ~/Library/Application Support/Code ...): the sandbox's.
+  BATON_VSCODE_DIR: path.join(sandbox, 'vscode'),
   // Aider's home folder (its ~/.aider.conf.yml is looked at before Baton makes a config in the project): the sandbox's.
   BATON_AIDER_HOME: path.join(sandbox, 'aider-home'),
   // A scratch identity for the scratch project's commits; your own git config is not read or changed.
@@ -470,6 +476,36 @@ try {
     }
   }
 
+  // Copilot Chat in VS Code: the chat log under workspaceStorage in BATON_VSCODE_DIR (plain JSON lines: any Node reads it).
+  await writeVscodeChat(path.join(sandbox, 'vscode'), project);
+  console.log(`\n   (VS Code's Copilot Chat works on in ${path.basename(project)}/: its chat is a .jsonl log under User/workspaceStorage/<hash>/chatSessions/ in BATON_VSCODE_DIR.)`);
+  await baton(
+    'VS Code (a). VS Code stops. `--from-session vscode` names it (to Codex by default); the log has the to-do list and each exit code the terminal tool recorded:',
+    ['handoff', '--from-session', 'vscode', '--yes', '-m', 'Over to Codex: GREETING=" hi " still fails.'],
+    project,
+    /handoff\/main v\d+ .* by \S+\/vscode@\S+ .*\| to: codex/,
+    { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' },
+  );
+  await baton(
+    '    Codex, in the same folder:',
+    ['resume'],
+    project,
+    /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from a Copilot Chat in VS Code session[\s\S]*\[in_progress\] Run test\.js[\s\S]*`greet\.js` \(edited\)[\s\S]*- `GREETING=' hi ' node test\.js` \(exit 1\)[\s\S]*outcome not recorded by Copilot Chat in VS Code[\s\S]*`npm run e2e`[\s\S]*Should test\.js trim GREETING too\?/,
+  );
+  await baton('VS Code (b). And to VS Code: hand the Claude Code session over by name, to VS Code:', ['handoff', '--from-session', 'claude-code', '--to', 'vscode', '--yes', '-m', 'Over to VS Code.'], project, /handoff\/main v\d+ .* by \S+\/claude-code@\S+ .*\| to: vscode/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+  await baton(
+    '    VS Code, in the same folder (or `baton resume --agent vscode`): Copilot Chat reads .github/instructions/*.instructions.md beside the project\'s own AGENTS.md; applyTo "**" puts the brief in every request',
+    ['resume'],
+    project,
+    /as \S+\/vscode@[\s\S]*Brief written to \.github\/instructions\/baton-handoff\.instructions\.md for Copilot Chat in VS Code[\s\S]*AGENTS\.md[\s\S]*Next: open this folder in VS Code[\s\S]*# Handoff from a Claude Code session, for Copilot Chat in VS Code/,
+    { headOnly: 14, then: 'the brief itself, as written to the instructions file' },
+  );
+  const vscodeMd = await readFile(path.join(project, '.github', 'instructions', 'baton-handoff.instructions.md'), 'utf8');
+  const vscodeSeen = await git(project, 'status', '--porcelain', '--untracked-files=all');
+  if (!vscodeMd.startsWith('---\napplyTo: "**"\n---\n') || !vscodeMd.includes('for Copilot Chat in VS Code') || /baton-handoff/.test(vscodeSeen) || !(await readFile(path.join(project, 'AGENTS.md'), 'utf8')).startsWith('# How we work here')) {
+    throw new Error('The VS Code brief is not in .github/instructions/baton-handoff.instructions.md with applyTo "**", git sees it, or AGENTS.md changed.');
+  }
+
   // A teammate's machine needs a hub. `baton up --local` (this machine only) stands in for `baton up`.
   console.log('\nFor a teammate or another machine you need a hub; you would leave this running in another terminal\n(`baton up` for the LAN; here `--local`, so nothing listens beyond 127.0.0.1):\n  $ baton up --local');
   hub = spawn(process.execPath, [cli, 'up', '--local', '--port', '0', '--mcp-port', '0', '--data', path.join(sandbox, 'hub'), '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -509,9 +545,9 @@ try {
       '  in the folder Claude Code worked in:       baton handoff --from-session',
       '  Codex, in the same folder or a worktree:   baton resume',
       '  and back: the same two commands; the newest session (Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI,',
-      '  Cline, Aider, Roo Code, Kilo Code or Zed) is the one handed off, or name it: --from-session cursor (or claude-code, codex, gemini, opencode,',
-      '  copilot, cline, aider, roo, kilo, zed). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code and Zed pick up with: baton resume --agent cursor',
-      '  (or --agent gemini, opencode, copilot, cline, aider, roo, kilo, zed)',
+      '  Cline, Aider, Roo Code, Kilo Code, Zed or Copilot Chat in VS Code) is the one handed off, or name it: --from-session cursor (or claude-code, codex, gemini, opencode,',
+      '  copilot, cline, aider, roo, kilo, zed, vscode). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed and Copilot Chat in VS Code pick up with: baton resume --agent cursor',
+      '  (or --agent gemini, opencode, copilot, cline, aider, roo, kilo, zed, vscode)',
       '  For a teammate\'s machine: `baton up --for <name>` once, then the same two commands.',
     ].join('\n'),
   );
