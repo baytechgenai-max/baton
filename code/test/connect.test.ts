@@ -14,6 +14,7 @@ import {
   blankTrailingCommas,
   clineFiles,
   configFile,
+  continueYaml,
   entryFor,
   openCodeServersEntry,
   planJson,
@@ -28,6 +29,7 @@ import {
   type ConnectInput,
   type RooEditor,
 } from '../src/connect.js';
+import { GOOSE_DESCRIPTION } from '../src/goose-yaml.js';
 import { programArgs } from './entry.js';
 
 const roots: string[] = [];
@@ -177,8 +179,9 @@ function assertEntry(s: Sandbox, client: Client, text: string): void {
   } else assert.deepEqual(got, entry);
 }
 
-// Claude Desktop does not run on every platform Node does.
-const here = CLIENTS.filter((c) => c !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform));
+// Claude Desktop does not run on every platform Node does. Continue (a YAML block file of Baton's own) and Goose (YAML, a
+// config.yaml that must exist) have their own tests below.
+const here = CLIENTS.filter((c) => (c !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) && c !== 'continue' && c !== 'goose');
 
 for (const client of here) {
   test(`${client}: a new file, then a re-run changes nothing, then --remove undoes it`, async () => {
@@ -993,6 +996,256 @@ test("zed: a file with no context_servers gets one, the rest untouched; the keys
   assert.deepEqual(JSON.parse(blankJsonComments(after)), { theme: 'One Light', mcpServers: { not: "zed's" }, context_servers: { baton: entryFor('zed', s.input) } });
 });
 
+// ---------------------------------------------------------------------------------------------
+// Continue: a block file of Baton's own (.continue/mcpServers/baton.yaml), written whole.
+
+test("continue: the project's .continue/mcpServers/baton.yaml, or with --global the one in ~/.continue (an absolute $CONTINUE_GLOBAL_DIR); posix and win32 built their own way", () => {
+  const linux = { platform: 'linux' as const, project: '/p' };
+  const win = { platform: 'win32' as const, project: 'C:\\p' };
+  assert.equal(configFile('continue', linux, { home: '/home/ana', env: {} }), path.posix.join('/p', '.continue', 'mcpServers', 'baton.yaml'));
+  assert.equal(configFile('continue', linux, { home: '/home/ana', env: {}, global: true }), path.posix.join('/home/ana', '.continue', 'mcpServers', 'baton.yaml'));
+  assert.equal(configFile('continue', { ...linux, platform: 'darwin' }, { home: '/home/ana', env: { CONTINUE_GLOBAL_DIR: '/srv/continue' }, global: true }), '/srv/continue/mcpServers/baton.yaml');
+  assert.equal(configFile('continue', linux, { home: '/home/ana', env: { CONTINUE_GLOBAL_DIR: 'rel' }, global: true }), '/home/ana/.continue/mcpServers/baton.yaml', 'a relative one is not taken (and --global refuses it)');
+  assert.equal(configFile('continue', win, { home: 'C:\\Users\\Ana Li', env: {}, global: true }), path.win32.join('C:\\Users\\Ana Li', '.continue', 'mcpServers', 'baton.yaml'));
+  assert.equal(configFile('continue', win, { home: 'C:\\Users\\Ana Li', env: { CONTINUE_GLOBAL_DIR: 'D:\\cont' }, global: true }), 'D:\\cont\\mcpServers\\baton.yaml');
+  assert.equal(configFile('continue', win, { home: 'C:\\Users\\Ana Li', env: {} }), 'C:\\p\\.continue\\mcpServers\\baton.yaml');
+});
+
+test('continue and goose: the entry is { command, args } with this Node by its absolute path and the label of the handoffs (continue, goose); no token', () => {
+  const input: ConnectInput = { mcp: '/c/code/dist/mcp.js', agent: 'continue', node: 'node', nodeAbsolute: '/n/bin/node', project: '/p', platform: 'linux' };
+  assert.deepEqual(entryFor('continue', input), { command: '/n/bin/node', args: ['/c/code/dist/mcp.js', '--agent', 'continue'] });
+  assert.deepEqual(entryFor('goose', { ...input, agent: 'goose' }), { command: '/n/bin/node', args: ['/c/code/dist/mcp.js', '--agent', 'goose'] });
+  const yaml = continueYaml(entryFor('continue', input));
+  assert.equal(yaml, 'name: Baton\nversion: 0.0.1\nschema: v1\nmcpServers:\n  - name: baton\n    type: stdio\n    command: "/n/bin/node"\n    args:\n      - "/c/code/dist/mcp.js"\n      - "--agent"\n      - "continue"\n');
+  assert.ok(!yaml.includes('bt_'));
+});
+
+test("continue: a new block file; a re-run changes nothing; the reply says Agent mode, the gallery and cn; --remove deletes the file after a backup", async () => {
+  const s = sandbox('continue');
+  const file = fileOf(s, 'continue');
+  assert.equal(file, path.join(s.project, '.continue', 'mcpServers', 'baton.yaml'));
+  const { code, out } = await run(s, 'continue', 'write');
+  assert.equal(code, 0, out);
+  assert.match(out, /^\+name: Baton$/m, 'the diff is shown');
+  const written = readFileSync(file, 'utf8');
+  assert.equal(written, continueYaml(entryFor('continue', s.input)));
+  assert.match(written, /- "--agent"\n {6}- "continue"\n$/);
+  assert.ok(!/bt_|token/i.test(written), 'no token in the file');
+  assert.match(out, /The entry holds no token/);
+  assert.match(out, /as agent "continue"/);
+  assert.match(out, /Agent mode/);
+  assert.match(out, /MCP Apps views/);
+  assert.match(out, /cn command line reads ~\/\.continue\/config\.yaml/);
+  assert.ok(!existsSync(fileOf(s, 'continue', true)), 'no global file was made');
+  assert.deepEqual(backups(file), []);
+
+  const again = await run(s, 'continue', 'write');
+  assert.match(again.out, /nothing to change/);
+  assert.equal(readFileSync(file, 'utf8'), written);
+
+  const removed = await run(s, 'continue', 'remove');
+  assert.equal(removed.code, 0, removed.out);
+  assert.match(removed.out, /Removed Baton from Continue .*deleted/);
+  assert.ok(!existsSync(file), 'the block file is gone');
+  const [copy, ...more] = backups(file);
+  assert.equal(more.length, 0);
+  assert.equal(readFileSync(path.join(path.dirname(file), copy!), 'utf8'), written, 'the backup holds it');
+  assert.match((await run(s, 'continue', 'remove')).out, /\) does not exist: nothing to remove/);
+});
+
+test("continue --global: the block file in $CONTINUE_GLOBAL_DIR (absolute) or ~/.continue; a relative $CONTINUE_GLOBAL_DIR is refused and nothing is written", async () => {
+  const s = sandbox('continue');
+  const home = fileOf(s, 'continue', true);
+  assert.equal(home, path.join(s.home, '.continue', 'mcpServers', 'baton.yaml'));
+  let r = await run(s, 'continue', 'write', { global: true });
+  assert.equal(r.code, 0, r.out);
+  assert.equal(readFileSync(home, 'utf8'), continueYaml(entryFor('continue', s.input)));
+  assert.match(r.out, /global folder: it applies to every project/);
+  assert.ok(!existsSync(path.join(s.project, '.continue')), 'the project file was not made');
+
+  const dir = path.join(s.root, 'continue-global');
+  const env = { ...s.env, CONTINUE_GLOBAL_DIR: dir };
+  r = await run(s, 'continue', 'write', { global: true, env });
+  assert.equal(r.code, 0, r.out);
+  assert.ok(existsSync(path.join(dir, 'mcpServers', 'baton.yaml')));
+  assert.equal((await run(s, 'continue', 'remove', { global: true, env })).code, 0);
+  assert.ok(!existsSync(path.join(dir, 'mcpServers', 'baton.yaml')));
+
+  const relative = await run(s, 'continue', 'write', { global: true, env: { ...s.env, CONTINUE_GLOBAL_DIR: 'my-continue' } });
+  assert.equal(relative.code, 1);
+  assert.match(relative.out, /CONTINUE_GLOBAL_DIR is "my-continue", a relative path.*Nothing changed/);
+  assert.ok(!existsSync(path.join(s.project, 'my-continue')));
+});
+
+test("continue: a baton.yaml that is not Baton's is refused; the user's connectionTimeout is kept; a stale command is updated; a path with ${{ is refused", async () => {
+  const s = sandbox('continue');
+  const file = fileOf(s, 'continue');
+  const theirs = 'name: My servers\nversion: 1.0.0\nschema: v1\nmcpServers:\n  - name: other\n    command: other-server\n';
+  put(file, theirs);
+  for (const action of ['write', 'remove'] as const) {
+    const r = await run(s, 'continue', action);
+    assert.equal(r.code, action === 'write' ? 1 : 0, r.out);
+    assert.match(r.out, action === 'write' ? /not the file Baton writes.*\n.*Nothing changed/ : /not the file Baton writes: nothing to remove/);
+  }
+  assert.equal(readFileSync(file, 'utf8'), theirs);
+  assert.deepEqual(backups(file), []);
+
+  // Baton's own, from an older checkout, with a timeout the user set (CRLF, as an editor on Windows may save it).
+  const old = continueYaml({ command: 'node', args: ['/old/place/code/dist/mcp.js', '--agent', 'continue'] }, '\r\n', '30');
+  put(file, old);
+  const r = await run(s, 'continue', 'write');
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /^Update the baton entry/m);
+  const now = readFileSync(file, 'utf8');
+  assert.equal(now, continueYaml(entryFor('continue', s.input), '\r\n', '30'));
+  assert.ok(!now.includes('/old/place/'));
+  assert.equal(backups(file).length, 1);
+  assert.match((await run(s, 'continue', 'write')).out, /nothing to change/);
+
+  const t = sandbox('continue');
+  const input = { ...t.input, mcp: path.join(t.root, '${{ secrets.X }}', 'mcp.js') };
+  const refused = await run(t, 'continue', 'write', { input });
+  assert.equal(refused.code, 1);
+  assert.match(refused.out, /Continue reads \$\{\{ \.\.\. \}\} in a block file as a template/);
+  assert.ok(!existsSync(fileOf(t, 'continue')));
+});
+
+// ---------------------------------------------------------------------------------------------
+// Goose: the baton extension under `extensions:` in its config.yaml, one splice of the text.
+
+test("goose: config.yaml in ~/.config/goose (an absolute $XDG_CONFIG_HOME/goose), %APPDATA%\\Block\\goose\\config on Windows, $GOOSE_PATH_ROOT/config first; posix and win32 built their own way", () => {
+  const linux = { platform: 'linux' as const, project: '/p' };
+  const mac = { platform: 'darwin' as const, project: '/p' };
+  const win = { platform: 'win32' as const, project: 'C:\\p' };
+  assert.equal(configFile('goose', linux, { home: '/home/ana', env: {} }), path.posix.join('/home/ana', '.config', 'goose', 'config.yaml'));
+  assert.equal(configFile('goose', mac, { home: '/home/ana', env: {} }), '/home/ana/.config/goose/config.yaml', 'macOS too: not ~/Library');
+  assert.equal(configFile('goose', linux, { home: '/home/ana', env: { XDG_CONFIG_HOME: '/srv/xdg' } }), '/srv/xdg/goose/config.yaml');
+  assert.equal(configFile('goose', linux, { home: '/home/ana', env: { XDG_CONFIG_HOME: 'rel' } }), '/home/ana/.config/goose/config.yaml', 'a relative XDG_CONFIG_HOME is ignored');
+  assert.equal(configFile('goose', linux, { home: '/home/ana', env: { GOOSE_PATH_ROOT: '/g', XDG_CONFIG_HOME: '/srv/xdg' } }), '/g/config/config.yaml');
+  assert.equal(configFile('goose', linux, { home: '/home/ana', env: { GOOSE_PATH_ROOT: 'g' } }), '/home/ana/.config/goose/config.yaml', 'a relative GOOSE_PATH_ROOT is ignored');
+  assert.equal(configFile('goose', win, { home: 'C:\\Users\\Ana Li', env: { APPDATA: 'D:\\Roaming' } }), path.win32.join('D:\\Roaming', 'Block', 'goose', 'config', 'config.yaml'));
+  assert.equal(configFile('goose', win, { home: 'C:\\Users\\Ana Li', env: {} }), 'C:\\Users\\Ana Li\\AppData\\Roaming\\Block\\goose\\config\\config.yaml');
+  assert.equal(configFile('goose', win, { home: 'C:\\Users\\Ana Li', env: { GOOSE_PATH_ROOT: 'E:\\goose' } }), 'E:\\goose\\config\\config.yaml');
+  assert.equal(configFile('goose', linux, { home: '/home/ana', env: {}, global: true }), configFile('goose', linux, { home: '/home/ana', env: {} }), 'one file');
+});
+
+/** A config.yaml as Goose writes it, with a comment and blank line the user added and two other extensions. */
+const GOOSE_CONFIG = [
+  'GOOSE_PROVIDER: anthropic',
+  'GOOSE_MODEL: claude-sonnet-4',
+  '# my extensions',
+  'extensions:',
+  '  developer:',
+  '    bundled: true',
+  '    display_name: Developer',
+  '    enabled: true',
+  '    name: developer',
+  '    timeout: 300',
+  '    type: builtin',
+  '',
+  '  fetch:',
+  '    args:',
+  '    - mcp-server-fetch',
+  '    cmd: uvx',
+  '    enabled: false',
+  '    envs: {}',
+  '    name: fetch',
+  '    type: stdio',
+  'GOOSE_MODE: smart_approve',
+  '',
+].join('\n');
+
+test('goose: a missing config.yaml is not created (run goose configure first); nothing is written', async () => {
+  const s = sandbox('goose');
+  const file = fileOf(s, 'goose');
+  const r = await run(s, 'goose', 'write');
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /does not exist\. Goose has not been set up on this machine: run goose configure/);
+  assert.match(r.out, /Nothing changed/);
+  assert.ok(!existsSync(file));
+  assert.ok(!existsSync(path.dirname(file)), 'not even the folder');
+  assert.match((await run(s, 'goose', 'remove')).out, /\) does not exist: nothing to remove/);
+});
+
+test("goose: the baton extension is added after the others, comments and every other key kept; a re-run changes nothing; --remove gives the file back byte for byte", async () => {
+  const s = sandbox('goose');
+  const file = fileOf(s, 'goose');
+  assert.equal(file, process.platform === 'win32' ? path.join(s.env.APPDATA, 'Block', 'goose', 'config', 'config.yaml') : path.join(s.env.XDG_CONFIG_HOME, 'goose', 'config.yaml'));
+  put(file, GOOSE_CONFIG);
+  const { code, out } = await run(s, 'goose', 'write');
+  assert.equal(code, 0, out);
+  assert.match(out, /^\+ {2}baton:$/m, 'the diff is shown');
+  const written = readFileSync(file, 'utf8');
+  const e = entryFor('goose', s.input);
+  const lines = ['  baton:', '    name: baton', '    type: stdio', '    enabled: true', `    description: ${JSON.stringify(GOOSE_DESCRIPTION)}`, `    cmd: ${JSON.stringify(e.command)}`, `    args: [${e.args.map((a) => JSON.stringify(a)).join(', ')}]`, '    timeout: 300'];
+  assert.equal(written, GOOSE_CONFIG.replace('    type: stdio\nGOOSE_MODE', `    type: stdio\n${lines.join('\n')}\nGOOSE_MODE`));
+  assert.ok(written.includes('"--agent", "goose"'), 'the label goose');
+  assert.ok(!/bt_|token/i.test(written), 'no token in the file');
+  assert.equal(backups(file).length, 1);
+  assert.match(out, /as agent "goose"/);
+  assert.match(out, /Goose's user config: it applies to every project/);
+  assert.match(out, /new session/);
+  assert.match(out, /Goose Desktop renders MCP Apps views/);
+  assert.match(out, /the Goose CLI is a terminal/);
+
+  assert.match((await run(s, 'goose', 'write')).out, /nothing to change/);
+  assert.equal(readFileSync(file, 'utf8'), written);
+  assert.equal(backups(file).length, 1, 'no second backup');
+
+  const removed = await run(s, 'goose', 'remove');
+  assert.equal(removed.code, 0, removed.out);
+  assert.equal(readFileSync(file, 'utf8'), GOOSE_CONFIG, '--remove gives the file back byte for byte');
+  assert.match((await run(s, 'goose', 'remove')).out, /has no baton entry: nothing to remove/);
+});
+
+test("goose: a stale baton entry is replaced, the user's enabled, timeout and description kept; $GOOSE_PATH_ROOT names the folder; --global is refused", async () => {
+  const s = sandbox('goose');
+  const root = path.join(s.root, 'goose-root');
+  const env = { ...s.env, GOOSE_PATH_ROOT: root };
+  const file = path.join(root, 'config', 'config.yaml');
+  assert.equal(configFile('goose', s.input, { home: s.home, env }), file);
+  const stale = 'extensions:\n  baton:\n    args:\n    - /old/place/code/dist/mcp.js\n    - --agent\n    - goose\n    cmd: node\n    cwd: /somewhere\n    description: my handoffs\n    enabled: false\n    name: baton\n    timeout: 60\n    type: stdio\n  fetch:\n    cmd: uvx\n    enabled: true\n    name: fetch\n    type: stdio\n';
+  put(file, stale);
+  const r = await run(s, 'goose', 'write', { env });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /^Update the baton entry/m);
+  const now = readFileSync(file, 'utf8');
+  const e = entryFor('goose', s.input);
+  assert.equal(now, `extensions:\n  baton:\n    name: baton\n    type: stdio\n    enabled: false\n    description: my handoffs\n    cmd: ${JSON.stringify(e.command)}\n    args: [${e.args.map((a) => JSON.stringify(a)).join(', ')}]\n    timeout: 60\n  fetch:\n    cmd: uvx\n    enabled: true\n    name: fetch\n    type: stdio\n`);
+  assert.ok(!now.includes('/old/place/') && !now.includes('cwd:'), 'the old path and the cwd are gone (the diff showed it)');
+  assert.match((await run(s, 'goose', 'write', { env })).out, /nothing to change/, 'switched off by the user: still the same entry');
+  assert.ok(!existsSync(fileOf(s, 'goose')), 'the default folder was not touched');
+
+  const g = await run(s, 'goose', 'write', { env, global: true });
+  assert.equal(g.code, 1);
+  assert.match(g.out, /--global is for .*Goose has one config file for every project\. Nothing changed\./);
+});
+
+test('goose: YAML this does not edit is refused with its line, and left alone', async () => {
+  const s = sandbox('goose');
+  const file = fileOf(s, 'goose');
+  const cases: [string, RegExp][] = [
+    ['GOOSE_PROVIDER: openai\nextensions:\n\tfetch:\n', /line 3 is indented with a tab/],
+    ['{GOOSE_PROVIDER: openai, extensions: {}}\n', /line 1 is not a plain "key: value" line/],
+    ['extensions:\n  baton: {cmd: node, args: [], enabled: true, type: stdio}\n', /line 2: the "baton" entry is written inline/],
+    ['extensions:\n  baton:\n    cmd: &n node\n', /line 2: the "baton" entry uses an anchor, alias or tag/],
+    ['extensions: [fetch]\n', /"extensions" \(line 1\) is written as "\[fetch\]"/],
+    ['extensions: {}\nother: 1\nextensions: {}\n', /"extensions" is there twice \(line 1 and line 3\)/],
+    ['GOOSE_MODE: auto\n---\nGOOSE_MODE: chat\n', /line 2: several YAML documents/],
+  ];
+  for (const [text, why] of cases) {
+    put(file, text);
+    for (const action of ['write', 'remove'] as const) {
+      const r = await run(s, 'goose', action);
+      assert.equal(r.code, 1, `${JSON.stringify(text)} ${action}: ${r.out}`);
+      assert.match(r.out, why);
+      assert.match(r.out, /Nothing changed/);
+    }
+    assert.equal(readFileSync(file, 'utf8'), text);
+  }
+  assert.deepEqual(backups(file), []);
+});
+
 test('edits are one splice: add then remove gives every file back byte for byte, comments in place', () => {
   const entry = { type: 'stdio' as const, command: '/n/bin/node', args: ['/c/code/dist/mcp.js', '--agent', 'vscode'] };
   const jsonc = [
@@ -1199,7 +1452,13 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['roo', ['--global']],
     ['zed', []],
     ['zed', ['--global']],
+    ['continue', []],
+    ['continue', ['--global']],
+    ['goose', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
+  // Goose's config.yaml must exist (its own first run makes it): a minimal one, as `goose configure` leaves it.
+  const goose = configFile('goose', { platform: process.platform, project: c.project }, { home: c.home, env: c.env });
+  put(goose, 'GOOSE_PROVIDER: openai\nGOOSE_MODEL: gpt-4o\nextensions: {}\n');
   // One at a time: two clients' files may not be written together, but each run is one Node start-up.
   for (const [client, flags] of targets) {
     const r = await baton(c, ['mcp-config', '--client', client, ...flags, '--write', '--yes']);
@@ -1254,6 +1513,16 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     assert.equal(zed.command, process.execPath, 'Zed gets this Node by its absolute path');
     assert.deepEqual(zed.args.slice(1), ['--agent', 'zed'], 'the label matches the handoff label <user>/zed');
   }
+  for (const file of [path.join(c.project, '.continue', 'mcpServers', 'baton.yaml'), path.join(c.home, '.continue', 'mcpServers', 'baton.yaml')]) {
+    const text = readFileSync(file, 'utf8');
+    assert.match(text, /^name: Baton\n/);
+    assert.ok(text.includes(`    command: ${JSON.stringify(process.execPath)}\n`), 'Continue gets this Node by its absolute path');
+    assert.match(text, /- "--agent"\r?\n {6}- "continue"\r?\n$/, 'the label matches the handoff label <user>/continue');
+  }
+  const gooseText = readFileSync(goose, 'utf8');
+  assert.ok(gooseText.startsWith('GOOSE_PROVIDER: openai\nGOOSE_MODEL: gpt-4o\nextensions:\n  baton:\n    name: baton\n    type: stdio\n    enabled: true\n'), gooseText);
+  assert.ok(gooseText.includes(`    cmd: ${JSON.stringify(process.execPath)}\n`), 'Goose gets this Node by its absolute path');
+  assert.ok(gooseText.includes('"--agent", "goose"]'), 'the label matches the handoff label <user>/goose');
   // --agent still names the label.
   const labelled = await baton(c, ['mcp-config', '--client', 'gemini', '--agent', 'gemini-work', '--write', '--yes']);
   assert.equal(labelled.code, 0, labelled.stdout);
@@ -1265,6 +1534,8 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     assert.equal(r.code, 0, `${client} ${flags.join(' ')}: ${r.stdout}${r.stderr}`);
     assert.match(r.stdout, /^Removed Baton from /m);
   }
+  assert.ok(!existsSync(path.join(c.project, '.continue', 'mcpServers', 'baton.yaml')), "Continue's block file is deleted");
+  assert.equal(readFileSync(goose, 'utf8'), 'GOOSE_PROVIDER: openai\nGOOSE_MODEL: gpt-4o\nextensions: {}\n', "Goose's config is as it was");
 });
 
 test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --remove or --remote is refused', async () => {
@@ -1290,7 +1561,7 @@ test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --
 
 test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
   const c = cliSandbox();
-  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose'].map((client) => baton(c, ['mcp-config', '--client', client])));
   const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
   const args = (agent: string) => [mcp, '--agent', agent];
   // Byte for byte what mcp-config printed before --write existed.
@@ -1319,7 +1590,13 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.match(kilo.stderr, /kilo\.json .*--write \[--global\]\. Kilo Code does not draw Baton's gallery: the tools answer in text\./);
   assert.deepEqual(JSON.parse(zed.stdout), { context_servers: { baton: { command: process.execPath, args: args('zed') } } });
   assert.match(zed.stderr, /\.zed[\\/]settings\.json .*--write --global.*Zed starts a project's server only in a trusted worktree\. Zed does not draw Baton's gallery: the tools answer in text\./);
-  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  assert.equal(cont.code, 0, cont.stderr);
+  assert.equal(cont.stdout, continueYaml({ command: process.execPath, args: args('continue') }));
+  assert.match(cont.stderr, /Save this as .*\.continue[\\/]mcpServers[\\/]baton\.yaml .*--write --global.*Agent mode.*cn command line reads ~\/\.continue\/config\.yaml/);
+  assert.equal(goose.code, 0, goose.stderr);
+  assert.equal(goose.stdout, `extensions:\n  baton:\n    name: baton\n    type: stdio\n    enabled: true\n    description: ${JSON.stringify(GOOSE_DESCRIPTION)}\n    cmd: ${JSON.stringify(process.execPath)}\n    args: [${args('goose').map((a) => JSON.stringify(a)).join(', ')}]\n    timeout: 300\n`);
+  assert.match(goose.stderr, /under "extensions:" in .*config\.yaml .*--write \(run goose configure once first\)\. Goose Desktop renders MCP Apps views/);
+  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.deepEqual(readdirSync(c.project), []);
 });
 

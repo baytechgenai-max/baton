@@ -184,6 +184,43 @@
  *   Zed's MCP client (crates/context_server) declares only sampling, roots and experimental capabilities
  *   and has no `ui://` handling, so Baton's gallery does not draw there; the tools answer in text. The
  *   agent label is `zed`, the name a handoff `--to zed` is addressed to (and `<user>/zed` in the roster).
+ * - Continue (continue.dev: the VS Code and JetBrains extensions and the `cn` command line), as read in
+ *   github.com/continuedev/continue at tags v1.5.45 and v2.1.0-vscode with its docs for the same owner's
+ *   FounderKit and Vibe Atlas `setup --write continue` (adapted from those); Continue was not run here. A
+ *   server is a "block" file in a `mcpServers/` folder: the project's `.continue/mcpServers/`, or the one in
+ *   Continue's global folder (`~/.continue`, or `$CONTINUE_GLOBAL_DIR`, core/util/paths.ts). A block file has
+ *   `name`, `version`, `schema` and one `mcpServers` entry (docs/customize/deep-dives/mcp.mdx, "Quick Start";
+ *   `blockSchema` in packages/config-yaml), `{ name, type: stdio, command, args, env, connectionTimeout }`.
+ *   So Baton writes a file of its own, `baton.yaml`, whole: no file of the user's is edited. A file of that
+ *   name that is not Baton's (no `name: Baton` block with a `baton` server) is refused, not overwritten; the
+ *   user's `connectionTimeout` is kept; `--remove` deletes the file after the usual backup. `${{ ... }}` in a
+ *   block file is a template (secrets, inputs): a path with one is refused. A relative `$CONTINUE_GLOBAL_DIR`
+ *   is resolved by Continue from the folder it starts in, which is not known here: `--global` is refused then.
+ *   The project file is the default and `--global` the user one, the same entry in both; this Node by its
+ *   absolute path (the extension host may not see the shell's PATH). MCP tools work only in Agent mode.
+ *   MCP Apps: Continue's chat view renders a tool's `ui://` resource in a sandboxed frame (read in its
+ *   source for those ports), so Baton's gallery should draw there; not run with Baton. The `cn` command line
+ *   reads `~/.continue/config.yaml` and not these folders, which the reply says. The agent label is
+ *   `continue`, the name a handoff `--to continue` is addressed to (and `<user>/continue` in the roster).
+ * - Goose (Block's open-source agent: the `goose` CLI and Goose Desktop, one engine), as read in
+ *   github.com/block/goose at tag v1.64.0 with the docs at that tag for the same ports; Goose was not run
+ *   here. MCP servers are "extensions" in `config.yaml`, key `extensions`, a map of key to entry
+ *   (documentation/docs/guides/config-files.md; the stdio variant: `type: stdio`, `name`, `cmd`, `args`,
+ *   `envs` (alias `env`), `env_keys`, `timeout` (default 300), `description`, `cwd`, `available_tools`;
+ *   `enabled` has no default, an entry without it is skipped as malformed). The file is
+ *   `Paths::config_dir()/config.yaml`: `$GOOSE_PATH_ROOT/config` when that is an absolute path, else
+ *   `~/.config/goose` (`$XDG_CONFIG_HOME/goose`) on macOS and Linux and `%APPDATA%\Block\goose\config` on
+ *   Windows (the same rule Baton's Goose session reader follows for the data folder). There is no project
+ *   file (so no `--global`). Goose itself rewrites the whole file through serde_yaml when an extension
+ *   changes, so its comments do not last; this edit (goose-yaml.ts) keeps them while the file is Goose's own
+ *   plain block style, and refuses anything else with the line. A missing file is not created: Goose's first
+ *   run (`goose configure`: provider, default extensions) makes it. The user's `enabled`, `timeout`,
+ *   `description`, `display_name`, `env_keys`, `available_tools` and `bundled` on the entry are kept. This
+ *   Node by its absolute path (Goose Desktop started from the Dock has no shell PATH). MCP Apps: Goose
+ *   Desktop is a host since 1.19 (it renders a tool's `_meta.ui.resourceUri` resource in a sandboxed
+ *   iframe, read in its source for those ports), so Baton's gallery should draw there; not run with Baton.
+ *   The CLI is a terminal: the tools answer in text. The agent label is `goose`, the name a handoff
+ *   `--to goose` is addressed to (and `<user>/goose` in the roster).
  *
  * The desktop apps (Claude Desktop, VS Code, Cursor) get this Node by its absolute path, since an
  * app started from the Dock or Start menu may not see the shell's PATH; the terminal agents get
@@ -191,9 +228,10 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goose-yaml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -208,11 +246,13 @@ export const CLIENT_NAMES: Record<Client, string> = {
   roo: 'Roo Code',
   kilo: 'Kilo Code',
   zed: 'Zed',
+  continue: 'Continue',
+  goose: 'Goose',
 };
 /** Clients with a second, user-wide file (`--global`). */
-export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed'];
+export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue'];
 /** Desktop apps that may start a server without the shell's PATH: they get an absolute Node (OpenCode as Cursor). */
-const GUI_CLIENTS: readonly Client[] = ['claude-desktop', 'vscode', 'cursor', 'opencode', 'cline', 'roo', 'kilo', 'zed'];
+const GUI_CLIENTS: readonly Client[] = ['claude-desktop', 'vscode', 'cursor', 'opencode', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose'];
 /** Platforms Claude Desktop runs on (Linux as a beta). */
 const CLAUDE_DESKTOP_PLATFORMS: readonly NodeJS.Platform[] = ['darwin', 'win32', 'linux'];
 
@@ -252,7 +292,7 @@ export interface OpenCodeEntry {
 export interface TargetOptions {
   home: string;
   env: Record<string, string | undefined>;
-  /** Claude Code's user scope (`~/.claude.json`), Cursor's `~/.cursor/mcp.json`, the global file of OpenCode, Roo Code (in an editor's storage), Kilo Code and Zed. */
+  /** Claude Code's user scope (`~/.claude.json`), Cursor's `~/.cursor/mcp.json`, the global file of OpenCode, Roo Code (in an editor's storage), Kilo Code, Zed and Continue. */
   global?: boolean;
   /** Whether a file exists (OpenCode picks the first of its file names that does). */
   exists?: (file: string) => boolean;
@@ -276,6 +316,8 @@ export const ROO_KEEP = ['disabled', 'alwaysAllow', 'timeout', 'watchPaths', 'di
 export const KILO_KEEP = ['timeout'] as const;
 /** Zed's `enabled` (switched off in its MCP Servers screen), `remote` and `timeout` on the entry are the user's. */
 export const ZED_KEEP = ['enabled', 'remote', 'timeout'] as const;
+/** Goose's entry keys that are the user's (goose-yaml.ts). */
+export { GOOSE_KEEP };
 
 /** The file VS Code's entry goes in: its own `.vscode/mcp.json` (its docs: deprecated, removed February 2027) or the project's `.mcp.json`. */
 export type VscodeFile = 'vscode' | 'root';
@@ -381,6 +423,69 @@ export function zedShownFile(platform: NodeJS.Platform): string {
   return platform === 'win32' ? '%APPDATA%\\Zed\\settings.json' : '~/.config/zed/settings.json';
 }
 
+/**
+ * Continue's global folder (core/util/paths.ts `CONTINUE_GLOBAL_DIR`): `$CONTINUE_GLOBAL_DIR` or `~/.continue`.
+ * A relative `$CONTINUE_GLOBAL_DIR` is taken from the folder Continue was started in, which is not known here: see {@link continueEnvProblem}.
+ */
+export function continueConfigDir(p: path.PlatformPath, home: string, env: Record<string, string | undefined>): string {
+  return env.CONTINUE_GLOBAL_DIR && p.isAbsolute(env.CONTINUE_GLOBAL_DIR) ? env.CONTINUE_GLOBAL_DIR : p.join(home, '.continue');
+}
+
+/** A relative `$CONTINUE_GLOBAL_DIR` (Continue resolves it from the folder it starts in) names no one folder: the user file is refused then. */
+export function continueEnvProblem(p: path.PlatformPath, env: Record<string, string | undefined>): string | null {
+  const given = env.CONTINUE_GLOBAL_DIR;
+  if (given && !p.isAbsolute(given)) return `CONTINUE_GLOBAL_DIR is "${given}", a relative path: Continue reads it from the folder it was started in, which this cannot know. Use an absolute path.`;
+  return null;
+}
+
+/** Where Continue keeps the block files of its global folder, as printed. */
+export function continueShownFile(platform: NodeJS.Platform): string {
+  return platform === 'win32' ? `%USERPROFILE%\\.continue\\mcpServers\\${SERVER_NAME}.yaml` : `~/.continue/mcpServers/${SERVER_NAME}.yaml`;
+}
+
+/** The block's own `name` in Baton's Continue file (Continue shows it); a file without it is not Baton's. */
+const CONTINUE_BLOCK_NAME = 'Baton';
+
+/**
+ * Baton's own Continue block file: `name`, `version` and `schema` as Continue's docs say a block file needs
+ * (docs/customize/deep-dives/mcp.mdx, "Quick Start"), and one `mcpServers` entry (a block holds exactly one,
+ * `blockSchema` in packages/config-yaml), every string in JSON's quoting, which YAML reads as it is.
+ * `connectionTimeout` (seconds) is the user's, kept when given.
+ */
+export function continueYaml(entry: { command: string; args: string[]; env?: Record<string, string> }, nl = '\n', connectionTimeout?: string): string {
+  const q = (value: string) => JSON.stringify(value);
+  const lines = [
+    `name: ${CONTINUE_BLOCK_NAME}`,
+    'version: 0.0.1',
+    'schema: v1',
+    'mcpServers:',
+    `  - name: ${SERVER_NAME}`,
+    ...(connectionTimeout !== undefined ? [`    connectionTimeout: ${connectionTimeout}`] : []),
+    '    type: stdio',
+    `    command: ${q(entry.command)}`,
+    '    args:',
+    ...entry.args.map((arg) => `      - ${q(arg)}`),
+    ...(entry.env && Object.keys(entry.env).length > 0 ? ['    env:', ...Object.entries(entry.env).map(([key, value]) => `      ${key}: ${q(value)}`)] : []),
+  ];
+  return lines.join(nl) + nl;
+}
+
+/**
+ * Goose's config folder (`Paths::config_dir()`, crates/goose/src/config/paths.rs): `$GOOSE_PATH_ROOT/config` when that is
+ * an absolute path, else etcetera's app strategy for ("Block", "Block", "goose"): `%APPDATA%\Block\goose\config` on
+ * Windows, `$XDG_CONFIG_HOME/goose` (absolute) or `~/.config/goose` elsewhere (macOS too).
+ */
+export function gooseConfigDir(p: path.PlatformPath, platform: NodeJS.Platform, home: string, env: Record<string, string | undefined>): string {
+  if (env.GOOSE_PATH_ROOT && p.isAbsolute(env.GOOSE_PATH_ROOT)) return p.join(env.GOOSE_PATH_ROOT, 'config');
+  if (platform === 'win32') return p.join(env.APPDATA || p.join(home, 'AppData', 'Roaming'), 'Block', 'goose', 'config');
+  return p.join(env.XDG_CONFIG_HOME && p.isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : p.join(home, '.config'), 'goose');
+}
+
+/** Where Goose keeps its config (and so its `extensions:`), as printed. */
+export function gooseShownFile(platform: NodeJS.Platform): string {
+  return platform === 'win32' ? '%APPDATA%\\Block\\goose\\config\\config.yaml' : '~/.config/goose/config.yaml';
+}
+
 /** Where Cline 3.x keeps its MCP settings (VS Code's storage), as printed. */
 export function clineShownFile(platform: NodeJS.Platform): string {
   const tail = 'saoudrizwan.claude-dev/settings/cline_mcp_settings.json';
@@ -441,6 +546,11 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
       return kiloFile(p, options.global ? kiloConfigDir(p, home, env) : input.project, options.global === true, options.exists);
     case 'zed':
       return options.global ? p.join(zedConfigDir(p, input.platform, home, env), 'settings.json') : p.join(input.project, '.zed', 'settings.json');
+    case 'continue':
+      return p.join(options.global ? continueConfigDir(p, home, env) : p.join(input.project, '.continue'), 'mcpServers', `${SERVER_NAME}.yaml`);
+    case 'goose':
+      // One file for every project: --global is not taken.
+      return p.join(gooseConfigDir(p, input.platform, home, env), 'config.yaml');
   }
 }
 
@@ -450,8 +560,9 @@ export class ConfigError extends Error {}
 export interface Target {
   client: Client;
   file: string;
-  format: 'json' | 'toml';
-  /** The object that holds the servers: `servers` for VS Code's own file, `mcp` for OpenCode, `mcpServers` for the other JSON files (the project's `.mcp.json` too). */
+  /** `yaml` is Continue's block file (Baton's own, written whole), `goose-yaml` Goose's config.yaml (goose-yaml.ts). */
+  format: 'json' | 'toml' | 'yaml' | 'goose-yaml';
+  /** The object that holds the servers: `servers` for VS Code's own file, `mcp` for OpenCode, `extensions` for Goose, `mcpServers` for the other files (the project's `.mcp.json` too). */
   key: string;
   /** JSON with `//` and `/* *\/` comments allowed (VS Code's own file, Cursor, Gemini CLI, OpenCode, Copilot CLI, Kilo Code, Zed read them). */
   comments: boolean;
@@ -467,13 +578,13 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
   return {
     client,
     file: configFile(client, input, options),
-    format: client === 'codex' ? 'toml' : 'json',
-    key: ownVscodeFile ? 'servers' : client === 'opencode' || client === 'kilo' ? 'mcp' : client === 'zed' ? 'context_servers' : 'mcpServers',
+    format: client === 'codex' ? 'toml' : client === 'continue' ? 'yaml' : client === 'goose' ? 'goose-yaml' : 'json',
+    key: ownVscodeFile ? 'servers' : client === 'opencode' || client === 'kilo' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'goose' ? 'extensions' : 'mcpServers',
     // The project's .mcp.json is shared with Claude Code, which reads plain JSON: no comments there.
     comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'opencode' || client === 'kilo' || client === 'copilot' || client === 'zed',
     trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed',
     entry: entryFor(client, input),
-    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : {}),
+    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : {}),
   };
 }
 
@@ -1253,6 +1364,32 @@ export function removeToml(text: string | null, name = SERVER_NAME): Edit {
  * ones between the common first and last lines: no line matching needed, even for a large
  * `~/.claude.json`.
  */
+// ---------------------------------------------------------------------------------------------
+// Continue's block file (YAML): a file of Baton's own, written whole; no other file is edited.
+
+const CONTINUE_OURS = new RegExp(`^name:[ \\t]*["']?${CONTINUE_BLOCK_NAME}["']?[ \\t]*\\r?$`, 'm');
+const CONTINUE_SERVER = new RegExp(`^[ \\t]*-[ \\t]*name:[ \\t]*["']?${SERVER_NAME}["']?[ \\t]*\\r?$`, 'm');
+const isContinueBlock = (text: string) => CONTINUE_OURS.test(text) && CONTINUE_SERVER.test(text);
+
+/**
+ * The block file `baton.yaml` (see {@link continueYaml}). A missing or blank file is made; Baton's own is rewritten when it
+ * differs (the user's `connectionTimeout` stays; anything else added by hand is replaced, and the backup has it); a file of that
+ * name that is not Baton's is refused, not overwritten.
+ */
+export function planContinueYaml(text: string | null, entry: StdioEntry): Edit {
+  if (text === null || text.trim() === '') return { status: 'add', text: continueYaml(entry) };
+  if (!isContinueBlock(text)) throw new ConfigError(`it is not the file Baton writes (no "name: ${CONTINUE_BLOCK_NAME}" block with a ${SERVER_NAME} server).`);
+  const timeout = /^[ \t]+connectionTimeout:[ \t]*([0-9.]+)[ \t]*\r?$/m.exec(text)?.[1];
+  const next = continueYaml(entry, newline(text), timeout);
+  return { status: next === text ? 'same' : 'update', text: next };
+}
+
+/** Removes Baton's block file when it is Baton's: the new text is empty, and the file is deleted. */
+export function removeContinueYaml(text: string | null): Edit {
+  if (text === null || !isContinueBlock(text)) return { status: 'absent', text: text ?? '' };
+  return { status: 'remove', text: '' };
+}
+
 export function unifiedDiff(oldText: string | null, newText: string, file: string, context = 3): string {
   const split = (text: string) => (text === '' ? [] : text.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n'));
   const a = split(oldText ?? '');
@@ -1293,7 +1430,7 @@ export interface ConnectRun {
   client: Client;
   /** Write without asking. */
   yes: boolean;
-  /** Claude Code's user scope, Cursor's, OpenCode's, Roo Code's, Kilo Code's and Zed's global file. */
+  /** Claude Code's user scope, Cursor's, OpenCode's, Roo Code's, Kilo Code's, Zed's and Continue's global file. */
   global: boolean;
   /** VS Code: `root` writes the project's `.mcp.json` instead of `.vscode/mcp.json` (default `vscode`). */
   vscodeFile?: VscodeFile;
@@ -1462,6 +1599,24 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         "Zed does not draw MCP Apps views (its MCP client, v1.33.0, never reads ui:// resources), so Baton's gallery does not draw there:",
         'the tools still answer in text.',
       ].join('\n');
+    case 'continue':
+      return [
+        global
+          ? "That is the block file in Continue's global folder: it applies to every project (Baton is not tied to one)."
+          : `That is the project's .continue/mcpServers/${SERVER_NAME}.yaml, read when ${input.project} is the workspace folder open in the window.`,
+        'Continue should pick the file up by itself (its config watcher covers .yaml files under .continue); if it does not, reload the window.',
+        'Switch the chat to Agent mode (MCP tools work only there) and ask it to list the Baton tools; Continue asks before it runs a tool unless you allow it.',
+        "Continue's chat view renders MCP Apps views in a sandboxed frame (read in its source, v1.5.45 and v2.1.0; not run with Baton), so Baton's gallery should draw there.",
+        `The cn command line reads ~/.continue/config.yaml and not these folders: add the same entry under mcpServers there to use Baton from cn (\`baton mcp-config --client continue\` prints it).`,
+      ].join('\n');
+    case 'goose':
+      return [
+        "That is Goose's user config: it applies to every project (Baton is not tied to one).",
+        `Goose reads config.yaml when a session starts: start a new session (goose session, or a new chat in Goose Desktop); Goose Desktop's Extensions screen and goose info -v list ${SERVER_NAME}.`,
+        "Then ask it to list the Baton tools. Goose Desktop renders MCP Apps views (since 1.19, read in its source; not run with Baton), so Baton's gallery should draw there;",
+        'the Goose CLI is a terminal and does not: its tools answer in text.',
+        'Goose rewrites config.yaml (without comments) whenever you change an extension in its own screens; the entry survives that.',
+      ].join('\n');
     case 'copilot':
       return [
         'Start copilot (any folder: the server starts in the folder you run it in); `/mcp` lists the servers, `/mcp reload` picks up a change in a running session.',
@@ -1481,7 +1636,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json) and zed (Zed's own settings.json); ${label} has one config file. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {
@@ -1497,6 +1652,13 @@ export async function runConnect(run: ConnectRun): Promise<number> {
     return 1;
   }
   const platformPath = run.input.platform === 'win32' ? path.win32 : path.posix;
+  if (client === 'continue' && run.global) {
+    const problem = continueEnvProblem(platformPath, run.env);
+    if (problem) {
+      say(`${problem} Nothing changed.`);
+      return 1;
+    }
+  }
   if (client === 'cline') {
     const problem = clineEnvProblem(platformPath, run.env);
     if (problem) {
@@ -1527,10 +1689,17 @@ export async function runConnect(run: ConnectRun): Promise<number> {
     say(`Move or copy Baton to a folder without that in its path, or add the entry by hand (${print}).`);
     return 1;
   }
-  // Roo Code expands ${env:NAME} and ${workspaceFolder} over the whole entry; Kilo substitutes {env:NAME} and {file:path} in the config text.
-  const expands = client === 'roo' ? ['${env:', '${workspaceFolder}'] : client === 'kilo' ? ['{env:', '{file:'] : [];
+  // Roo Code expands ${env:NAME} and ${workspaceFolder} over the whole entry; Kilo substitutes {env:NAME} and {file:path} in the config text;
+  // Continue reads ${{ ... }} in a block file as a template.
+  const expands = client === 'roo' ? ['${env:', '${workspaceFolder}'] : client === 'kilo' ? ['{env:', '{file:'] : client === 'continue' ? ['${{'] : [];
   if (action === 'write' && expands.some((pattern) => JSON.stringify(t.entry).includes(pattern))) {
-    say(`${client === 'roo' ? 'Roo Code reads ${env:NAME} and ${workspaceFolder} in a server\'s entry' : 'Kilo Code reads {env:NAME} and {file:path} in its config'} as a variable, and a path here has one, so the entry would start the wrong thing. Nothing changed.`);
+    const reads =
+      client === 'roo'
+        ? 'Roo Code reads ${env:NAME} and ${workspaceFolder} in a server\'s entry'
+        : client === 'continue'
+          ? 'Continue reads ${{ ... }} in a block file as a template (a secret or an input)'
+          : 'Kilo Code reads {env:NAME} and {file:path} in its config';
+    say(`${reads} as a variable, and a path here has one, so the entry would start the wrong thing. Nothing changed.`);
     say(`Move or copy Baton to a folder without that in its path, or add the entry by hand (${print}).`);
     return 1;
   }
@@ -1549,6 +1718,16 @@ export async function runConnect(run: ConnectRun): Promise<number> {
     if (fs.existsSync(t.file) && !fs.statSync(t.file).isFile()) throw new ConfigError('not a file.');
     original = readConfig(t.file);
     if (t.format === 'toml') edit = action === 'write' ? planToml(original, t.entry as StdioEntry) : removeToml(original);
+    else if (t.format === 'goose-yaml') {
+      // Goose's first run (provider, default extensions) looks for config.yaml: a file made here with only this entry could stand in for it.
+      if (action === 'write' && original === null) throw new ConfigError('does not exist. Goose has not been set up on this machine: run goose configure (or start Goose Desktop) once, then run this again. This does not create the file.');
+      try {
+        edit = action === 'write' ? planGooseConfig(original, t.entry as StdioEntry, SERVER_NAME) : removeGooseConfig(original, SERVER_NAME);
+      } catch (error) {
+        if (error instanceof YamlError) throw new ConfigError(error.message);
+        throw error;
+      }
+    } else if (t.format === 'yaml') edit = action === 'write' ? planContinueYaml(original, t.entry as StdioEntry) : removeContinueYaml(original);
     else {
       const options = { comments: t.comments, key: t.key, trailingCommas: t.trailingCommas, ...(t.keep ? { keep: t.keep } : {}) };
       edit = action === 'write' ? planJson(original, t.entry, options) : removeJson(original, options);
@@ -1571,7 +1750,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
     return 0;
   }
   if (edit.status === 'absent') {
-    say(`${label}'s config ${original === null ? `(${t.file}) does not exist` : `${t.file} has no baton entry`}: nothing to remove.`);
+    say(`${label}'s config ${original === null ? `(${t.file}) does not exist` : client === 'continue' ? `${t.file} is not the file Baton writes` : `${t.file} has no baton entry`}: nothing to remove.`);
     return 0;
   }
 
@@ -1624,13 +1803,16 @@ export async function runConnect(run: ConnectRun): Promise<number> {
       say(`Claude Code's command finished, but ${t.file} does not hold the change shown above.${copy ? ` The original is in ${copy}.` : ''}`);
       return 1;
     }
+  } else if (client === 'continue' && action === 'remove') {
+    // Continue's block file is Baton's own: removing the entry removes the file (the backup has it).
+    fs.rmSync(t.file);
   } else {
     // Copilot CLI keeps its file private (mode 0600); a file made here is too.
     writeAtomic(t.file, edit.text, client === 'copilot' ? 0o600 : undefined);
   }
 
   if (action === 'remove') {
-    say(`Removed Baton from ${label} (${t.file}).`);
+    say(`Removed Baton from ${label} (${t.file}${client === 'continue' ? ', Baton\'s own block file: deleted' : ''}).`);
     if (client === 'roo' && run.global) {
       const files = rooFiles(platformPath, run.input.platform, run.home, run.env);
       for (const [editor, file] of Object.entries(files).filter(([, file]) => file !== t.file && hasEntry(file))) say(`${file} has a baton entry too: run this again with --editor ${editor} to take it out.`);

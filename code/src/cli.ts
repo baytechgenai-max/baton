@@ -20,7 +20,8 @@ import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
 import { artifactLine, humanSize, readUpload, whoLabel } from './server.js';
 import { SseParser } from './sse.js';
-import { CLIENT_NAMES, CLINE_EDITORS, clineShownFile, configFile, entryFor, findOnPath, isClient, nodeCommand, runConnect, zedShownFile } from './connect.js';
+import { CLIENT_NAMES, CLINE_EDITORS, clineShownFile, configFile, continueShownFile, continueYaml, entryFor, findOnPath, gooseShownFile, isClient, nodeCommand, runConnect, zedShownFile } from './connect.js';
+import { gooseEntryLines } from './goose-yaml.js';
 import type { ClaudeCli, ClineEditor } from './connect.js';
 import { spawnSync } from 'node:child_process';
 import { parsePin } from './tls.js';
@@ -41,7 +42,8 @@ const HELP = [
   '  join <invite-url>      join a space someone invited you to [--pin sha256:...] for a `baton up --tls` hub',
   '  whoami                 show the space, your identity and its members',
   '  mcp-config             print the MCP client config snippet for this machine',
-  '                         [--client claude-code|claude-desktop|codex|cursor|vscode|gemini|opencode|copilot|cline|roo|kilo|zed] [--agent NAME]',
+  '                         [--client claude-code|claude-desktop|codex|cursor|vscode|gemini|opencode|copilot|cline|roo|kilo|zed|continue|goose]',
+  '                         [--agent NAME]',
   '                         [--remote https://host/mcp]',
   '                         --write: add it to that client\'s own config file (shows the change and asks;',
   '                         [-y, --yes] without asking; a backup is kept; only the baton entry changes);',
@@ -51,7 +53,9 @@ const HELP = [
   '                         mcp_settings.json in an editor\'s Roo storage (without --global: the project\'s',
   '                         .roo/mcp.json), kilo\'s ~/.config/kilo/kilo.json (without --global: the project\'s',
   '                         kilo.json, or the .kilo/kilo.jsonc, kilo.jsonc... it has), zed\'s settings.json (~/.config/zed,',
-  '                         $XDG_CONFIG_HOME/zed, %APPDATA%\\Zed; without --global: the project\'s .zed/settings.json)',
+  '                         $XDG_CONFIG_HOME/zed, %APPDATA%\\Zed; without --global: the project\'s .zed/settings.json),',
+  '                         continue\'s ~/.continue/mcpServers/baton.yaml ($CONTINUE_GLOBAL_DIR; without --global: the',
+  '                         project\'s .continue/mcpServers/baton.yaml, Baton\'s own block file: --remove deletes it)',
   '                         [--vscode-file root] vscode: the project\'s .mcp.json instead of .vscode/mcp.json',
   '                         (VS Code\'s docs deprecate that one, removal February 2027); off by default',
   '                         [--editor shared|code|insiders|vscodium|cursor|windsurf] cline: which settings file',
@@ -61,6 +65,10 @@ const HELP = [
   '                         roo with --global: --editor code|insiders|vscodium|cursor|windsurf picks the editor of',
   '                         Roo\'s storage, else the first that has a file. Neither Roo Code, Kilo Code nor Zed',
   '                         draws the gallery: tools answer in text. Zed starts a project\'s server only in a trusted worktree',
+  '                         goose adds the baton extension to Goose\'s config.yaml (~/.config/goose, $XDG_CONFIG_HOME/goose,',
+  '                         %APPDATA%\\Block\\goose\\config, $GOOSE_PATH_ROOT/config; one file, no --global), which must',
+  '                         exist: run goose configure once first. Continue\'s chat and Goose Desktop render MCP Apps views',
+  '                         (read in their source, not run with Baton): the gallery should draw there; the Goose CLI answers in text',
   '',
   'Handoffs that carry code',
   '  With no hub set up (or with --local), a handoff stays in the repository, in .git/baton/: never',
@@ -476,7 +484,7 @@ export function joinNextSteps(waiting: { artifacts: ArtifactMeta[]; total: numbe
   } else if (waiting) {
     out.push('Nothing is waiting for you yet. `baton inbox --wait 30` waits for the next handoff; `baton watch` follows the space.');
   }
-  out.push('Connect your agent to this space:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed)');
+  out.push('Connect your agent to this space:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose)');
   return out;
 }
 
@@ -627,7 +635,7 @@ async function main(): Promise<void> {
                 ? [`  ${p}:`, `    ${joins[p]!.cli}`]
                 : [`  ${p}, Claude Code with nothing to install:`, `    ${joins[p]!.claudeCode}`, `  ${p}, Baton CLI:`, `    ${joins[p]!.cli}`],
             ),
-            t ? '  then each agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed)' : '  Codex and other clients: baton mcp-config --client codex --write (or claude-desktop, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed) after `baton join`, or `baton up --for NAME` for one person\'s full snippets.',
+            t ? '  then each agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose)' : '  Codex and other clients: baton mcp-config --client codex --write (or claude-desktop, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose) after `baton join`, or `baton up --for NAME` for one person\'s full snippets.',
             '',
             `Browser${t ? ' (it warns that it does not know the certificate: continue only if the SHA-256 fingerprint it shows is the one above)' : ', nothing to install'}:`,
             `    ${state.invite}`,
@@ -654,7 +662,7 @@ async function main(): Promise<void> {
             '',
             `Give this line to ${who} (it grants write access; their baton accepts only this hub's certificate):`,
             `    ${join.cli}`,
-            `  then their agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed)`,
+            `  then their agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose)`,
             '',
             'Browser (it warns that it does not know the certificate: continue only if the SHA-256 fingerprint it shows is the one above):',
             `    ${state.invite}`,
@@ -896,7 +904,7 @@ async function main(): Promise<void> {
           `  ${made.read_invite_url}`,
           '',
           'On another machine: baton join <invite-url>',
-          'Connect your agent on this machine:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed)',
+          'Connect your agent on this machine:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose)',
           ...(isLoopbackUrl(made.invite_url)
             ? ['', 'Note: this link names a loopback address, so it only works on this machine. To invite another machine, run `baton up` (hub on the LAN) or set BATON_PUBLIC_URL on the hub.']
             : []),
@@ -962,7 +970,7 @@ async function main(): Promise<void> {
       const entry = fileURLToPath(new URL('./mcp.js', import.meta.url));
       const target = values.client ?? 'claude-code';
       if (!isClient(target)) {
-        throw new Error(`Unknown --client "${target}". Use claude-code, claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo or zed.`);
+        throw new Error(`Unknown --client "${target}". Use claude-code, claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue or goose.`);
       }
       // The agent label defaults to the client, so handoffs can be addressed to it by name.
       const agent = values.agent ?? target;
@@ -1066,6 +1074,17 @@ async function main(): Promise<void> {
         console.log(JSON.stringify({ context_servers: { baton: entryFor('zed', { mcp: entry, agent, node: 'node', nodeAbsolute: process.execPath, project: process.cwd(), platform: process.platform }) } }, null, 2));
         const file = configFile('zed', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env });
         console.error(`Merge this into "context_servers" in ${file} (or ${zedShownFile(process.platform)} for every project: run this again with --write --global); or run this again with --write. Zed starts a project's server only in a trusted worktree. Zed does not draw Baton's gallery: the tools answer in text.`);
+      } else if (target === 'continue') {
+        // Baton's own Continue block file, whole; this Node by its absolute path (the extension host may not see the shell's PATH). The token is never in it.
+        process.stdout.write(continueYaml(entryFor('continue', { mcp: entry, agent, node: 'node', nodeAbsolute: process.execPath, project: process.cwd(), platform: process.platform })));
+        const file = configFile('continue', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env });
+        console.error(`Save this as ${file} (or ${continueShownFile(process.platform)} for every project: run this again with --write --global); or run this again with --write. Use Agent mode. The cn command line reads ~/.continue/config.yaml instead: put the same mcpServers entry there. Continue's chat renders MCP Apps views, so Baton's gallery should draw there (not run yet).`);
+      } else if (target === 'goose') {
+        // Goose's stdio extension under `extensions:`; this Node by its absolute path (Goose Desktop may not see the shell's PATH). The token is never in it.
+        const lines = gooseEntryLines(entryFor('goose', { mcp: entry, agent, node: 'node', nodeAbsolute: process.execPath, project: process.cwd(), platform: process.platform }));
+        console.log(['extensions:', ...lines.map((line) => `  ${line}`)].join('\n'));
+        const file = configFile('goose', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env });
+        console.error(`Add the baton entry under "extensions:" in ${file} (${gooseShownFile(process.platform)}; $GOOSE_PATH_ROOT/config when set), one file for every project; or run this again with --write (run goose configure once first). Goose Desktop renders MCP Apps views, so Baton's gallery should draw there (not run yet); the Goose CLI answers in text.`);
       } else if (target === 'gemini') {
         console.log(JSON.stringify({ mcpServers: { baton: { command: 'node', args } } }, null, 2));
         console.error(`Merge this into ${configFile('gemini', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env })}; or run this again with --write`);
