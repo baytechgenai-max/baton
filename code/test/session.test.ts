@@ -370,6 +370,7 @@ test('receiving formats: an AGENTS.md block with update_plan for Codex, a CLAUDE
   assert.equal(formatFor('goose'), 'goose');
   assert.equal(formatFor('qwen'), 'qwen');
   assert.equal(formatFor('crush'), 'crush');
+  assert.equal(formatFor('kimi'), 'kimi');
   assert.equal(formatFor('windsurf'), 'codex');
   assert.equal(formatFor(undefined), 'codex');
   noLeaks(codex + claude);

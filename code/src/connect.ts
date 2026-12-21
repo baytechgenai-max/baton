@@ -243,6 +243,16 @@
  *   terminal draws no MCP Apps views (nothing in its source reads `ui://` resources): the tools answer in text and the
  *   gallery is a link. Its MCP client is `crush`; the agent label is `crush`, the name a handoff `--to crush` is addressed
  *   to (and `<user>/crush` in the roster).
+ * - Kimi CLI (Moonshot AI's terminal agent), as read in github.com/MoonshotAI/kimi-cli at tag 1.52.0 (9ab1286); Kimi CLI
+ *   was not run here. Its one MCP file: `<share>/mcp.json` (`src/kimi_cli/cli/mcp.py` `get_global_mcp_config_file`),
+ *   `<share>` being `$KIMI_SHARE_DIR` taken as given (no `~`; a relative path from the current folder) or `~/.kimi`
+ *   (`share.py`); no project file (`--mcp-config-file` replaces it for one run). Top-level `mcpServers`, entries
+ *   `{ command, args, env? }` as `kimi mcp add --transport stdio <name> -- <command> [args...]` writes them, checked with
+ *   fastmcp's `MCPConfig`. Kimi CLI reads it with `json.loads` (and writes it with `json.dumps(indent=2)`): plain JSON,
+ *   no comments, no trailing commas. It starts the servers after changing into its work folder (`app.py`). Nothing in
+ *   Kimi CLI (its terminal, `kimi web`, `kimi vis`, the ACP server for editors) reads a `ui://` resource: the tools
+ *   answer in text and the gallery is a link. The agent label is `kimi`, the name a handoff `--to kimi` is addressed to
+ *   (and `<user>/kimi` in the roster).
  *
  * The desktop apps (Claude Desktop, VS Code, Cursor) get this Node by its absolute path, since an
  * app started from the Dock or Start menu may not see the shell's PATH; the terminal agents get
@@ -253,7 +263,7 @@ import path from 'node:path';
 import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goose-yaml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -272,6 +282,7 @@ export const CLIENT_NAMES: Record<Client, string> = {
   goose: 'Goose',
   qwen: 'Qwen Code',
   crush: 'Crush',
+  kimi: 'Kimi CLI',
 };
 /** Clients with a second, user-wide file (`--global`). */
 export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue'];
@@ -583,6 +594,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'crush':
       // One file for every project (Crush's global JSON config): --global is not taken.
       return p.join(env.CRUSH_GLOBAL_CONFIG || p.join(env.XDG_CONFIG_HOME || p.join(home, '.config'), 'crush'), 'crush.json');
+    case 'kimi':
+      // One file for every project (Kimi CLI's share folder): --global is not taken.
+      return p.join(kimiConfigDir(p, home, input.project, env), 'mcp.json');
   }
 }
 
@@ -607,6 +621,14 @@ export function qwenConfigDir(p: path.PlatformPath, home: string, project: strin
   let out = value;
   if (out === '~' || out.startsWith('~/') || out.startsWith('~\\')) out = p.join(home, ...out.slice(2).split(/[/\\]+/).filter(Boolean));
   return p.isAbsolute(out) ? out : p.resolve(project, out);
+}
+
+/**
+ * Kimi CLI's share folder (`get_share_dir`): `$KIMI_SHARE_DIR` as given (`Path(value)`: no `~`; a relative path is from
+ * the folder Kimi CLI starts in, here the project), else `~/.kimi`.
+ */
+export function kimiConfigDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
+  return env.KIMI_SHARE_DIR ? p.resolve(project, env.KIMI_SHARE_DIR) : p.join(home, '.kimi');
 }
 
 /** A config file that does not parse, or holds the entry in a form this does not edit. */
@@ -1685,6 +1707,12 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `Crush reads it when it starts: start crush again (any folder: the server starts in the folder Crush runs in); its sidebar lists ${SERVER_NAME} under MCPs, and Toggle MCPs in its command palette turns it off and on.`,
         "Crush is a terminal and draws no MCP Apps views, so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
       ].join('\n');
+    case 'kimi':
+      return [
+        "That is Kimi CLI's MCP file: it applies to every project (Baton is not tied to one).",
+        `Kimi CLI reads it when a session starts: start kimi (any folder: the server starts in Kimi CLI's work folder); \`kimi mcp list\` lists ${SERVER_NAME}, \`kimi mcp test ${SERVER_NAME}\` tries it, /mcp shows it in a session.`,
+        "Kimi CLI draws no MCP Apps views (its terminal, kimi web, editors over ACP), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
+      ].join('\n');
     case 'copilot':
       return [
         'Start copilot (any folder: the server starts in the folder you run it in); `/mcp` lists the servers, `/mcp reload` picks up a change in a running session.',
@@ -1704,7 +1732,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {

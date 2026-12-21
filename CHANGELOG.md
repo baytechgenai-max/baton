@@ -46,6 +46,16 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   crush` writes the brief to `CRUSH.local.md`, a context file Crush reads when it starts (`.baton/handoff.md` when you
   have your own), kept out of git. `baton mcp-config --client crush [--write|--remove]` edits Crush's global
   `crush.json` (`"mcp"`, `{ type: "stdio", command, args }`, `$`, backquotes and backslashes escaped for its expansion).
+- Kimi CLI, both ways: `baton handoff --from-session` also reads Kimi CLI's sessions (the wire log
+  `~/.kimi/sessions/<MD5 of the folder>/<id>/wire.jsonl`, `$KIMI_SHARE_DIR` replacing `~/.kimi`, `BATON_KIMI_DIR` replacing
+  both; folders inside the checkout through `kimi.json`; background sub-agents' own logs read with the session, foreground
+  ones once; `/fork` and `/undo` copies skipped; source MoonshotAI/kimi-cli 1.52.0, 9ab1286, Kimi CLI not run): the
+  `SetTodoList` list as the plan, `WriteFile` / `StrReplaceFile` once not an error, commands with `Shell`'s exit code
+  (background runs from their task notification or `TaskOutput` report) or "outcome not recorded by Kimi CLI",
+  unanswered `AskUserQuestion` calls and a last question. Published as `<user>/kimi`. `baton resume --agent kimi` writes
+  the brief to `.kimi/AGENTS.md`, read with the AGENTS.md files when a Kimi CLI session starts (`.baton/handoff.md` when
+  you have your own), kept out of git. `baton mcp-config --client kimi [--write|--remove]` edits `~/.kimi/mcp.json`
+  (`$KIMI_SHARE_DIR/mcp.json`), `"mcpServers"` `{ command, args }`, plain JSON. Kimi CLI draws no MCP Apps views.
 - Briefs after a stranger's QA: files a session's successful shell commands wrote (`sed -i`, `perl -i`, `> file`, `tee`, `touch`, `cp` / `mv` targets, `rm`; read from the command line) are listed as "changed by a command", and other uncommitted files in the working tree apart as not traced to the session (`files_untraced`); the preview's heading states the session's own times, as the brief does (not when its file was last written); without `--yes` and without a terminal, the brief is also kept in `.git/baton/review.md` to read; `baton resume` run by a person adds one line saying how to give the AGENTS.md / CLAUDE.md block to the agent.
 - An Agent Skill (`skills/baton/SKILL.md`).
 

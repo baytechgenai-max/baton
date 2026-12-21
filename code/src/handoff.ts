@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, KIMI_CONTEXT, KIMI_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
@@ -313,6 +313,8 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * sets `KILO=1` (and `OPENCODE=1`, as the OpenCode it forks does); Roo Code sets `ROO_ACTIVE=true` in its terminals;
  * Qwen Code sets `QWEN_CODE=1` for the commands its shell tool runs (v0.30.9 `services/shellExecutionService.ts`); Crush
  * sets `CRUSH=1`, `AGENT=crush` and `AI_AGENT=crush` in every shell it starts (v1.1.0 `internal/shell/shell.go`).
+ * Kimi CLI sets nothing of its own in its shells' environment (1.52.0 `utils/subprocess_env.py`): `baton resume
+ * --agent kimi` names it.
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
@@ -353,6 +355,11 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // Crush reads its context files when it starts (v1.1.0 `internal/agent/prompt/prompt.go`, built with the agent); a running Crush does not read them again.
     if (callingAgent(env) === 'crush') return `The brief is in Crush's context files now (${CRUSH_LOCAL}, or the file named above): Crush reads them when it starts, so read the file now, or start Crush again in this folder.`;
     return `Next: start Crush (crush) at the top of this repository (it reads context files only from the folder it starts in): when the line above says ${CRUSH_LOCAL}, Crush has the brief with its context files. Otherwise tell Crush "read ${CRUSH_FALLBACK}" in your first message. Delete the file once the work is picked up.`;
+  }
+  if (format === 'kimi') {
+    // Kimi CLI reads its AGENTS.md files into the system prompt when a session starts; one resumed (--continue,
+    // --session) keeps the system prompt it began with (1.52.0 `app.py`), and Kimi CLI sets nothing that tells it ran this.
+    return `Next: start a new Kimi CLI session (kimi) in this repository (a session resumed with --continue or --session keeps the system prompt it began with): when the line above says ${KIMI_CONTEXT}, the new session has the brief with its AGENTS.md files. Otherwise tell Kimi CLI "read ${KIMI_FALLBACK}" in your first message. Inside a Kimi CLI session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
   }
   if (format === 'opencode') {
     if (callingAgent(env) === 'opencode') return 'The brief is in OpenCode\'s instructions now: AGENTS.md is read again with your next message; a file named in opencode.json is read once OpenCode starts again.';
@@ -1025,6 +1032,74 @@ export async function writeCrushContext(repoDir: string, text: string): Promise<
     return { file, via: 'file', excluded: await excludeFromGit(repo, CRUSH_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${CRUSH_LOCAL} that Baton did not write (or git tracks it) and a ${CRUSH_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
+}
+
+export interface KimiContextResult {
+  /** The file the brief is in ({@link KIMI_CONTEXT}, or {@link KIMI_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** `agents`: `.kimi/AGENTS.md`, read into the system prompt when a session starts; `file`: a plain file Kimi CLI is told to read. */
+  via: 'agents' | 'file';
+  /** The repository's own AGENTS.md at the top (Kimi CLI reads it too), left as it is. */
+  beside: string[];
+  /** Kimi CLI reads at most 32 KiB of AGENTS.md files in all: with the repository's at the top, the end of the brief may be cut. */
+  cut: boolean;
+}
+
+/** Kimi CLI's cap on the AGENTS.md files it reads, in bytes (1.52.0 `soul/agent.py` `_AGENTS_MD_MAX_BYTES`). */
+const KIMI_AGENTS_MAX = 32 * 1024;
+
+/**
+ * Write the brief, in the Kimi CLI format, where Kimi CLI reads project context, and keep it out of git (`info/exclude`,
+ * as for the other agents). Kimi CLI (1.52.0 `soul/agent.py` `load_agents_md`) reads `.kimi/AGENTS.md` and `AGENTS.md`
+ * (or `agents.md`) in each folder from the repository's top down to the one it starts in:
+ * - no `.kimi/AGENTS.md` of the person's (none, or one Baton wrote: {@link HANDOFF_MARK} in its first lines): the brief
+ *   is that file, read beside the repository's AGENTS.md, which stays as it is;
+ * - the person's own (any letter case of the folder or the file, as a case-insensitive disk would read it):
+ *   {@link KIMI_FALLBACK}, a plain file; the caller says how to have Kimi CLI read it.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the
+ * brief is printed).
+ */
+export async function writeKimiContext(repoDir: string, text: string): Promise<KimiContextResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for Kimi CLI (never committed)';
+  const names = await readdir(repo).catch(() => [] as string[]);
+  // AGENTS.md and agents.md are one or the other for Kimi CLI (the upper case wins).
+  const top = ['AGENTS.md', 'agents.md'].find((n) => names.includes(n));
+  const topText = top ? await readFile(path.join(repo, top), 'utf8').catch(() => undefined) : undefined;
+  const beside = top && topText !== undefined && !ours(topText) ? [top] : [];
+  // `.kimi/AGENTS.md` in any letter case: on a case-insensitive disk Kimi CLI reads any of them.
+  const locals: string[] = [];
+  for (const d of names.filter((n) => n.toLowerCase() === '.kimi')) {
+    for (const f of await readdir(path.join(repo, d)).catch(() => [] as string[])) if (f.toLowerCase() === 'agents.md') locals.push(`${d}/${f}`);
+  }
+  let free = !(await tracked(repo, KIMI_CONTEXT));
+  for (const rel of locals) {
+    const existing = await readFile(path.join(repo, ...rel.split('/')), 'utf8').catch(() => undefined);
+    if ((existing !== undefined && !ours(existing)) || (await tracked(repo, rel))) free = false;
+  }
+  if (free) {
+    // Where a file of another letter case is ours already, it is the one rewritten (a case-insensitive disk has one file).
+    const rel = locals[0] ?? KIMI_CONTEXT;
+    const file = path.join(repo, ...rel.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    // Kimi CLI's budget, as it counts it: each file's trimmed text, a `<!-- From: <path> -->` line, a blank line between.
+    const size = (p: string, t: string): number => Buffer.byteLength(`<!-- From: ${p} -->\n`) + Buffer.byteLength(t.trim());
+    const cut = topText !== undefined && size(file, body) + size(path.join(repo, top!), topText) + 2 > KIMI_AGENTS_MAX;
+    return { file, via: 'agents', excluded: await excludeFromGit(repo, rel, why), beside, cut };
+  }
+  const existing = await readFile(path.join(repo, ...KIMI_FALLBACK.split('/')), 'utf8').catch(() => undefined);
+  if ((existing === undefined || ours(existing)) && !(await tracked(repo, KIMI_FALLBACK))) {
+    const file = path.join(repo, ...KIMI_FALLBACK.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'file', excluded: await excludeFromGit(repo, KIMI_FALLBACK, why), beside, cut: false };
+  }
+  throw new Error(`This repository has a ${KIMI_CONTEXT} that Baton did not write (or git tracks it) and a ${KIMI_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface AiderHandoffResult {

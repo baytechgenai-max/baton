@@ -156,6 +156,12 @@ function fixture(client: Client, stale: boolean): { text: string; keep: string[]
         text: `{\n  "$schema": "https://charm.land/crush.json",\n  "options": { "debug": false },\n  "mcp": {\n    "other": { "type": "stdio", "command": "other-server", "args": ["--flag"], "timeout": 30 }${stale ? `,\n    "baton": { "type": "stdio", "command": "node", "args": [${old}] }` : ''}\n  }\n}\n`,
         keep: ['  "$schema": "https://charm.land/crush.json",', '  "options": { "debug": false },', '    "other": { "type": "stdio", "command": "other-server", "args": ["--flag"], "timeout": 30 }'],
       };
+    case 'kimi':
+      // Kimi CLI's mcp.json as `kimi mcp add` writes it (json.dumps, indent 2, non-ASCII kept, no newline at the end): plain JSON.
+      return {
+        text: `{\n  "mcpServers": {\n    "other": {\n      "command": "other-server",\n      "args": [\n        "--flag"\n      ],\n      "env": {\n        "NAME": "café"\n      }\n    }${stale ? `,\n    "baton": {\n      "command": "node",\n      "args": [${old}]\n    }` : ''}\n  }\n}`,
+        keep: ['      "command": "other-server",', '        "NAME": "café"'],
+      };
     case 'vscode':
     case 'cursor':
     case 'copilot':
@@ -330,6 +336,15 @@ test('the files are where each client reads them, inside the temporary HOME, APP
   assert.equal(configFile('crush', mac, { home: '/h', env: {}, global: true }), path.posix.join('/h', '.config', 'crush', 'crush.json'), 'one file for every project');
   assert.equal(configFile('crush', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.config', 'crush', 'crush.json'));
   assert.equal(configFile('crush', win, { home: 'C:\\Users\\u', env: { CRUSH_GLOBAL_CONFIG: 'D:\\cc' } }), path.win32.join('D:\\cc', 'crush.json'));
+  // Kimi CLI: <share>/mcp.json, <share> being $KIMI_SHARE_DIR as given (no ~; relative from the project) or ~/.kimi; one file for every project.
+  assert.equal(configFile('kimi', mac, { home: '/h', env: {} }), path.posix.join('/h', '.kimi', 'mcp.json'));
+  assert.equal(configFile('kimi', linux, { home: '/h', env: { KIMI_SHARE_DIR: '/k' } }), path.posix.join('/k', 'mcp.json'));
+  assert.equal(configFile('kimi', linux, { home: '/h', env: { KIMI_SHARE_DIR: 'rel/k' } }), path.posix.join('/p', 'rel', 'k', 'mcp.json'));
+  assert.equal(configFile('kimi', mac, { home: '/h', env: { KIMI_SHARE_DIR: '~/k' } }), path.posix.join('/p', '~', 'k', 'mcp.json'), 'no ~ expansion');
+  assert.equal(configFile('kimi', mac, { home: '/h', env: {}, global: true }), path.posix.join('/h', '.kimi', 'mcp.json'), 'one file for every project');
+  assert.equal(configFile('kimi', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.kimi', 'mcp.json'));
+  assert.equal(configFile('kimi', win, { home: 'C:\\Users\\u', env: { KIMI_SHARE_DIR: 'D:\\k' } }), path.win32.join('D:\\k', 'mcp.json'));
+  assert.equal(configFile('kimi', win, { home: 'C:\\Users\\u', env: { KIMI_SHARE_DIR: 'k' } }), path.win32.join('C:\\p', 'k', 'mcp.json'));
   // Qwen Code: ~/.qwen/settings.json; QWEN_HOME replaces ~/.qwen itself (~ is the home folder, a relative one is from the project).
   assert.equal(configFile('qwen', mac, opts), path.posix.join('/h', '.qwen', 'settings.json'));
   assert.equal(configFile('qwen', linux, { ...opts, env: { QWEN_HOME: '/q' } }), path.posix.join('/q', 'settings.json'));
@@ -385,6 +400,8 @@ test('the entries: the printed server and agent; an absolute Node for the deskto
   assert.deepEqual(entryFor('qwen', input), { command: 'node', args });
   // Crush: typed stdio under "mcp"; a terminal agent, so `node`; $, backquotes and backslashes before them escaped for its expansion.
   assert.deepEqual(entryFor('crush', input), { type: 'stdio', command: 'node', args });
+  // Kimi CLI: { command, args } as `kimi mcp add --transport stdio` writes it; a terminal agent, so `node`.
+  assert.deepEqual(entryFor('kimi', input), { command: 'node', args });
   assert.deepEqual(entryFor('crush', { ...input, mcp: '/c/$HOME/co`de/mcp.js' }), { type: 'stdio', command: 'node', args: ['/c/\\$HOME/co\\`de/mcp.js', '--agent', 'x'] });
   assert.deepEqual(entryFor('opencode', input), { type: 'local', command: ['/n/bin/node', ...args], enabled: true });
   // Copilot CLI: its own type word, all tools, a terminal agent so `node` (its token is never in it).
@@ -1497,6 +1514,7 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['goose', []],
     ['qwen', []],
     ['crush', []],
+    ['kimi', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // Goose's config.yaml must exist (its own first run makes it): a minimal one, as `goose configure` leaves it.
   const goose = configFile('goose', { platform: process.platform, project: c.project }, { home: c.home, env: c.env });
@@ -1528,6 +1546,12 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     assert.equal(oc.command[0], process.execPath, 'OpenCode gets this Node by its absolute path');
     assert.deepEqual(oc.command.slice(2), ['--agent', 'opencode']);
   }
+  // Kimi CLI's one file, <home>/.kimi/mcp.json: plain JSON (Kimi CLI reads it with json.loads), { command, args }.
+  const kimiText = readFileSync(path.join(c.home, '.kimi', 'mcp.json'), 'utf8');
+  assert.ok(!/\/\/|\/\*|,\s*[}\]]/.test(kimiText), 'no comments, no trailing commas');
+  const kimiEntry = (JSON.parse(kimiText) as { mcpServers: { baton: Record<string, unknown> } }).mcpServers.baton;
+  assert.deepEqual(Object.keys(kimiEntry).sort(), ['args', 'command']);
+  assert.deepEqual((kimiEntry.args as string[]).slice(1), ['--agent', 'kimi'], 'the label matches the handoff label <user>/kimi');
   const copilot = (JSON.parse(readFileSync(path.join(c.home, '.copilot', 'mcp-config.json'), 'utf8')) as { mcpServers: { baton: { type: string; command: string; args: string[]; tools: string[] } } }).mcpServers.baton;
   assert.equal(copilot.type, 'local');
   assert.deepEqual(copilot.tools, ['*']);
@@ -1603,7 +1627,7 @@ test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --
 
 test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
   const c = cliSandbox();
-  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi'].map((client) => baton(c, ['mcp-config', '--client', client])));
   const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
   const args = (agent: string) => [mcp, '--agent', agent];
   // Byte for byte what mcp-config printed before --write existed.
@@ -1644,7 +1668,10 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.equal(crush.code, 0, crush.stderr);
   assert.deepEqual(JSON.parse(crush.stdout), { mcp: { baton: { type: 'stdio', command: 'node', args: args('crush').map(crushLiteral) } } });
   assert.match(crush.stderr, /Merge this into "mcp" in .*crush[\\/]crush\.json .*plain JSON.*mcp add baton --command node --args '.*' --args '--agent' --args 'crush'; or run this again with --write\. Crush answers in text: the gallery is a link\./);
-  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  assert.equal(kimi.code, 0, kimi.stderr);
+  assert.deepEqual(JSON.parse(kimi.stdout), { mcpServers: { baton: { command: 'node', args: args('kimi') } } });
+  assert.match(kimi.stderr, /Merge this into "mcpServers" in .*\.kimi[\\/]mcp\.json .*plain JSON.*kimi mcp add --transport stdio baton -- node .* --agent kimi; or run this again with --write\. Kimi CLI answers in text: the gallery is a link\./);
+  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.deepEqual(readdirSync(c.project), []);
 });
 

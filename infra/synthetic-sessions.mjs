@@ -1,6 +1,6 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code and Crush ones further down), written where those agents keep them (under a
+// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush and Kimi CLI ones further down), written where those agents keep them (under a
 // sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
 // BATON_CLINE_DIR, BATON_ROO_DIR and BATON_KILO_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
 // opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts, aider-fixtures.ts and roo-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
@@ -8,6 +8,7 @@
 //
 // Used by infra/try-handoff.mjs (`npm run try`) and infra/export-demo.mjs (`npm run demo:static`).
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdir, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -795,4 +796,44 @@ export async function writeCrushSession(dataDir, cwd) {
     ].join('\n'),
   );
   return db;
+}
+
+/**
+ * A short Kimi CLI session for `cwd` under `kimiDir` (BATON_KIMI_DIR here, standing in for ~/.kimi; Kimi CLI keeps
+ * `sessions/<MD5 of the folder>/<id>/wire.jsonl` and names the folder in `kimi.json`), as Kimi CLI 1.52.0's wire recorder
+ * writes it (see code/test/kimi-fixtures.ts): a metadata line, then `{ timestamp, message: { type, payload } }` records.
+ * A to-do list (SetTodoList), an edit of greet.js with its diff block, two runs of test.js (one fails with exit 1), a
+ * run in the background nobody looked at, and a question in the last message.
+ */
+export async function writeKimiSession(kimiDir, cwd) {
+  const id = '4b7e2a91-5c3d-4e8f-9a06-3d2c1b0e9f84';
+  const start = Date.now() / 1000 - 600;
+  let n = 0;
+  const lines = [{ type: 'metadata', protocol_version: '1.10' }];
+  const add = (type, payload) => lines.push({ timestamp: start + ++n * 5, message: { type, payload } });
+  const call = (id, name, args) => add('ToolCall', { type: 'function', id, function: { name, arguments: JSON.stringify(args) }, extras: null });
+  const result = (id, is_error, message, display = [], output = '') => add('ToolResult', { tool_call_id: id, return_value: { is_error, output, message, display, extras: null } });
+  add('TurnBegin', { user_input: 'Make greet() ignore spaces around GREETING.' });
+  add('StepBegin', { n: 1 });
+  call('c1', 'SetTodoList', { todos: [{ title: 'trim GREETING in greet.js', status: 'done' }, { title: 'make test.js pass with spaces', status: 'in_progress' }] });
+  result('c1', false, 'Todo list updated', [{ type: 'todo', items: [] }], 'Todo list updated');
+  call('c2', 'StrReplaceFile', { path: path.join(cwd, 'greet.js'), edit: { old: 'process.env.GREETING', new: 'process.env.GREETING.trim()', replace_all: false } });
+  result('c2', false, 'File successfully edited. Applied 1 edit(s) with 1 total replacement(s).', [{ type: 'diff', path: path.join(cwd, 'greet.js'), old_text: 'process.env.GREETING', new_text: 'process.env.GREETING.trim()', old_start: 1, new_start: 1, is_summary: false }]);
+  call('c3', 'Shell', { command: 'GREETING=hi node test.js', timeout: 60 });
+  result('c3', false, 'Command executed successfully.');
+  call('c4', 'Shell', { command: "GREETING=' hi ' node test.js", timeout: 60 });
+  result('c4', true, 'Command failed with exit code: 1.', [{ type: 'brief', text: 'Failed with exit code: 1' }]);
+  call('c5', 'Shell', { command: 'npm run e2e', timeout: 600, run_in_background: true, description: 'e2e' });
+  result('c5', false, 'Background task started.', [], 'task_id: bash-5e0c7a21\nkind: bash\nstatus: starting\ndescription: e2e\ncommand: npm run e2e');
+  add('StepBegin', { n: 2 });
+  add('ContentPart', { type: 'text', text: 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?' });
+  add('TurnEnd', {});
+  const folder = createHash('md5').update(cwd, 'utf8').digest('hex');
+  const dir = path.join(kimiDir, 'sessions', folder, id);
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, 'wire.jsonl');
+  await writeFile(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  await writeFile(path.join(dir, 'state.json'), JSON.stringify({ version: 1, custom_title: null, title_generated: false, wire_mtime: null, todos: [] }, undefined, 2));
+  await writeFile(path.join(kimiDir, 'kimi.json'), JSON.stringify({ work_dirs: [{ path: cwd, kaos: 'local', last_session_id: id }] }, undefined, 2));
+  return file;
 }
