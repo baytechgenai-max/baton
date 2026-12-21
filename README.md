@@ -207,6 +207,7 @@ baton mcp-config --client copilot --write         # GitHub Copilot CLI: ~/.copil
 baton mcp-config --client cline --write           # Cline: cline_mcp_settings.json (4.x: ~/.cline/data/settings/; --editor code|insiders|vscodium|cursor|windsurf|shared picks the file; plain JSON, its chat draws no gallery)
 baton mcp-config --client roo --write            # Roo Code: .roo/mcp.json in this folder; --global: mcp_settings.json in an editor's rooveterinaryinc.roo-cline storage (--editor code|insiders|vscodium|cursor|windsurf); plain JSON, its chat draws no gallery
 baton mcp-config --client kilo --write           # Kilo Code (an OpenCode fork): kilo.json in this folder (or the .kilo/ / .kilocode/ / kilo.jsonc file it has); --global: ~/.config/kilo/kilo.json ($KILO_CONFIG_DIR); its chat draws no gallery
+baton mcp-config --client zed --write            # Zed: the project's .zed/settings.json ("context_servers", the flat { command, args } entry); --global: Zed's own settings.json (~/.config/zed, $XDG_CONFIG_HOME/zed, %APPDATA%\Zed); comments and trailing commas kept; Zed starts a project's server only in a trusted worktree; its chat draws no gallery
 baton mcp-config --client vscode --write --vscode-file root   # vscode: the project's .mcp.json instead of .vscode/mcp.json
 baton mcp-config --client vscode --remove          # take it out again
 ```

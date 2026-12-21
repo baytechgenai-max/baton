@@ -122,7 +122,7 @@ function servers(client: Client, text: string): Record<string, unknown> {
     return out;
   }
   const parsed = JSON.parse(blankTrailingCommas(blankJsonComments(text))) as Record<string, Record<string, unknown>>;
-  return parsed[client === 'vscode' ? 'servers' : client === 'opencode' || client === 'kilo' ? 'mcp' : 'mcpServers'] ?? {};
+  return parsed[client === 'vscode' ? 'servers' : client === 'opencode' || client === 'kilo' ? 'mcp' : client === 'zed' ? 'context_servers' : 'mcpServers'] ?? {};
 }
 
 /** A file with another server, comments where the client allows them, odd indentation, and optionally a stale baton entry. */
@@ -140,6 +140,12 @@ function fixture(client: Client, stale: boolean): { text: string; keep: string[]
       return {
         text: `{\n    "$schema": "https://opencode.ai/config.json",\n    // kept: a comment at the top\n    "mcp": {\n        "other": { "type": "local", "command": ["other-server", "--flag"], }, /* kept: inline */\n${stale ? `        "baton": { "type": "local", "command": ["node", ${old}], "enabled": true },\n` : ''}    },\n}\n`,
         keep: ['    // kept: a comment at the top', '    "$schema": "https://opencode.ai/config.json",', '        "other": { "type": "local", "command": ["other-server", "--flag"], }, /* kept: inline */\n'],
+      };
+    case 'zed':
+      // Zed's settings are JSONC: comments and trailing commas, the flat { command, args } entry.
+      return {
+        text: `// Zed settings\n{\n  "theme": "One Dark",\n  "context_servers": {\n    "other": {\n      "command": "other-server",\n      "args": ["--flag"],\n    }, // kept: after the other server\n${stale ? `    "baton": { "command": "node", "args": [${old}] },\n` : ''}  },\n  "agent": { "default_model": { "provider": "anthropic", "model": "claude-sonnet-4" } },\n}\n`,
+        keep: ['// Zed settings', '  "theme": "One Dark",', '      "args": ["--flag"],\n    }, // kept: after the other server\n', '  "agent": { "default_model": { "provider": "anthropic", "model": "claude-sonnet-4" } },\n}\n'],
       };
     case 'vscode':
     case 'cursor':
@@ -901,6 +907,92 @@ test('kilo substitutes {env:NAME} and {file:path} in its config: a path with eit
   }
 });
 
+test('zed: the project\'s .zed/settings.json, or the user file: ~/.config/zed on macOS and Linux, $XDG_CONFIG_HOME/zed on Linux, %APPDATA%\\Zed on Windows', () => {
+  const posix = { platform: 'linux' as const, project: '/p' };
+  const win = { platform: 'win32' as const, project: 'C:\\p' };
+  const options = { home: '/home/ana', env: {} };
+  assert.equal(configFile('zed', posix, options), '/p/.zed/settings.json');
+  assert.equal(configFile('zed', posix, { ...options, global: true }), '/home/ana/.config/zed/settings.json');
+  assert.equal(configFile('zed', { ...posix, platform: 'darwin' }, { home: '/Users/ana', env: { XDG_CONFIG_HOME: '/srv/xdg' }, global: true }), '/Users/ana/.config/zed/settings.json', 'macOS ignores XDG_CONFIG_HOME');
+  assert.equal(configFile('zed', posix, { home: '/home/ana', env: { XDG_CONFIG_HOME: '/srv/xdg' }, global: true }), '/srv/xdg/zed/settings.json');
+  assert.equal(configFile('zed', posix, { home: '/home/ana', env: { XDG_CONFIG_HOME: 'rel', FLATPAK_XDG_CONFIG_HOME: '' }, global: true }), '/home/ana/.config/zed/settings.json', 'a relative XDG_CONFIG_HOME is ignored');
+  assert.equal(configFile('zed', posix, { home: '/home/ana', env: { XDG_CONFIG_HOME: '/srv/xdg', FLATPAK_XDG_CONFIG_HOME: '/flat/config' }, global: true }), '/flat/config/zed/settings.json');
+  assert.equal(configFile('zed', win, { home: 'C:\\Users\\Ana Li', env: { APPDATA: 'D:\\Roaming' }, global: true }), 'D:\\Roaming\\Zed\\settings.json');
+  assert.equal(configFile('zed', win, { home: 'C:\\Users\\Ana Li', env: {}, global: true }), 'C:\\Users\\Ana Li\\AppData\\Roaming\\Zed\\settings.json');
+  assert.equal(configFile('zed', win, { home: 'C:\\Users\\Ana Li', env: {} }), 'C:\\p\\.zed\\settings.json');
+});
+
+test('zed: the entry is the flat { command, args } with this Node by its absolute path and the label zed; no type, no --root, the token is never in it', () => {
+  const input: ConnectInput = { mcp: '/c/code/dist/mcp.js', agent: 'zed', node: 'node', nodeAbsolute: '/n/bin/node', project: '/p', platform: 'darwin' };
+  assert.deepEqual(entryFor('zed', input), { command: '/n/bin/node', args: ['/c/code/dist/mcp.js', '--agent', 'zed'] });
+  assert.ok(!JSON.stringify(entryFor('zed', input)).includes('bt_'));
+});
+
+test("zed: the project's .zed/settings.json; the reply says to trust the worktree, that the gallery does not draw, and how to check; the entry has no token", async () => {
+  const s = sandbox('zed');
+  const file = fileOf(s, 'zed');
+  assert.equal(file, path.join(s.project, '.zed', 'settings.json'));
+  const { code, out } = await run(s, 'zed', 'write');
+  assert.equal(code, 0, out);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { context_servers: { baton: entryFor('zed', s.input) } });
+  assert.deepEqual((servers('zed', readFileSync(file, 'utf8')).baton as { args: string[] }).args.slice(1), ['--agent', 'zed']);
+  assert.ok(!/bt_|token/i.test(readFileSync(file, 'utf8')), 'no token in the file');
+  assert.match(out, /The entry holds no token/);
+  assert.match(out, /as agent "zed"/);
+  assert.match(out, /trusted/);
+  assert.match(out, /MCP Servers/);
+  assert.match(out, /does not draw MCP Apps views/);
+  assert.match(out, /the tools still answer in text/);
+  // Nothing else was written: no user settings, no other project file.
+  assert.deepEqual(readdirSync(path.join(s.project, '.zed')), ['settings.json']);
+  assert.ok(!existsSync(fileOf(s, 'zed', true)), 'no user file was made');
+});
+
+test("zed --global: Zed's own settings.json, the same entry; the project file is not made", async () => {
+  const s = sandbox('zed');
+  const folder = process.platform === 'win32' ? path.join(s.env.APPDATA, 'Zed') : process.platform === 'darwin' ? path.join(s.home, '.config', 'zed') : path.join(s.env.XDG_CONFIG_HOME, 'zed');
+  const user = fileOf(s, 'zed', true);
+  assert.equal(user, path.join(folder, 'settings.json'));
+  const { code, out } = await run(s, 'zed', 'write', { global: true });
+  assert.equal(code, 0, out);
+  assert.deepEqual(JSON.parse(readFileSync(user, 'utf8')), { context_servers: { baton: entryFor('zed', s.input) } });
+  assert.ok(!existsSync(fileOf(s, 'zed')), 'the project file was not made');
+  assert.match(out, /applies to every project/);
+  assert.equal((await run(s, 'zed', 'remove', { global: true })).code, 0);
+  assert.deepEqual(JSON.parse(readFileSync(user, 'utf8')), { context_servers: {} });
+});
+
+test("zed: an entry in the older nested shape is replaced; the user's enabled, remote and timeout stay; the same entry is \"nothing to change\"", async () => {
+  const s = sandbox('zed');
+  const file = fileOf(s, 'zed');
+  const flat = entryFor('zed', s.input);
+  // Nested command with `source`, as Zed wrote it before its own migration.
+  put(file, '{\n  // mine\n  "context_servers": {\n    "baton": { "source": "custom", "command": { "path": "node", "args": ["/old/mcp.js"] } }\n  }\n}\n');
+  let r = await run(s, 'zed', 'write');
+  assert.equal(r.code, 0, r.out);
+  assert.ok(readFileSync(file, 'utf8').includes('// mine'));
+  assert.deepEqual(servers('zed', readFileSync(file, 'utf8')).baton, flat);
+  // Switched off in Zed's MCP Servers screen, with a timeout: kept, and the same entry is nothing to change.
+  put(file, JSON.stringify({ context_servers: { baton: { ...flat, enabled: false, timeout: 120 } } }));
+  r = await run(s, 'zed', 'write');
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /nothing to change/);
+  put(file, JSON.stringify({ context_servers: { baton: { enabled: false, remote: true, timeout: 120, command: 'node', args: ['/old/mcp.js'] } } }));
+  r = await run(s, 'zed', 'write');
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(servers('zed', readFileSync(file, 'utf8')).baton, { ...flat, enabled: false, remote: true, timeout: 120 });
+});
+
+test("zed: a file with no context_servers gets one, the rest untouched; the keys of other tools are not Zed's", async () => {
+  const s = sandbox('zed');
+  const file = fileOf(s, 'zed');
+  put(file, '{\n  // theme\n  "theme": "One Light",\n  "mcpServers": { "not": "zed\'s" }\n}\n');
+  assert.equal((await run(s, 'zed', 'write')).code, 0);
+  const after = readFileSync(file, 'utf8');
+  assert.ok(after.includes('// theme'));
+  assert.deepEqual(JSON.parse(blankJsonComments(after)), { theme: 'One Light', mcpServers: { not: "zed's" }, context_servers: { baton: entryFor('zed', s.input) } });
+});
+
 test('edits are one splice: add then remove gives every file back byte for byte, comments in place', () => {
   const entry = { type: 'stdio' as const, command: '/n/bin/node', args: ['/c/code/dist/mcp.js', '--agent', 'vscode'] };
   const jsonc = [
@@ -1105,6 +1197,8 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['cline', []],
     ['roo', []],
     ['roo', ['--global']],
+    ['zed', []],
+    ['zed', ['--global']],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // One at a time: two clients' files may not be written together, but each run is one Node start-up.
   for (const [client, flags] of targets) {
@@ -1154,6 +1248,12 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     assert.equal(kilo.command[0], process.execPath, 'Kilo Code gets this Node by its absolute path');
     assert.deepEqual(kilo.command.slice(2), ['--agent', 'kilo'], 'the label matches the handoff label <user>/kilo');
   }
+  for (const file of [path.join(c.project, '.zed', 'settings.json'), configFile('zed', { platform: process.platform, project: c.project }, { home: c.home, env: c.env, global: true })]) {
+    const zed = (JSON.parse(readFileSync(file, 'utf8')) as { context_servers: { baton: { type?: string; command: string; args: string[] } } }).context_servers.baton;
+    assert.equal(zed.type, undefined, 'the flat entry has no type');
+    assert.equal(zed.command, process.execPath, 'Zed gets this Node by its absolute path');
+    assert.deepEqual(zed.args.slice(1), ['--agent', 'zed'], 'the label matches the handoff label <user>/zed');
+  }
   // --agent still names the label.
   const labelled = await baton(c, ['mcp-config', '--client', 'gemini', '--agent', 'gemini-work', '--write', '--yes']);
   assert.equal(labelled.code, 0, labelled.stdout);
@@ -1190,7 +1290,7 @@ test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --
 
 test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
   const c = cliSandbox();
-  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed'].map((client) => baton(c, ['mcp-config', '--client', client])));
   const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
   const args = (agent: string) => [mcp, '--agent', agent];
   // Byte for byte what mcp-config printed before --write existed.
@@ -1217,7 +1317,9 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.match(roo.stderr, /\.roo[\\/]mcp\.json .*mcp_settings\.json in Roo's storage.*--write --global.*Roo Code's chat does not draw Baton's gallery/);
   assert.deepEqual(JSON.parse(kilo.stdout), { mcp: { baton: { type: 'local', command: [process.execPath, ...args('kilo')], enabled: true } } });
   assert.match(kilo.stderr, /kilo\.json .*--write \[--global\]\. Kilo Code does not draw Baton's gallery: the tools answer in text\./);
-  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  assert.deepEqual(JSON.parse(zed.stdout), { context_servers: { baton: { command: process.execPath, args: args('zed') } } });
+  assert.match(zed.stderr, /\.zed[\\/]settings\.json .*--write --global.*Zed starts a project's server only in a trusted worktree\. Zed does not draw Baton's gallery: the tools answer in text\./);
+  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.deepEqual(readdirSync(c.project), []);
 });
 

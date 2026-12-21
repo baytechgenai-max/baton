@@ -130,7 +130,7 @@ test('join says what is already waiting and the command that picks each up', asy
   assert.match(joined.stdout, /handoff\/feat\/x v1 from alice\/cli@a1 to carol: "continue feat\/x"/);
   assert.match(joined.stdout, /run {2}baton resume handoff\/feat\/x/);
   assert.match(joined.stdout, /baton pull docs\/review\.md {4}then {2}baton ack art_/);
-  assert.match(joined.stdout, /Connect your agent to this space: {2}baton mcp-config --client claude-code --write {3}\(or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo\)/);
+  assert.match(joined.stdout, /Connect your agent to this space: {2}baton mcp-config --client claude-code --write {3}\(or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed\)/);
   // The same, for scripts.
   const json = JSON.parse((await baton('carol2.json', ['join', invite, '--user', 'carol', '--json'])).stdout);
   assert.equal(json.inbox.total, 3);
