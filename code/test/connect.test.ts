@@ -152,7 +152,8 @@ function fixture(client: Client, stale: boolean): { text: string; keep: string[]
     case 'vscode':
     case 'cursor':
     case 'copilot':
-    case 'gemini': {
+    case 'gemini':
+    case 'qwen': {
       const key = client === 'vscode' ? 'servers' : 'mcpServers';
       return {
         text: `{\n    // kept: a comment at the top\n    "theme": "dark",\n    "${key}": {\n        "other": { "command": "other-server", "args": ["--flag"] } /* kept: inline */${stale ? `,\n        "baton": { "command": "node", "args": [${old}] }` : ''}\n    }\n}\n`,
@@ -315,6 +316,16 @@ test('the files are where each client reads them, inside the temporary HOME, APP
   assert.equal(configFile('copilot', win, { home: 'C:\\Users\\u', env: { COPILOT_HOME: 'D:\\cp' } }), 'D:\\cp\\mcp-config.json');
   assert.equal(configFile('gemini', mac, opts), '/h/.gemini/settings.json');
   assert.equal(configFile('gemini', mac, { ...opts, env: { GEMINI_CLI_HOME: '/g' } }), '/g/.gemini/settings.json');
+  // Qwen Code: ~/.qwen/settings.json; QWEN_HOME replaces ~/.qwen itself (~ is the home folder, a relative one is from the project).
+  assert.equal(configFile('qwen', mac, opts), path.posix.join('/h', '.qwen', 'settings.json'));
+  assert.equal(configFile('qwen', linux, { ...opts, env: { QWEN_HOME: '/q' } }), path.posix.join('/q', 'settings.json'));
+  assert.equal(configFile('qwen', mac, { ...opts, env: { QWEN_HOME: '~/qh' } }), path.posix.join('/h', 'qh', 'settings.json'));
+  assert.equal(configFile('qwen', mac, { ...opts, env: { QWEN_HOME: 'rel/q' } }), path.posix.join('/p', 'rel', 'q', 'settings.json'));
+  assert.equal(configFile('qwen', mac, { ...opts, global: true }), path.posix.join('/h', '.qwen', 'settings.json'), 'one file for every project');
+  assert.equal(configFile('qwen', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.qwen', 'settings.json'));
+  assert.equal(configFile('qwen', win, { home: 'C:\\Users\\u', env: { QWEN_HOME: 'D:\\qh' } }), path.win32.join('D:\\qh', 'settings.json'));
+  assert.equal(configFile('qwen', win, { home: 'C:\\Users\\u', env: { QWEN_HOME: '~\\qh' } }), path.win32.join('C:\\Users\\u', 'qh', 'settings.json'));
+  assert.equal(configFile('qwen', win, { home: 'C:\\Users\\u', env: { QWEN_HOME: 'q' } }), path.win32.join('C:\\p', 'q', 'settings.json'));
   // OpenCode: like Cursor, the project's file, or with --global the XDG config folder (on every platform).
   assert.equal(configFile('opencode', mac, opts), '/p/opencode.json');
   assert.equal(configFile('opencode', mac, { ...opts, global: true }), '/h/.xdg/opencode/opencode.json');
@@ -346,6 +357,8 @@ test('the entries: the printed server and agent; an absolute Node for the deskto
   assert.deepEqual(entryFor('claude-code', input), { type: 'stdio', command: 'node', args });
   assert.deepEqual(entryFor('codex', input), { command: 'node', args });
   assert.deepEqual(entryFor('gemini', input), { command: 'node', args });
+  // Qwen Code: Gemini CLI's shape; a terminal agent, so `node`.
+  assert.deepEqual(entryFor('qwen', input), { command: 'node', args });
   assert.deepEqual(entryFor('opencode', input), { type: 'local', command: ['/n/bin/node', ...args], enabled: true });
   // Copilot CLI: its own type word, all tools, a terminal agent so `node` (its token is never in it).
   assert.deepEqual(entryFor('copilot', input), { type: 'local', command: 'node', args, tools: ['*'] });
@@ -1455,6 +1468,7 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['continue', []],
     ['continue', ['--global']],
     ['goose', []],
+    ['qwen', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // Goose's config.yaml must exist (its own first run makes it): a minimal one, as `goose configure` leaves it.
   const goose = configFile('goose', { platform: process.platform, project: c.project }, { home: c.home, env: c.env });
@@ -1561,7 +1575,7 @@ test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --
 
 test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
   const c = cliSandbox();
-  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen'].map((client) => baton(c, ['mcp-config', '--client', client])));
   const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
   const args = (agent: string) => [mcp, '--agent', agent];
   // Byte for byte what mcp-config printed before --write existed.
@@ -1596,7 +1610,10 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.equal(goose.code, 0, goose.stderr);
   assert.equal(goose.stdout, `extensions:\n  baton:\n    name: baton\n    type: stdio\n    enabled: true\n    description: ${JSON.stringify(GOOSE_DESCRIPTION)}\n    cmd: ${JSON.stringify(process.execPath)}\n    args: [${args('goose').map((a) => JSON.stringify(a)).join(', ')}]\n    timeout: 300\n`);
   assert.match(goose.stderr, /under "extensions:" in .*config\.yaml .*--write \(run goose configure once first\)\. Goose Desktop renders MCP Apps views/);
-  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  assert.equal(qwen.code, 0, qwen.stderr);
+  assert.deepEqual(JSON.parse(qwen.stdout), { mcpServers: { baton: { command: 'node', args: args('qwen') } } });
+  assert.match(qwen.stderr, /Merge this into "mcpServers" in .*\.qwen[\\/]settings\.json .*qwen mcp add --scope user baton node -- .*--write\. Qwen Code connects servers only in a folder you trust/);
+  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.deepEqual(readdirSync(c.project), []);
 });
 

@@ -13,6 +13,7 @@ import { findVscodeSessions, parseVscodeSession, readVscodeSession, vscodeChatFi
 import { findGooseSessions, gooseDatabaseFile, gooseLegacyHead, newestInDb, parseGooseSession, readGooseSession } from './goose-session.js';
 import { continueSessionFile, findContinueSessions, parseContinueSession, readContinueSession } from './continue-session.js';
 import { findZedSessions, parseZedSession, readZedSession, zedThreadsFile } from './zed-session.js';
+import { findQwenSessions, parseQwenSession, qwenSessionFile, readQwenSession } from './qwen-session.js';
 
 /**
  * Reading a coding agent's own session record, for a handoff brief.
@@ -72,11 +73,11 @@ import { findZedSessions, parseZedSession, readZedSession, zedThreadsFile } from
  * and its older one-object `.json` files (as listed at {@link GeminiSession}).
  */
 
-export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'cline' | 'aider' | 'roo' | 'kilo' | 'zed' | 'vscode' | 'goose' | 'continue';
+export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'cline' | 'aider' | 'roo' | 'kilo' | 'zed' | 'vscode' | 'goose' | 'continue' | 'qwen';
 
-export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini', 'opencode', 'copilot', 'cline', 'aider', 'roo', 'kilo', 'zed', 'vscode', 'goose', 'continue'];
+export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini', 'opencode', 'copilot', 'cline', 'aider', 'roo', 'kilo', 'zed', 'vscode', 'goose', 'continue', 'qwen'];
 
-export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI', cline: 'Cline', aider: 'Aider', roo: 'Roo Code', kilo: 'Kilo Code', zed: 'Zed', vscode: 'Copilot Chat in VS Code', goose: 'Goose', continue: 'Continue' };
+export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI', cline: 'Cline', aider: 'Aider', roo: 'Roo Code', kilo: 'Kilo Code', zed: 'Zed', vscode: 'Copilot Chat in VS Code', goose: 'Goose', continue: 'Continue', qwen: 'Qwen Code' };
 
 export type StepStatus = 'pending' | 'in_progress' | 'completed';
 
@@ -929,7 +930,11 @@ interface GeminiCall {
  * answers. Reasoning (`thoughts`), outputs and file contents are never kept.
  */
 export class GeminiSession {
-  readonly rec = emptyRecord('gemini');
+  readonly rec: SessionRecord;
+  /** The model's message type: `gemini`, or `qwen` in Qwen Code's files written before v0.4.0 (Gemini CLI's older format). */
+  private readonly model: string;
+  /** Edit tools: Gemini CLI's, and Qwen Code's `edit` too. */
+  private readonly edits: Set<string>;
   private readonly calls = new Map<string, GeminiCall>();
   /** Results sent back as `user` messages, by call id: used when the call itself kept none. */
   private readonly responses = new Map<string, string>();
@@ -938,7 +943,10 @@ export class GeminiSession {
   private lastAssistantText = '';
   private readonly promptIds = new Set<string>();
 
-  constructor(cwd?: string) {
+  constructor(cwd?: string, agent: 'gemini' | 'qwen' = 'gemini') {
+    this.rec = emptyRecord(agent);
+    this.model = agent;
+    this.edits = agent === 'qwen' ? new Set([...GEMINI_EDIT, 'edit']) : GEMINI_EDIT;
     if (cwd) this.rec.cwd = cwd;
   }
 
@@ -1018,7 +1026,7 @@ export class GeminiSession {
       this.lastAssistantText = '';
       return;
     }
-    if (m.type !== 'gemini') return;
+    if (m.type !== this.model) return;
     span(this.rec, at);
     const said = typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? (m.content as unknown[]).map((p) => str(obj(p).text) ?? '').join('') : '';
     // Its words, or, when it went on to call tools, what it said with them (often nothing).
@@ -1055,7 +1063,7 @@ export class GeminiSession {
     for (const [id, call] of this.calls) {
       rec.toolCalls++;
       const args = call.args;
-      if (GEMINI_EDIT.has(call.name)) {
+      if (this.edits.has(call.name)) {
         const p = str(args.file_path) ?? str(args.absolute_path) ?? str(args.path);
         // Refused, failed or cancelled: nothing was written. No status at all: the session ended first.
         if (!p || call.status === 'error' || call.status === 'cancelled' || call.status === undefined || !GEMINI_ENDED.has(call.status)) continue;
@@ -1089,6 +1097,13 @@ export class GeminiSession {
           return step && todo.status !== 'cancelled' ? [{ step, status: stepStatus(todo.status) }] : [];
         });
         rec.planTool = 'write_todos';
+      } else if (call.name === 'todo_write' && Array.isArray(args.todos) && call.status !== 'error' && call.status !== 'cancelled') {
+        // Qwen Code's to-do tool: { todos: [{ id, content, status }] }, the whole list each time.
+        rec.plan = (args.todos as unknown[]).flatMap((t) => {
+          const step = str(obj(t).content);
+          return step ? [{ step, status: stepStatus(obj(t).status) }] : [];
+        });
+        rec.planTool = 'todo_write';
       }
     }
     addCommandFiles(rec);
@@ -1122,6 +1137,8 @@ function parseGemini(text: string, cwd?: string): SessionRecord {
  */
 export function parseSession(agent: SessionAgent, text: string, cwd?: string): SessionRecord {
   if (agent === 'gemini') return parseGemini(text, cwd);
+  // Qwen Code: the text is one session's .jsonl log (or, before v0.4.0, one Gemini-format JSON object).
+  if (agent === 'qwen') return parseQwenSession(text, cwd);
   if (agent === 'opencode') throw new Error('An OpenCode session is not one file of text: read it with readSession.');
   if (agent === 'copilot') return parseCopilotSession(text, cwd);
   // Cline: the text is the task's api_conversation_history.json (its ui_messages.json, with times, is read by readSession).
@@ -1475,6 +1492,8 @@ export async function findSessions(root: string | string[], env: NodeJS.ProcessE
   found.push(...goose.sessions);
   // Continue: ~/.continue/sessions/<id>.json (the extensions and the cn CLI), listed in sessions.json by folder.
   found.push(...(await findContinueSessions(roots, env)));
+  // Qwen Code: <runtime>/projects/<folder>/chats/<id>.jsonl (~/.qwen, QWEN_HOME, QWEN_RUNTIME_DIR), each record naming its folder.
+  found.push(...(await findQwenSessions(roots, env)));
   const list: SessionList = found.sort((a, b) => b.modified - a.modified);
   const why = { opencode: opencode.unreadable, cline: cline.unreadable, kilo: kilo.unreadable, zed: zed.unreadable, goose: goose.unreadable };
   const by = Object.entries(why).filter((e): e is [SessionAgent, string] => !!e[1]);
@@ -1526,6 +1545,9 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
     // A chat of Copilot Chat in VS Code (workspaceStorage/<hash>/chatSessions/<id>.jsonl or .json).
     const vscode = await vscodeChatFile(file);
     if (vscode) return { agent: 'vscode', id: vscode.id, file, modified: info.mtimeMs, cwd: vscode.cwd ?? path.resolve(root) };
+    // A Qwen Code session: its .jsonl log (Claude Code's keys, Gemini's content), or an older Gemini-format file with `qwen` messages.
+    const qwen = await qwenSessionFile(file);
+    if (qwen) return { agent: 'qwen', id: qwen.id ?? path.basename(file).replace(/\.jsonl?$/, ''), file, modified: info.mtimeMs, cwd: qwen.cwd ?? path.resolve(root) };
     const gemini = await isGeminiFile(file);
     if (gemini) return { agent: 'gemini', id: gemini.id ?? path.basename(file).replace(/\.jsonl?$/, ''), file, modified: info.mtimeMs, cwd: path.resolve(root) };
     if (w.endsWith('.json')) {
@@ -1539,7 +1561,7 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
       if (cline) return { agent: 'cline', id: cline.id, file, modified: info.mtimeMs, cwd: cline.cwd ?? path.resolve(root) };
       const opencode = await openCodeSessionFile(file);
       if (opencode) return { agent: 'opencode', id: opencode.id, file, modified: info.mtimeMs, cwd: opencode.cwd };
-      throw new Error(`${file} is not a Gemini CLI session, nor a Continue session (~/.continue/sessions/<id>.json), nor a Cline, Roo Code or Kilo Code task's api_conversation_history.json / ui_messages.json, nor an OpenCode 1.x one (the agents that keep sessions as .json files).`);
+      throw new Error(`${file} is not a Gemini CLI session, nor a Continue session (~/.continue/sessions/<id>.json), nor a Cline, Roo Code or Kilo Code task's api_conversation_history.json / ui_messages.json, nor an OpenCode 1.x one, nor a Qwen Code one from before 0.4.0 (the agents that keep sessions as .json files).`);
     }
     const copilot = await copilotSessionFile(file);
     if (copilot) {
@@ -1559,8 +1581,8 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
     const why = agent ? sessions.unreadableBy?.[agent] : sessions.unreadable;
     const unreadable = why ? ` ${why}` : '';
     throw new Error(
-      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose or Continue'} session found for ${path.basename(root)}.${unreadable} ` +
-        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode, the Cline task folders (VS Code globalStorage/saoudrizwan.claude-dev, ~/.cline/data), the Roo Code and Kilo Code ones (globalStorage/rooveterinaryinc.roo-cline, kilocode.kilo-code), Kilo 7 in ~/.local/share/kilo, the threads/threads.db of Zed, the chatSessions folders in the workspaceStorage of VS Code (Code, Insiders, VSCodium), the sessions/sessions.db of Goose (~/.local/share/goose), ~/.continue/sessions and the repository .aider.chat.history.md (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME / BATON_CLINE_DIR / BATON_ROO_DIR / BATON_KILO_DIR / BATON_ZED_DIR / BATON_VSCODE_DIR / BATON_GOOSE_DIR / GOOSE_PATH_ROOT / CONTINUE_GLOBAL_DIR / AIDER_CHAT_HISTORY_FILE); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, a Gemini CLI .json one, a Cline, Roo Code or Kilo Code task api_conversation_history.json, an Aider .aider.chat.history.md, the threads.db of Zed, a VS Code chatSessions .jsonl or .json file, the sessions.db of Goose, or a Continue ~/.continue/sessions/<id>.json>.',
+      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue or Qwen Code'} session found for ${path.basename(root)}.${unreadable} ` +
+        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode, the Cline task folders (VS Code globalStorage/saoudrizwan.claude-dev, ~/.cline/data), the Roo Code and Kilo Code ones (globalStorage/rooveterinaryinc.roo-cline, kilocode.kilo-code), Kilo 7 in ~/.local/share/kilo, the threads/threads.db of Zed, the chatSessions folders in the workspaceStorage of VS Code (Code, Insiders, VSCodium), the sessions/sessions.db of Goose (~/.local/share/goose), ~/.continue/sessions, ~/.qwen/projects (Qwen Code) and the repository .aider.chat.history.md (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME / BATON_CLINE_DIR / BATON_ROO_DIR / BATON_KILO_DIR / BATON_ZED_DIR / BATON_VSCODE_DIR / BATON_GOOSE_DIR / GOOSE_PATH_ROOT / CONTINUE_GLOBAL_DIR / QWEN_HOME / QWEN_RUNTIME_DIR / BATON_QWEN_DIR / AIDER_CHAT_HISTORY_FILE); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, a Gemini CLI .json one, a Cline, Roo Code or Kilo Code task api_conversation_history.json, an Aider .aider.chat.history.md, the threads.db of Zed, a VS Code chatSessions .jsonl or .json file, the sessions.db of Goose, a Continue ~/.continue/sessions/<id>.json, or a Qwen Code ~/.qwen/projects/<folder>/chats/<id>.jsonl>.',
     );
   }
   if (w === 'latest' || agent) return pool[0]!;
@@ -1580,6 +1602,7 @@ export async function readSession(session: SessionFile, env: NodeJS.ProcessEnv =
   if (session.agent === 'vscode') return readVscodeSession(session);
   if (session.agent === 'goose') return readGooseSession(session, env);
   if (session.agent === 'continue') return readContinueSession(session);
+  if (session.agent === 'qwen') return readQwenSession(session);
   if (session.agent === 'copilot') return readCopilotSession(session, env);
   if (session.agent === 'cline') return readClineSession(session);
   if (session.agent === 'aider') return readAiderSession(session);

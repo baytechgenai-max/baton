@@ -1,6 +1,6 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task and a Kilo Code 7 session, written where those agents keep them (under a
+// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue and Qwen Code ones further down), written where those agents keep them (under a
 // sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
 // BATON_CLINE_DIR, BATON_ROO_DIR and BATON_KILO_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
 // opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts, aider-fixtures.ts and roo-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
@@ -711,4 +711,43 @@ export async function writeContinueSession(continueDir, cwd) {
   await writeFile(path.join(dir, `${id}.json`), JSON.stringify(session, undefined, 2));
   await writeFile(path.join(dir, 'sessions.json'), JSON.stringify([{ sessionId: id, title: session.title, dateCreated: String(Date.now()), workspaceDirectory: session.workspaceDirectory, messageCount: 5 }], undefined, 2));
   return path.join(dir, `${id}.json`);
+}
+
+/**
+ * A short Qwen Code session for `cwd` under `qwenDir` (BATON_QWEN_DIR here, standing in for ~/.qwen; Qwen Code keeps
+ * `projects/<folder>/chats/<id>.jsonl`, the folder named after `cwd` with every character that is not a letter or digit
+ * as `-`), as Qwen Code v0.30.9 writes it (see code/test/qwen-fixtures.ts): linked records with Gemini-style parts, each
+ * tool result with its display. A to-do list, an edit of greet.js, two runs of test.js (one fails with exit 1), a run in
+ * the background, and a question nobody answered.
+ */
+export async function writeQwenSession(qwenDir, cwd) {
+  const id = '6a0d3f9b-2c4e-4b71-9e85-1f7a3c5d9b20';
+  const start = Date.now() - 10 * 60_000;
+  let n = 0;
+  const lines = [];
+  const add = (type, extra) => {
+    n++;
+    lines.push({ uuid: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, parentUuid: n === 1 ? null : `00000000-0000-4000-8000-${String(n - 1).padStart(12, '0')}`, sessionId: id, timestamp: new Date(start + n * 5000).toISOString(), type, cwd, version: '0.30.9', ...extra });
+  };
+  const call = (callId, name, args, text = '') => add('assistant', { message: { role: 'model', parts: [...(text ? [{ text }] : []), { functionCall: { id: callId, name, args } }] } });
+  const result = (callId, name, status, response, resultDisplay) => add('tool_result', { message: { role: 'user', parts: [{ functionResponse: { id: callId, name, response } }] }, toolCallResult: { callId, status, ...(resultDisplay ? { resultDisplay } : {}) } });
+  const shell = (exitCode, outcome) => ({ type: 'shell_result', version: 1, output: '', exitCode, signal: null, error: null, outcome });
+  add('user', { message: { role: 'user', parts: [{ text: 'Make greet() ignore spaces around GREETING.' }] }, systemPayload: { displayText: 'Make greet() ignore spaces around GREETING.' } });
+  call('c1', 'todo_write', { todos: [{ id: '1', content: 'trim GREETING in greet.js', status: 'completed' }, { id: '2', content: 'make test.js pass with spaces', status: 'in_progress' }] });
+  result('c1', 'todo_write', 'success', { output: 'Todos have been modified successfully.' });
+  call('c2', 'edit', { file_path: path.join(cwd, 'greet.js'), old_string: '...', new_string: '...' });
+  result('c2', 'edit', 'success', { output: `The file: ${path.join(cwd, 'greet.js')} has been updated.` });
+  call('c3', 'run_shell_command', { command: 'GREETING=hi node test.js', is_background: false });
+  result('c3', 'run_shell_command', 'success', { output: 'Exit Code: 0' }, shell(0, 'completed'));
+  call('c4', 'run_shell_command', { command: "GREETING=' hi ' node test.js", is_background: false });
+  result('c4', 'run_shell_command', 'success', { error: 'Exit Code: 1' }, shell(1, 'failed'));
+  call('c5', 'run_shell_command', { command: 'npm run e2e', is_background: true });
+  result('c5', 'run_shell_command', 'success', { output: 'Background command started.' }, 'Background command started.');
+  add('assistant', { message: { role: 'model', parts: [{ text: 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?' }] } });
+  const name = (process.platform === 'win32' ? cwd.toLowerCase() : cwd).replace(/[^a-zA-Z0-9]/g, '-');
+  const dir = path.join(qwenDir, 'projects', name, 'chats');
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, `${id}.jsonl`);
+  await writeFile(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  return file;
 }

@@ -19,6 +19,8 @@ import { CONTINUE_IDE_ID, continueIdeSession, writeContinueSessions } from './co
 import { ZED_THREAD_ID, writeZedThreads, zedThread } from './zed-fixtures.js';
 import { VSCODE_SESSION_ID, chatLog, folderMeta, vscodeChat, writeVscodeChat } from './vscode-fixtures.js';
 import { GOOSE_ID, gooseMessages, writeGooseDb } from './goose-fixtures.js';
+import { writeQwenSession } from './qwen-fixtures.js';
+import { qwenProjectName } from '../src/qwen-session.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -44,7 +46,7 @@ const clients: Client[] = [];
 function homeEnv(home: string, user: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'].includes(k)) env[k] = v;
+    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE'].includes(k)) env[k] = v;
   }
   return {
     ...env,
@@ -994,4 +996,49 @@ test('Continue on one machine, no hub: its session handed to Codex as cora/conti
   const next = await baton(cora, 'cora', ['--user', 'cora', '--machine', 'c1', 'handoff', '--from-session', 'continue', '--yes', '--json'], repo);
   assert.equal(next.code, 0, next.stderr);
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('baton-handoff') || f.includes('.continue')), next.stdout);
+});
+
+test('Qwen Code on one machine, no hub: its session handed to Codex as quinn/qwen with its plan and exit codes, and a Claude Code session handed to Qwen Code as .qwen/QWEN.local.md kept out of git, beside the repository\'s own AGENTS.md', async () => {
+  const quinn = path.join(dir, 'home-quinn');
+  await mkdir(quinn, { recursive: true });
+  const repo = await clone(quinn, 'quinn', 'app');
+  await writeFile(path.join(repo, 'src', 'config.js'), 'export const port = () => Number(process.env.PORT ?? 8080);\n');
+  // Qwen Code's session where it keeps them: ~/.qwen/projects/<folder>/chats (HOME is this person's temp home).
+  await writeQwenSession(path.join(quinn, '.qwen'), qwenProjectName(repo), repo);
+
+  const sent = await baton(quinn, 'quinn', ['--user', 'quinn', '--machine', 'q1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Qwen Code session 7c1e9a42 \(2026-12-20 09:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /\*\*Commands whose last run failed:\*\*\n\n- `node test\.js` \(exit 1\)\n- `sleep 999`/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Qwen Code\):\*\*\n\n- `npm run e2e`\n- `node slow\.js`\n- `git push --force origin main`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by quinn\/qwen@q1 .*\| to: codex/);
+  const codex = await baton(quinn, 'quinn', ['--user', 'quinn', '--machine', 'q1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as quinn\/codex@q1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Qwen Code session/);
+  assert.match(codex.stdout, /\[in_progress\] trim GREETING/);
+  assert.match(codex.stdout, /- Which file holds the default greeting\?/);
+  for (const leak of [...LEAKS, 'LEAK-SIDECHAIN']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to Qwen Code: a Claude Code session, beside the repository's own AGENTS.md (which Qwen Code reads too).
+  await writeClaude(path.join(quinn, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  const toQwen = await baton(quinn, 'quinn', ['--user', 'quinn', '--machine', 'q1', 'handoff', '--from-session', 'claude-code', '--to', 'qwen', '--yes', '-m', 'Over to Qwen Code.'], repo);
+  assert.equal(toQwen.code, 0, toQwen.stderr);
+  assert.match(toQwen.stdout, /handoff\/main v2 .* by quinn\/claude-code@q1 .*\| to: qwen/);
+  const before = git(quinn, 'quinn', repo, 'status', '--porcelain');
+  const picked = await baton(quinn, 'quinn', ['--user', 'quinn', '--machine', 'q1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as quinn\/qwen@q1/);
+  assert.match(picked.stdout, /Brief written to \.qwen\/QWEN\.local\.md for Qwen Code \([^)]*; listed in \.git\/info\/exclude, so never committed or handed on\)\. This repository's own AGENTS\.md is left as it is: Qwen Code reads it too\./);
+  assert.match(picked.stdout, /Next: start Qwen Code \(qwen\) in this folder/);
+  const md = await readFile(path.join(repo, '.qwen', 'QWEN.local.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Qwen Code\n/);
+  assert.match(md, /Handoff note from quinn\/claude-code@q1:\n\n> Over to Qwen Code\./);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  assert.equal(git(quinn, 'quinn', repo, 'status', '--porcelain'), before, 'the brief is not a change git sees');
+  // The brief never travels: the next handoff's code state does not carry it.
+  const next = await baton(quinn, 'quinn', ['--user', 'quinn', '--machine', 'q1', 'handoff', '--from-session', 'qwen', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('QWEN.local') || f.includes('.qwen')), next.stdout);
 });

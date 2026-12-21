@@ -221,6 +221,16 @@
  *   iframe, read in its source for those ports), so Baton's gallery should draw there; not run with Baton.
  *   The CLI is a terminal: the tools answer in text. The agent label is `goose`, the name a handoff
  *   `--to goose` is addressed to (and `<user>/goose` in the roster).
+ * - Qwen Code (QwenLM's fork of Gemini CLI), as read in github.com/QwenLM/qwen-code at tag v0.30.9 (07cb75e) for the
+ *   same owner's Vibe Atlas `setup --write qwen` (adapted from it); Qwen Code was not run here. The user settings
+ *   file `~/.qwen/settings.json`, or `$QWEN_HOME/settings.json`: `QWEN_HOME` replaces `~/.qwen` itself (a leading `~`
+ *   is the home folder, a relative path is taken from the current folder; `Storage.getGlobalQwenDir`,
+ *   packages/settings/src/config/storage-paths-lite.ts). Top-level `mcpServers`, entries `{ command, args }`: Gemini
+ *   CLI's shape (`settingsSchema.ts`, `commands/mcp/add.ts`, whose default scope is this file). Qwen Code strips
+ *   comments when it reads the file (`strip-json-comments`), so comments are accepted and kept; no trailing commas.
+ *   It connects no MCP server in a folder the person has not trusted (docs/users/features/mcp.md). The terminal
+ *   does not draw MCP Apps views; its Web Shell (`qwen serve`) does (`McpApp.tsx`), not tried with Baton. The agent
+ *   label is `qwen`, the name a handoff `--to qwen` is addressed to (and `<user>/qwen` in the roster).
  *
  * The desktop apps (Claude Desktop, VS Code, Cursor) get this Node by its absolute path, since an
  * app started from the Dock or Start menu may not see the shell's PATH; the terminal agents get
@@ -231,7 +241,7 @@ import path from 'node:path';
 import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goose-yaml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -248,6 +258,7 @@ export const CLIENT_NAMES: Record<Client, string> = {
   zed: 'Zed',
   continue: 'Continue',
   goose: 'Goose',
+  qwen: 'Qwen Code',
 };
 /** Clients with a second, user-wide file (`--global`). */
 export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue'];
@@ -551,7 +562,22 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'goose':
       // One file for every project: --global is not taken.
       return p.join(gooseConfigDir(p, input.platform, home, env), 'config.yaml');
+    case 'qwen':
+      // One file for every project (the user scope): --global is not taken.
+      return p.join(qwenConfigDir(p, home, input.project, env), 'settings.json');
   }
+}
+
+/**
+ * Qwen Code's global folder (`Storage.getGlobalQwenDir`): `$QWEN_HOME`, where a leading `~` is the home folder and a
+ * relative path is taken from the folder Qwen Code starts in (here: the project), else `~/.qwen`.
+ */
+export function qwenConfigDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
+  const value = env.QWEN_HOME;
+  if (!value) return p.join(home, '.qwen');
+  let out = value;
+  if (out === '~' || out.startsWith('~/') || out.startsWith('~\\')) out = p.join(home, ...out.slice(2).split(/[/\\]+/).filter(Boolean));
+  return p.isAbsolute(out) ? out : p.resolve(project, out);
 }
 
 /** A config file that does not parse, or holds the entry in a form this does not edit. */
@@ -564,7 +590,7 @@ export interface Target {
   format: 'json' | 'toml' | 'yaml' | 'goose-yaml';
   /** The object that holds the servers: `servers` for VS Code's own file, `mcp` for OpenCode, `extensions` for Goose, `mcpServers` for the other files (the project's `.mcp.json` too). */
   key: string;
-  /** JSON with `//` and `/* *\/` comments allowed (VS Code's own file, Cursor, Gemini CLI, OpenCode, Copilot CLI, Kilo Code, Zed read them). */
+  /** JSON with `//` and `/* *\/` comments allowed (VS Code's own file, Cursor, Gemini CLI, Qwen Code, OpenCode, Copilot CLI, Kilo Code, Zed read them). */
   comments: boolean;
   /** Trailing commas allowed too (the JSONC of OpenCode, Kilo Code and Zed). */
   trailingCommas: boolean;
@@ -581,7 +607,7 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
     format: client === 'codex' ? 'toml' : client === 'continue' ? 'yaml' : client === 'goose' ? 'goose-yaml' : 'json',
     key: ownVscodeFile ? 'servers' : client === 'opencode' || client === 'kilo' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'goose' ? 'extensions' : 'mcpServers',
     // The project's .mcp.json is shared with Claude Code, which reads plain JSON: no comments there.
-    comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'opencode' || client === 'kilo' || client === 'copilot' || client === 'zed',
+    comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'copilot' || client === 'zed',
     trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed',
     entry: entryFor(client, input),
     ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : {}),
@@ -1617,6 +1643,13 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         'the Goose CLI is a terminal and does not: its tools answer in text.',
         'Goose rewrites config.yaml (without comments) whenever you change an extension in its own screens; the entry survives that.',
       ].join('\n');
+    case 'qwen':
+      return [
+        "That is Qwen Code's user settings file: it applies to every project (Baton is not tied to one).",
+        `Start qwen in a folder you trust (in an untrusted folder Qwen Code connects no MCP server, this one included); \`/mcp\` or \`qwen mcp list\` lists ${SERVER_NAME}. A Qwen Code already running reads the file again when it starts.`,
+        "Qwen Code's terminal does not draw MCP Apps views, so Baton's gallery does not draw there: the tools still answer in text.",
+        "(Its Web Shell, `qwen serve`, renders MCP Apps views, read in its source, v0.30.9; not tried with Baton.)",
+      ].join('\n');
     case 'copilot':
       return [
         'Start copilot (any folder: the server starts in the folder you run it in); `/mcp` lists the servers, `/mcp reload` picks up a change in a running session.',
@@ -1636,7 +1669,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {

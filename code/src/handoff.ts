@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CONTINUE_RULES, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { CONTINUE_RULES, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
@@ -310,12 +310,13 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * `GEMINI_CLI=1` (its shell tool's documentation); OpenCode sets `OPENCODE=1` for the commands it
  * runs (1.x `packages/opencode/src/index.ts`, 2.x `packages/core/src/tool/plugin/shell.ts`);
  * Copilot CLI sets `COPILOT_CLI=1` in its shells' environment (`@github/copilot@1.0.62` `app.js`); Kilo Code 7
- * sets `KILO=1` (and `OPENCODE=1`, as the OpenCode it forks does); Roo Code sets `ROO_ACTIVE=true` in its terminals.
+ * sets `KILO=1` (and `OPENCODE=1`, as the OpenCode it forks does); Roo Code sets `ROO_ACTIVE=true` in its terminals;
+ * Qwen Code sets `QWEN_CODE=1` for the commands its shell tool runs (v0.30.9 `services/shellExecutionService.ts`).
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
-export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | undefined {
-  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo')[] = [];
+export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | undefined {
+  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen')[] = [];
   if (env.CLAUDECODE === '1') found.push('claude-code');
   if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED) found.push('codex');
   if (env.GEMINI_CLI === '1') found.push('gemini');
@@ -325,6 +326,7 @@ export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code
   if (env.COPILOT_CLI === '1') found.push('copilot');
   // Roo Code puts ROO_ACTIVE=true in its terminals' environment (v3.54.0 `integrations/terminal/Terminal.ts`).
   if (env.ROO_ACTIVE === 'true') found.push('roo');
+  if (env.QWEN_CODE === '1') found.push('qwen');
   return found.length === 1 ? found[0] : undefined;
 }
 
@@ -339,6 +341,11 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
   if (format === 'gemini') {
     if (callingAgent(env) === 'gemini') return 'The brief is in Gemini CLI\'s context files now: run /memory reload to load it into this session.';
     return 'Next: start Gemini CLI in this folder: it loads the brief with its context files (/memory show lists them). Delete the file once the work is picked up.';
+  }
+  if (format === 'qwen') {
+    // Qwen Code reads its context files when a session starts (v0.30.9 `memoryDiscovery.ts`); it has no command to read them again.
+    if (callingAgent(env) === 'qwen') return `The brief is in Qwen Code's context files now (${QWEN_LOCAL}, or the file named above): they are read when a session starts, so read the file now, or start a new session in this folder.`;
+    return `Next: start Qwen Code (qwen) in this folder, in a folder you trust (Qwen Code reads no project context in an untrusted one): when the line above says ${QWEN_LOCAL}, a session started now has the brief with its context files. Otherwise tell Qwen Code "read ${QWEN_FALLBACK}" in your first message. Delete the file once the work is picked up.`;
   }
   if (format === 'opencode') {
     if (callingAgent(env) === 'opencode') return 'The brief is in OpenCode\'s instructions now: AGENTS.md is read again with your next message; a file named in opencode.json is read once OpenCode starts again.';
@@ -906,6 +913,53 @@ export async function writeGooseHints(repoDir: string, text: string): Promise<Go
   if (await free(GOOSE_AGENTS)) return put(GOOSE_AGENTS, 'agents');
   if (await free(GOOSE_FALLBACK)) return put(GOOSE_FALLBACK, 'file');
   throw new Error(`This repository has its own ${GOOSE_HINTS} and ${GOOSE_AGENTS} and tracks a ${GOOSE_FALLBACK} (or one Baton did not write is there); Baton overwrites none of them. The brief is printed below instead.`);
+}
+
+export interface QwenContextResult {
+  /** The file the brief is in ({@link QWEN_LOCAL}, or {@link QWEN_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** `local`: Qwen Code's own `.qwen/QWEN.local.md`, read when a session starts; `file`: a plain file Qwen Code is told to read. */
+  via: 'local' | 'file';
+  /** The repository's own context files Qwen Code reads too (QWEN.md, AGENTS.md at the top), left as they are. */
+  beside: string[];
+}
+
+/**
+ * Write the brief, in the Qwen Code format, where Qwen Code reads project context, and keep it out of git
+ * (`info/exclude`, as for the other agents). Qwen Code (v0.30.9 `core/src/memory/memoryDiscovery.ts`) reads QWEN.md and
+ * AGENTS.md (its `context.fileName` setting may name others) from the folder it starts in up to the repository's top,
+ * then `<top>/.qwen/QWEN.local.md`, the per-developer file it only reads and that is meant to stay out of git:
+ * - no `.qwen/QWEN.local.md` (or one Baton wrote: {@link HANDOFF_MARK} in its first lines): the brief is that file, read
+ *   beside the repository's QWEN.md and AGENTS.md, which stay as they are;
+ * - the person's own: {@link QWEN_FALLBACK}, a plain file; the caller says how to have Qwen Code read it.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the
+ * brief is printed).
+ */
+export async function writeQwenContext(repoDir: string, text: string): Promise<QwenContextResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for Qwen Code (never committed)';
+  const free = async (rel: string): Promise<boolean> => {
+    const existing = await readFile(path.join(repo, ...rel.split('/')), 'utf8').catch(() => undefined);
+    return (existing === undefined || ours(existing)) && !(await tracked(repo, rel));
+  };
+  const beside: string[] = [];
+  for (const name of ['QWEN.md', 'AGENTS.md']) {
+    // A brief Baton wrote for another agent (AGENTS.md for OpenCode) is not the repository's own.
+    const own = await readFile(path.join(repo, name), 'utf8').catch(() => undefined);
+    if (own !== undefined && !ours(own)) beside.push(name);
+  }
+  for (const [rel, via] of [[QWEN_LOCAL, 'local'], [QWEN_FALLBACK, 'file']] as const) {
+    if (!(await free(rel))) continue;
+    const file = path.join(repo, ...rel.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via, excluded: await excludeFromGit(repo, rel, why), beside };
+  }
+  throw new Error(`This repository has a ${QWEN_LOCAL} that Baton did not write (or git tracks it) and a ${QWEN_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface AiderHandoffResult {
