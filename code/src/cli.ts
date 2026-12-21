@@ -20,8 +20,8 @@ import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
 import { artifactLine, humanSize, readUpload, whoLabel } from './server.js';
 import { SseParser } from './sse.js';
-import { CLIENT_NAMES, configFile, entryFor, findOnPath, isClient, nodeCommand, runConnect } from './connect.js';
-import type { ClaudeCli } from './connect.js';
+import { CLIENT_NAMES, CLINE_EDITORS, clineShownFile, configFile, entryFor, findOnPath, isClient, nodeCommand, runConnect } from './connect.js';
+import type { ClaudeCli, ClineEditor } from './connect.js';
 import { spawnSync } from 'node:child_process';
 import { parsePin } from './tls.js';
 import { VERSION } from './version.js';
@@ -41,7 +41,7 @@ const HELP = [
   '  join <invite-url>      join a space someone invited you to [--pin sha256:...] for a `baton up --tls` hub',
   '  whoami                 show the space, your identity and its members',
   '  mcp-config             print the MCP client config snippet for this machine',
-  '                         [--client claude-code|claude-desktop|codex|cursor|vscode|gemini|opencode|copilot] [--agent NAME]',
+  '                         [--client claude-code|claude-desktop|codex|cursor|vscode|gemini|opencode|copilot|cline] [--agent NAME]',
   '                         [--remote https://host/mcp]',
   '                         --write: add it to that client\'s own config file (shows the change and asks;',
   '                         [-y, --yes] without asking; a backup is kept; only the baton entry changes);',
@@ -50,6 +50,10 @@ const HELP = [
   '                         cursor, opencode writes the project\'s opencode.json without --global)',
   '                         [--vscode-file root] vscode: the project\'s .mcp.json instead of .vscode/mcp.json',
   '                         (VS Code\'s docs deprecate that one, removal February 2027); off by default',
+  '                         [--editor shared|code|insiders|vscodium|cursor|windsurf] cline: which settings file',
+  '                         (shared: the one Cline 4.x reads, ~/.cline/data/settings/; the others: Cline 3.x\'s file',
+  '                         in that editor\'s storage); default: the shared file if it exists, else the first older',
+  '                         one that exists, else the shared one. Cline does not draw the gallery: tools answer in text',
   '',
   'Handoffs that carry code',
   '  With no hub set up (or with --local), a handoff stays in the repository, in .git/baton/: never',
@@ -246,6 +250,7 @@ const { values, positionals } = parseArgs({
     remove: { type: 'boolean' },
     global: { type: 'boolean' },
     'vscode-file': { type: 'string' },
+    editor: { type: 'string' },
     force: { type: 'boolean', short: 'f' },
     for: { type: 'string' },
     port: { type: 'string' },
@@ -368,7 +373,7 @@ export function joinNextSteps(waiting: { artifacts: ArtifactMeta[]; total: numbe
   } else if (waiting) {
     out.push('Nothing is waiting for you yet. `baton inbox --wait 30` waits for the next handoff; `baton watch` follows the space.');
   }
-  out.push('Connect your agent to this space:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot)');
+  out.push('Connect your agent to this space:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline)');
   return out;
 }
 
@@ -519,7 +524,7 @@ async function main(): Promise<void> {
                 ? [`  ${p}:`, `    ${joins[p]!.cli}`]
                 : [`  ${p}, Claude Code with nothing to install:`, `    ${joins[p]!.claudeCode}`, `  ${p}, Baton CLI:`, `    ${joins[p]!.cli}`],
             ),
-            t ? '  then each agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot)' : '  Codex and other clients: baton mcp-config --client codex --write (or claude-desktop, cursor, vscode, gemini, opencode, copilot) after `baton join`, or `baton up --for NAME` for one person\'s full snippets.',
+            t ? '  then each agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline)' : '  Codex and other clients: baton mcp-config --client codex --write (or claude-desktop, cursor, vscode, gemini, opencode, copilot) after `baton join`, or `baton up --for NAME` for one person\'s full snippets.',
             '',
             `Browser${t ? ' (it warns that it does not know the certificate: continue only if the SHA-256 fingerprint it shows is the one above)' : ', nothing to install'}:`,
             `    ${state.invite}`,
@@ -546,7 +551,7 @@ async function main(): Promise<void> {
             '',
             `Give this line to ${who} (it grants write access; their baton accepts only this hub's certificate):`,
             `    ${join.cli}`,
-            `  then their agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot)`,
+            `  then their agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline)`,
             '',
             'Browser (it warns that it does not know the certificate: continue only if the SHA-256 fingerprint it shows is the one above):',
             `    ${state.invite}`,
@@ -788,7 +793,7 @@ async function main(): Promise<void> {
           `  ${made.read_invite_url}`,
           '',
           'On another machine: baton join <invite-url>',
-          'Connect your agent on this machine:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot)',
+          'Connect your agent on this machine:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline)',
           ...(isLoopbackUrl(made.invite_url)
             ? ['', 'Note: this link names a loopback address, so it only works on this machine. To invite another machine, run `baton up` (hub on the LAN) or set BATON_PUBLIC_URL on the hub.']
             : []),
@@ -854,7 +859,7 @@ async function main(): Promise<void> {
       const entry = fileURLToPath(new URL('./mcp.js', import.meta.url));
       const target = values.client ?? 'claude-code';
       if (!isClient(target)) {
-        throw new Error(`Unknown --client "${target}". Use claude-code, claude-desktop, codex, cursor, vscode, gemini, opencode or copilot.`);
+        throw new Error(`Unknown --client "${target}". Use claude-code, claude-desktop, codex, cursor, vscode, gemini, opencode, copilot or cline.`);
       }
       // The agent label defaults to the client, so handoffs can be addressed to it by name.
       const agent = values.agent ?? target;
@@ -862,6 +867,11 @@ async function main(): Promise<void> {
         if (values['vscode-file'] !== 'root' && values['vscode-file'] !== 'vscode') throw new Error("--vscode-file needs root (the project's .mcp.json) or vscode (.vscode/mcp.json, the default).");
         if (target !== 'vscode') throw new Error('--vscode-file is for --client vscode only.');
         if (!values.write && !values.remove) throw new Error('--vscode-file goes with --write or --remove.');
+      }
+      if (values.editor !== undefined) {
+        if (!(CLINE_EDITORS as readonly string[]).includes(values.editor)) throw new Error("--editor needs shared (the file Cline 4.x, its CLI and JetBrains share), code, insiders, vscodium, cursor or windsurf (Cline 3.x's file in that editor).");
+        if (target !== 'cline') throw new Error('--editor is for --client cline only.');
+        if (!values.write && !values.remove) throw new Error('--editor goes with --write or --remove.');
       }
       if (values.write || values.remove) {
         if (values.write && values.remove) throw new Error('--write adds the baton entry and --remove takes it out: give one of them.');
@@ -874,6 +884,7 @@ async function main(): Promise<void> {
           yes: values.yes === true,
           global: values.global === true,
           ...(values['vscode-file'] ? { vscodeFile: values['vscode-file'] as 'root' | 'vscode' } : {}),
+          ...(values.editor ? { editor: values.editor as ClineEditor } : {}),
           input: {
             mcp: entry,
             agent,
@@ -930,6 +941,11 @@ async function main(): Promise<void> {
       } else if (target === 'copilot') {
         console.log(JSON.stringify({ mcpServers: { baton: entryFor('copilot', { mcp: entry, agent, node: 'node', nodeAbsolute: process.execPath, project: process.cwd(), platform: process.platform }) } }, null, 2));
         console.error(`Merge this into "mcpServers" in ${configFile('copilot', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env })} ($COPILOT_HOME/mcp-config.json when set); or run this again with --write. Copilot CLI is a terminal: it does not draw Baton's gallery, the tools answer in text.`);
+      } else if (target === 'cline') {
+        // Cline's extension host may not see the shell's PATH: this Node by its absolute path. The token is never in the entry.
+        console.log(JSON.stringify({ mcpServers: { baton: entryFor('cline', { mcp: entry, agent, node: 'node', nodeAbsolute: process.execPath, project: process.cwd(), platform: process.platform }) } }, null, 2));
+        const file = configFile('cline', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env, editor: 'shared' });
+        console.error(`Merge this into "mcpServers" in ${file} (the file Cline 4.x reads; Cline 3.x reads ${clineShownFile(process.platform)}: --write --editor code picks that one); or run this again with --write. Cline's chat does not draw Baton's gallery: the tools answer in text.`);
       } else if (target === 'gemini') {
         console.log(JSON.stringify({ mcpServers: { baton: { command: 'node', args } } }, null, 2));
         console.error(`Merge this into ${configFile('gemini', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env })}; or run this again with --write`);

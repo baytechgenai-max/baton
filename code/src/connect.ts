@@ -86,6 +86,26 @@
  *   entry is VS Code's (type stdio, this Node by its absolute path), in `mcpServers`, comments
  *   refused, and a `$` in the command refused. It is the same file `--client claude-code` writes: the
  *   one `baton` entry there is replaced by this one, and a re-run of either replaces it back.
+ * - Cline, read in github.com/cline/cline at tag v4.1.30 (commit 9989d14, the newest release) and
+ *   v3.88.1 (4bb93ee, the last before the SDK rewrite), by the same owner's Vibe Atlas; Cline was not
+ *   run here. The file is `cline_mcp_settings.json`, key `mcpServers` (apps/vscode/src/services/mcp/
+ *   schemas.ts), read with `JSON.parse`: plain JSON, comments refused. Cline 4.x (the VS Code
+ *   extension too; its CLI and JetBrains share the file): `$CLINE_MCP_SETTINGS_PATH`, else
+ *   `$CLINE_DATA_DIR/settings`, else `$CLINE_DIR/data/settings`, `$CLINE_DIR` being `~/.cline`
+ *   (sdk/packages/shared/src/storage/paths.ts, `resolveMcpSettingsPath`). Cline 3.x:
+ *   `<globalStorage>/settings/` of the extension `saoudrizwan.claude-dev` in VS Code's user data
+ *   (`~/Library/Application Support/Code` on macOS, `$XDG_CONFIG_HOME` or `~/.config` + `/Code` on
+ *   Linux, `%APPDATA%\Code` on Windows; `Code - Insiders`, `VSCodium`, `Cursor`, `Windsurf` in the
+ *   other editors: `--editor`). 4.x copies the 3.x file's servers into the shared file once and never
+ *   looks again. Without `--editor`: the shared file if it exists, else the first 3.x file that
+ *   exists, else the shared one. The entry is the flat form both read, `{ "type": "stdio", "command",
+ *   "args" }` with this Node by its absolute path (an editor's extension host may not see the shell's
+ *   PATH); 4.x's CLI also writes `{ "transport": {...} }`, which counts as the same entry here.
+ *   `disabled`, `autoApprove`, `timeout` and `metadata` are the user's: left as they are, kept when
+ *   the entry is updated. Only `${env:NAME}` is expanded (utils/envExpansion.ts): a path with that is
+ *   refused. MCP Apps: neither 3.88.1 nor 4.1.30's VS Code extension reads `ui://` resources into its
+ *   chat, so Baton's gallery does not draw there; the tools answer in text. The agent label is
+ *   `cline`, the name a handoff `--to cline` is addressed to (and `<user>/cline` in the roster).
  *
  * The desktop apps (Claude Desktop, VS Code, Cursor) get this Node by its absolute path, since an
  * app started from the Dock or Start menu may not see the shell's PATH; the terminal agents get
@@ -95,7 +115,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -106,11 +126,12 @@ export const CLIENT_NAMES: Record<Client, string> = {
   gemini: 'Gemini CLI',
   opencode: 'OpenCode',
   copilot: 'GitHub Copilot CLI',
+  cline: 'Cline',
 };
 /** Clients with a second, user-wide file (`--global`). */
 export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode'];
 /** Desktop apps that may start a server without the shell's PATH: they get an absolute Node (OpenCode as Cursor). */
-const GUI_CLIENTS: readonly Client[] = ['claude-desktop', 'vscode', 'cursor', 'opencode'];
+const GUI_CLIENTS: readonly Client[] = ['claude-desktop', 'vscode', 'cursor', 'opencode', 'cline'];
 /** Platforms Claude Desktop runs on (Linux as a beta). */
 const CLAUDE_DESKTOP_PLATFORMS: readonly NodeJS.Platform[] = ['darwin', 'win32', 'linux'];
 
@@ -156,7 +177,16 @@ export interface TargetOptions {
   exists?: (file: string) => boolean;
   /** VS Code: `root` is the project's `.mcp.json` instead of `.vscode/mcp.json` (default `vscode`). */
   vscodeFile?: VscodeFile;
+  /** Cline: which file (default: the shared one if it exists, else the first 3.x one that exists, else the shared one). */
+  editor?: ClineEditor;
 }
+
+/** Where Cline 3.x kept `cline_mcp_settings.json`: that editor's user data folder. `shared` is the file Cline 4.x, its CLI and JetBrains share. */
+export const CLINE_EDITORS = ['shared', 'code', 'insiders', 'vscodium', 'cursor', 'windsurf'] as const;
+export type ClineEditor = (typeof CLINE_EDITORS)[number];
+const CLINE_USER_DATA: Record<Exclude<ClineEditor, 'shared'>, string> = { code: 'Code', insiders: 'Code - Insiders', vscodium: 'VSCodium', cursor: 'Cursor', windsurf: 'Windsurf' };
+/** The entry keys Cline's own screens and CLI write to a server: the user's, not ours. */
+export const CLINE_KEEP = ['disabled', 'autoApprove', 'timeout', 'metadata'] as const;
 
 /** The file VS Code's entry goes in: its own `.vscode/mcp.json` (its docs: deprecated, removed February 2027) or the project's `.mcp.json`. */
 export type VscodeFile = 'vscode' | 'root';
@@ -180,6 +210,51 @@ export function openCodeFile(p: path.PlatformPath, folder: string, exists: (file
   return candidates.find((file) => exists(file)) ?? candidates[0]!;
 }
 
+/** What is wrong with the folders Cline's environment variables name (a relative one means its own working folder, not ours), or null. */
+export function clineEnvProblem(p: path.PlatformPath, env: Record<string, string | undefined>): string | null {
+  for (const name of ['CLINE_MCP_SETTINGS_PATH', 'CLINE_DATA_DIR', 'CLINE_DIR']) {
+    const value = env[name]?.trim();
+    if (value && !p.isAbsolute(value)) return `${name} is "${value}", a relative path: Cline would read it from its own working folder. Use an absolute path.`;
+  }
+  return null;
+}
+
+/** Cline's settings files: the shared one (4.x, its CLI, JetBrains) and each editor's 3.x one. */
+export function clineFiles(p: path.PlatformPath, platform: NodeJS.Platform, home: string, env: Record<string, string | undefined>): { shared: string; editors: Record<Exclude<ClineEditor, 'shared'>, string> } {
+  const name = 'cline_mcp_settings.json';
+  const given = (key: string) => env[key]?.trim() || undefined;
+  const shared = given('CLINE_MCP_SETTINGS_PATH') ?? p.join(given('CLINE_DATA_DIR') ?? p.join(given('CLINE_DIR') ?? p.join(home, '.cline'), 'data'), 'settings', name);
+  const userData =
+    platform === 'win32'
+      ? env.APPDATA || p.join(home, 'AppData', 'Roaming')
+      : platform === 'darwin'
+        ? p.join(home, 'Library', 'Application Support')
+        : env.XDG_CONFIG_HOME && p.isAbsolute(env.XDG_CONFIG_HOME)
+          ? env.XDG_CONFIG_HOME
+          : p.join(home, '.config');
+  const editors = Object.fromEntries(
+    (Object.entries(CLINE_USER_DATA) as [Exclude<ClineEditor, 'shared'>, string][]).map(([editor, folder]) => [editor, p.join(userData, folder, 'User', 'globalStorage', 'saoudrizwan.claude-dev', 'settings', name)]),
+  ) as Record<Exclude<ClineEditor, 'shared'>, string>;
+  return { shared, editors };
+}
+
+/** Which Cline file, and whether `--editor` said so (`auto` false) or the files found did. */
+export function clineSettings(p: path.PlatformPath, platform: NodeJS.Platform, home: string, env: Record<string, string | undefined>, editor?: ClineEditor, exists: (file: string) => boolean = isFile): { file: string; editor: ClineEditor; auto: boolean } {
+  const files = clineFiles(p, platform, home, env);
+  if (editor) return { file: editor === 'shared' ? files.shared : files.editors[editor], editor, auto: false };
+  if (exists(files.shared)) return { file: files.shared, editor: 'shared', auto: true };
+  for (const [name, file] of Object.entries(files.editors)) if (exists(file)) return { file, editor: name as ClineEditor, auto: true };
+  return { file: files.shared, editor: 'shared', auto: true };
+}
+
+/** Where Cline 3.x keeps its MCP settings (VS Code's storage), as printed. */
+export function clineShownFile(platform: NodeJS.Platform): string {
+  const tail = 'saoudrizwan.claude-dev/settings/cline_mcp_settings.json';
+  if (platform === 'win32') return `%APPDATA%\\Code\\User\\globalStorage\\${tail.replace(/\//g, '\\')}`;
+  if (platform === 'darwin') return `~/Library/Application Support/Code/User/globalStorage/${tail}`;
+  return `~/.config/Code/User/globalStorage/${tail}`;
+}
+
 /** The entry a client gets: the same server and `--agent` the printed snippet has. */
 export function entryFor(client: 'opencode', input: ConnectInput): OpenCodeEntry;
 export function entryFor(client: Exclude<Client, 'opencode'>, input: ConnectInput): StdioEntry;
@@ -190,7 +265,7 @@ export function entryFor(client: Client, input: ConnectInput): StdioEntry | Open
   if (client === 'opencode') return { type: 'local', command: [command, ...args], enabled: true };
   if (client === 'copilot') return { type: 'local', command, args, tools: ['*'] };
   // VS Code needs the type; Claude Code writes it itself (`claude mcp add-json`).
-  return client === 'vscode' || client === 'claude-code' ? { type: 'stdio', command, args } : { command, args };
+  return client === 'vscode' || client === 'claude-code' || client === 'cline' ? { type: 'stdio', command, args } : { command, args };
 }
 
 /** The file each client reads its MCP servers from, on the platform the input is for (docs cited above). */
@@ -224,6 +299,8 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
       return openCodeFile(p, options.global ? openCodeConfigDir(p, home, env) : input.project, options.exists);
     case 'copilot':
       return p.join(env.COPILOT_HOME || p.join(home, '.copilot'), 'mcp-config.json');
+    case 'cline':
+      return clineSettings(p, input.platform, home, env, options.editor, options.exists).file;
   }
 }
 
@@ -241,6 +318,8 @@ export interface Target {
   /** Trailing commas allowed too (OpenCode's JSONC). */
   trailingCommas: boolean;
   entry: StdioEntry | OpenCodeEntry;
+  /** Keys of an existing entry that belong to the user (Cline's `disabled`, `autoApprove`...): ignored when comparing, kept on update. */
+  keep?: readonly string[];
 }
 
 export function target(client: Client, input: ConnectInput, options: TargetOptions): Target {
@@ -254,6 +333,7 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
     comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'opencode' || client === 'copilot',
     trailingCommas: client === 'opencode',
     entry: entryFor(client, input),
+    ...(client === 'cline' ? { keep: CLINE_KEEP } : {}),
   };
 }
 
@@ -261,9 +341,14 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
  * The same server, written either way: `type: "stdio"` and an empty `env` say nothing new.
  * OpenCode: a missing `enabled` is `true`, an empty `environment` none.
  */
-export function sameEntry(existing: unknown, wanted: StdioEntry | OpenCodeEntry): boolean {
+export function sameEntry(existing: unknown, wanted: StdioEntry | OpenCodeEntry, keep: readonly string[] = []): boolean {
   if (!existing || typeof existing !== 'object' || Array.isArray(existing)) return false;
-  const record = existing as Record<string, unknown>;
+  let record = existing as Record<string, unknown>;
+  // Cline 4's CLI writes { transport: { type, command, args, env }, disabled, ... }: the same server as the flat form.
+  if (keep.length > 0 && record.transport && typeof record.transport === 'object' && !Array.isArray(record.transport)) {
+    const { transport, ...rest } = record;
+    record = { ...rest, ...(transport as Record<string, unknown>) };
+  }
   if (Array.isArray(wanted.command)) {
     const want = wanted as OpenCodeEntry;
     const env = record.environment;
@@ -275,6 +360,7 @@ export function sameEntry(existing: unknown, wanted: StdioEntry | OpenCodeEntry)
   wanted = wanted as StdioEntry;
   for (const [key, value] of Object.entries(record)) {
     if (key === 'command' || key === 'args') continue;
+    if (keep.includes(key)) continue;
     if (key === 'type' && value === 'stdio') continue;
     if (key === 'type' && value === 'local' && wanted.type === 'local') continue;
     // Copilot CLI: a missing `tools` is `["*"]`.
@@ -303,6 +389,8 @@ export interface JsonOptions {
   /** The object that holds the servers (default `mcpServers`). */
   key?: string;
   name?: string;
+  /** Keys of an existing entry that are the user's (Cline): not a difference, and carried into an updated entry. */
+  keep?: readonly string[];
 }
 
 const newline = (text: string) => (text.includes('\r\n') ? '\r\n' : '\n');
@@ -590,11 +678,11 @@ function spliceJson(text: string, loc: JsonLocation, at: number, end: number, in
   return text.slice(0, loc.offset + at) + insert + text.slice(loc.offset + end);
 }
 
-function checkJson(oldText: string | null, newText: string, comments: boolean, key: string, name: string, wanted: StdioEntry | OpenCodeEntry | null, trailingCommas = false): void {
+function checkJson(oldText: string | null, newText: string, comments: boolean, key: string, name: string, wanted: StdioEntry | OpenCodeEntry | null, trailingCommas = false, keep: readonly string[] = []): void {
   const before = oldText === null || oldText.trim() === '' ? {} : parseJson(oldText, comments, trailingCommas).value;
   const after = parseJson(newText, comments, trailingCommas).value as Record<string, unknown>;
   const entry = (after[key] as Record<string, unknown> | undefined)?.[name];
-  const entryOk = wanted ? sameEntry(entry, wanted) : entry === undefined;
+  const entryOk = wanted ? sameEntry(entry, wanted, keep) : entry === undefined;
   if (!entryOk || !deepEqual(withoutEntry(before, key, name), withoutEntry(after, key, name))) {
     throw new Error(`internal check failed: the edited file would differ in more than the ${name} entry. Nothing was written.`);
   }
@@ -606,6 +694,7 @@ export function planJson(text: string | null, entry: StdioEntry | OpenCodeEntry,
   const key = options.key ?? 'mcpServers';
   const comments = options.comments ?? false;
   const trailing = options.trailingCommas ?? false;
+  const keep = options.keep ?? [];
   if (text === null || text.trim() === '') return { status: 'add', text: `${JSON.stringify({ [key]: { [name]: entry } }, null, 2)}\n` };
   const loc = locateJson(text, comments, key, name, trailing);
   const nl = newline(text);
@@ -613,10 +702,14 @@ export function planJson(text: string | null, entry: StdioEntry | OpenCodeEntry,
   let next: string;
   let status: EditStatus;
   if (loc.member) {
-    if (sameEntry(JSON.parse(loc.blanked.slice(loc.member.valueStart, loc.member.valueEnd)), entry)) return { status: 'same', text };
+    const old = JSON.parse(loc.blanked.slice(loc.member.valueStart, loc.member.valueEnd));
+    if (sameEntry(old, entry, keep)) return { status: 'same', text };
     const multiline = /[\r\n]/.test(loc.blanked.slice(loc.servers!.start, loc.servers!.end));
     const indent = lineIndent(loc.blanked, loc.member.keyStart);
-    const value = multiline ? formatJson(entry, unit, indent, nl) : JSON.stringify(entry);
+    // The user's own settings on the entry (Cline's disabled, autoApprove...) survive the update.
+    const kept = keep.length > 0 && old && typeof old === 'object' && !Array.isArray(old) ? Object.fromEntries(Object.entries(old).filter(([k]) => keep.includes(k))) : {};
+    const merged = { ...entry, ...kept };
+    const value = multiline ? formatJson(merged, unit, indent, nl) : JSON.stringify(merged);
     next = spliceJson(text, loc, loc.member.valueStart, loc.member.valueEnd, value);
     status = 'update';
   } else if (loc.servers) {
@@ -628,7 +721,7 @@ export function planJson(text: string | null, entry: StdioEntry | OpenCodeEntry,
     next = spliceJson(text, loc, ins.at, ins.end, ins.text);
     status = 'add';
   }
-  checkJson(text, next, comments, key, name, entry, trailing);
+  checkJson(text, next, comments, key, name, entry, trailing, keep);
   return { status, text: next };
 }
 
@@ -1064,6 +1157,8 @@ export interface ConnectRun {
   global: boolean;
   /** VS Code: `root` writes the project's `.mcp.json` instead of `.vscode/mcp.json` (default `vscode`). */
   vscodeFile?: VscodeFile;
+  /** Cline: which settings file (`--editor code`); default: found by looking. */
+  editor?: ClineEditor;
   input: ConnectInput;
   home: string;
   env: Record<string, string | undefined>;
@@ -1162,6 +1257,8 @@ function localClaudeEntries(text: string | null, name: string): string[] {
   }
 }
 
+const CLINE_EDITOR_NAMES: Record<Exclude<ClineEditor, 'shared'>, string> = { code: 'VS Code', insiders: 'VS Code Insiders', vscodium: 'VSCodium', cursor: 'Cursor', windsurf: 'Windsurf' };
+
 /** True when an OpenCode file (JSONC) has `mcp.servers.baton`, OpenCode 2's own form. */
 export function openCodeServersEntry(text: string, name = SERVER_NAME): boolean {
   try {
@@ -1196,6 +1293,12 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         "OpenCode's terminal does not draw MCP Apps views, so Baton's gallery does not draw there: the tools still answer in text.",
         "(OpenCode 2's desktop app draws MCP Apps behind its experimental mcp_apps flag; not tried with Baton.)",
       ].join('\n');
+    case 'cline':
+      return [
+        "Cline watches the file and picks the change up: open Cline's MCP Servers panel (the server icon at the top of its chat) to see baton. Baton is not tied to a project, so it works in any folder.",
+        'Cline asks before it runs an MCP tool unless you turned auto-approve on for it.',
+        "Cline's chat does not draw MCP Apps views (its VS Code extension never reads ui:// resources, in 3.88.1 and 4.1.30), so Baton's gallery does not draw there: the tools still answer in text.",
+      ].join('\n');
     case 'copilot':
       return [
         'Start copilot (any folder: the server starts in the folder you run it in); `/mcp` lists the servers, `/mcp reload` picks up a change in a running session.',
@@ -1226,8 +1329,37 @@ export async function runConnect(run: ConnectRun): Promise<number> {
     say(`CODEX_HOME is ${run.env.CODEX_HOME}, which does not exist (Codex refuses it too). Nothing changed.`);
     return 1;
   }
-  const t = target(client, run.input, { home: run.home, env: run.env, global: run.global, ...(run.vscodeFile ? { vscodeFile: run.vscodeFile } : {}) });
+  const platformPath = run.input.platform === 'win32' ? path.win32 : path.posix;
+  if (client === 'cline') {
+    const problem = clineEnvProblem(platformPath, run.env);
+    if (problem) {
+      say(`${problem} Nothing changed.`);
+      return 1;
+    }
+  }
+  // --remove looks for the Cline file that has the entry; --write for the one Cline reads.
+  const hasEntry = (file: string) => {
+    try {
+      return fs.statSync(file).isFile() && fs.readFileSync(file, 'utf8').includes(`"${SERVER_NAME}"`);
+    } catch {
+      return false;
+    }
+  };
+  const t = target(client, run.input, {
+    home: run.home,
+    env: run.env,
+    global: run.global,
+    ...(run.vscodeFile ? { vscodeFile: run.vscodeFile } : {}),
+    ...(run.editor ? { editor: run.editor } : {}),
+    ...(client === 'cline' && action === 'remove' ? { exists: hasEntry } : {}),
+  });
   const rootFile = client === 'vscode' && run.vscodeFile === 'root';
+  // Cline expands ${env:NAME} in a server's command and arguments.
+  if (action === 'write' && client === 'cline' && [(t.entry as StdioEntry).command, ...(t.entry as StdioEntry).args].some((word) => word.includes('${env:'))) {
+    say("Cline reads ${env:NAME} in a server's command and arguments as an environment variable, and a path here has one, so the entry would start the wrong thing. Nothing changed.");
+    say(`Move or copy Baton to a folder without that in its path, or add the entry by hand (${print}).`);
+    return 1;
+  }
   // Copilot CLI and VS Code read $NAME / ${NAME} in a server's command and arguments as a variable.
   if (action === 'write' && (client === 'copilot' || rootFile)) {
     const entry = t.entry as StdioEntry;
@@ -1244,7 +1376,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
     original = readConfig(t.file);
     if (t.format === 'toml') edit = action === 'write' ? planToml(original, t.entry as StdioEntry) : removeToml(original);
     else {
-      const options = { comments: t.comments, key: t.key, trailingCommas: t.trailingCommas };
+      const options = { comments: t.comments, key: t.key, trailingCommas: t.trailingCommas, ...(t.keep ? { keep: t.keep } : {}) };
       edit = action === 'write' ? planJson(original, t.entry, options) : removeJson(original, options);
     }
   } catch (error) {
@@ -1323,6 +1455,11 @@ export async function runConnect(run: ConnectRun): Promise<number> {
 
   if (action === 'remove') {
     say(`Removed Baton from ${label} (${t.file}).`);
+    if (client === 'cline') {
+      const files = clineFiles(platformPath, run.input.platform, run.home, run.env);
+      const others = [['shared', files.shared] as const, ...Object.entries(files.editors)].filter(([, file]) => file !== t.file && hasEntry(file));
+      for (const [editor, file] of others) say(`${file} has a baton entry too: run this again with --editor ${editor} to take it out.`);
+    }
     return 0;
   }
   say(`Done: ${label} starts Baton's MCP server from ${t.file}, as agent "${run.input.agent}".`);
@@ -1341,5 +1478,16 @@ export async function runConnect(run: ConnectRun): Promise<number> {
     say(`Note: the server path is in npx's install cache, which npm may clean; from a clone or an installed package the path stays. Run this again if ${label} cannot start Baton.`);
   }
   say(nextStep(client, run.input, run.global, rootFile));
+  if (client === 'cline') {
+    const files = clineFiles(platformPath, run.input.platform, run.home, run.env);
+    const editor = Object.entries(files.editors).find(([, file]) => file === t.file)?.[0] as Exclude<ClineEditor, 'shared'> | undefined;
+    if (!editor) {
+      say("That is the settings file Cline 4.x reads (the VS Code extension, its CLI and JetBrains share it). Cline 3.x reads the extension's own file instead:");
+      say(`run this again with --editor code (or insiders, vscodium, cursor, windsurf) to write ${files.editors.code}.`);
+    } else {
+      say(`That is Cline 3.x's file in ${CLINE_EDITOR_NAMES[editor]}'s storage. Cline 4.x reads ${files.shared} instead (it copies the 3.x file's servers once, at the upgrade, and never again):`);
+      say('if you are on 4.x, run this again with --editor shared.');
+    }
+  }
   return 0;
 }

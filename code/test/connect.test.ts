@@ -12,6 +12,7 @@ import {
   CLIENTS,
   blankJsonComments,
   blankTrailingCommas,
+  clineFiles,
   configFile,
   entryFor,
   openCodeServersEntry,
@@ -22,6 +23,7 @@ import {
   scanToml,
   type ClaudeCli,
   type Client,
+  type ClineEditor,
   type ConnectInput,
 } from '../src/connect.js';
 import { programArgs } from './entry.js';
@@ -71,6 +73,11 @@ interface RunOptions {
   confirm?: ((q: string) => Promise<boolean>) | null;
   global?: boolean;
   vscodeFile?: 'root' | 'vscode';
+  /** Cline: which settings file. */
+  editor?: ClineEditor;
+  /** Replaces the sandbox's environment (Cline's CLINE_* variables). */
+  env?: Record<string, string | undefined>;
+  input?: ConnectInput;
   claude?: ClaudeCli;
 }
 
@@ -82,9 +89,10 @@ async function run(s: Sandbox, client: Client, action: 'write' | 'remove', o: Ru
     yes: o.yes ?? true,
     global: o.global ?? false,
     ...(o.vscodeFile ? { vscodeFile: o.vscodeFile } : {}),
-    input: s.input,
+    ...(o.editor ? { editor: o.editor } : {}),
+    input: o.input ?? s.input,
     home: s.home,
-    env: s.env,
+    env: o.env ?? s.env,
     confirm: o.confirm === undefined ? null : o.confirm,
     out: (t) => {
       out += t;
@@ -96,6 +104,7 @@ async function run(s: Sandbox, client: Client, action: 'write' | 'remove', o: Ru
 }
 
 const fileOf = (s: Sandbox, client: Client, global = false) => configFile(client, s.input, { home: s.home, env: s.env, global });
+const clineFile = (s: Sandbox, editor?: ClineEditor) => configFile('cline', s.input, { home: s.home, env: s.env, ...(editor ? { editor } : {}) });
 const backups = (file: string) => (existsSync(path.dirname(file)) ? readdirSync(path.dirname(file)).filter((f) => f.startsWith(`${path.basename(file)}.baton-`) && f.endsWith('.bak')) : []);
 const put = (file: string, text: string) => {
   mkdirSync(path.dirname(file), { recursive: true });
@@ -327,6 +336,8 @@ test('the entries: the printed server and agent; an absolute Node for the deskto
   assert.deepEqual(entryFor('opencode', input), { type: 'local', command: ['/n/bin/node', ...args], enabled: true });
   // Copilot CLI: its own type word, all tools, a terminal agent so `node` (its token is never in it).
   assert.deepEqual(entryFor('copilot', input), { type: 'local', command: 'node', args, tools: ['*'] });
+  // Cline: an editor's extension host, so this Node by its absolute path, typed stdio; the token is never in it.
+  assert.deepEqual(entryFor('cline', input), { type: 'stdio', command: '/n/bin/node', args });
 });
 
 test('Copilot CLI entries: type stdio or local and a missing or full tools list are the same server; anything else is not', () => {
@@ -470,6 +481,174 @@ test("claude-code --global: with claude on PATH its own commands make the change
   assert.equal((await run(s, 'claude-code', 'write', { claude: fake })).code, 0);
   assert.equal(calls.length, 0);
   assertEntry(s, 'claude-code', readFileSync(path.join(s.project, '.mcp.json'), 'utf8'));
+});
+
+test("cline: the shared 4.x file, or an editor's 3.x file; the environment variables Cline's own code reads", () => {
+  const linux = { platform: 'linux' as const, project: '/p' };
+  const mac = { platform: 'darwin' as const, project: '/p' };
+  const win = { platform: 'win32' as const, project: 'C:\\p' };
+  const options = { home: '/home/ana', env: {} };
+  const shared = '/home/ana/.cline/data/settings/cline_mcp_settings.json';
+  const under = (folder: string) => `${folder}/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json`;
+  assert.equal(configFile('cline', linux, options), shared);
+  assert.equal(configFile('cline', linux, { ...options, editor: 'shared' }), shared);
+  assert.equal(configFile('cline', linux, { ...options, editor: 'code' }), under('/home/ana/.config/Code'));
+  assert.equal(configFile('cline', mac, { ...options, editor: 'code' }), under('/home/ana/Library/Application Support/Code'));
+  assert.equal(configFile('cline', linux, { ...options, editor: 'insiders' }), under('/home/ana/.config/Code - Insiders'));
+  assert.equal(configFile('cline', linux, { ...options, editor: 'vscodium' }), under('/home/ana/.config/VSCodium'));
+  assert.equal(configFile('cline', linux, { ...options, editor: 'cursor' }), under('/home/ana/.config/Cursor'));
+  assert.equal(configFile('cline', linux, { ...options, editor: 'windsurf' }), under('/home/ana/.config/Windsurf'));
+  // Linux: an absolute $XDG_CONFIG_HOME moves VS Code's folder, a relative one does not.
+  assert.equal(configFile('cline', linux, { home: '/home/ana', env: { XDG_CONFIG_HOME: '/srv/xdg' }, editor: 'code' }), under('/srv/xdg/Code'));
+  assert.equal(configFile('cline', linux, { home: '/home/ana', env: { XDG_CONFIG_HOME: 'rel' }, editor: 'code' }), under('/home/ana/.config/Code'));
+  // 4.x: CLINE_MCP_SETTINGS_PATH, else CLINE_DATA_DIR/settings, else CLINE_DIR/data/settings (empty counts as unset).
+  assert.equal(configFile('cline', linux, { home: '/home/ana', env: { CLINE_DIR: '/srv/cline' } }), '/srv/cline/data/settings/cline_mcp_settings.json');
+  assert.equal(configFile('cline', linux, { home: '/home/ana', env: { CLINE_DIR: '/srv/cline', CLINE_DATA_DIR: '/srv/data' } }), '/srv/data/settings/cline_mcp_settings.json');
+  assert.equal(configFile('cline', linux, { home: '/home/ana', env: { CLINE_DIR: '/srv/cline', CLINE_DATA_DIR: '/srv/data', CLINE_MCP_SETTINGS_PATH: '/srv/mcp.json' } }), '/srv/mcp.json');
+  assert.equal(configFile('cline', linux, { home: '/home/ana', env: { CLINE_DIR: '', CLINE_DATA_DIR: '  ', CLINE_MCP_SETTINGS_PATH: '' } }), shared);
+  // Without --editor: the shared file if it exists, else the first 3.x file that exists, else the shared one.
+  const has = (...files: string[]) => ({ home: '/home/ana', env: {}, exists: (file: string) => files.includes(file) });
+  const code3 = under('/home/ana/.config/Code');
+  const cursor3 = under('/home/ana/.config/Cursor');
+  assert.equal(configFile('cline', linux, has()), shared);
+  assert.equal(configFile('cline', linux, has(code3)), code3);
+  assert.equal(configFile('cline', linux, has(cursor3, code3)), code3);
+  assert.equal(configFile('cline', linux, has(cursor3)), cursor3);
+  assert.equal(configFile('cline', linux, has(code3, shared)), shared);
+  assert.equal(configFile('cline', linux, { ...has(shared), editor: 'code' }), code3, '--editor wins over what exists');
+  assert.equal(clineFiles(path.posix, 'linux', '/home/ana', {}).shared, shared);
+  // Windows.
+  const w = { home: 'C:\\Users\\Ana Li', env: {} };
+  assert.equal(configFile('cline', win, w), 'C:\\Users\\Ana Li\\.cline\\data\\settings\\cline_mcp_settings.json');
+  assert.equal(configFile('cline', win, { ...w, editor: 'code' }), 'C:\\Users\\Ana Li\\AppData\\Roaming\\Code\\User\\globalStorage\\saoudrizwan.claude-dev\\settings\\cline_mcp_settings.json');
+  assert.equal(configFile('cline', win, { home: w.home, env: { APPDATA: 'D:\\Roaming', CLINE_DIR: 'D:\\cline' }, editor: 'vscodium' }), 'D:\\Roaming\\VSCodium\\User\\globalStorage\\saoudrizwan.claude-dev\\settings\\cline_mcp_settings.json');
+  assert.equal(configFile('cline', win, { home: w.home, env: { CLINE_DIR: 'D:\\cline' } }), 'D:\\cline\\data\\settings\\cline_mcp_settings.json');
+});
+
+test('cline: the shared 4.x file by default; the reply says the gallery does not draw, how to reach Cline 3.x\'s file, what Cline asks, and the entry has no token', async () => {
+  const s = sandbox('cline');
+  const file = clineFile(s);
+  const { code, out } = await run(s, 'cline', 'write');
+  assert.equal(code, 0, out);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { mcpServers: { baton: entryFor('cline', s.input) } });
+  assert.deepEqual((servers('cline', readFileSync(file, 'utf8')).baton as { args: string[] }).args.slice(1), ['--agent', 'cline']);
+  assert.ok(!/bt_|token/i.test(readFileSync(file, 'utf8')), 'no token in the file');
+  assert.ok(out.includes(file));
+  assert.match(out, /The entry holds no token/);
+  assert.match(out, /the settings file Cline 4\.x reads/);
+  assert.match(out, /--editor code/);
+  assert.match(out, /does not draw MCP Apps views/);
+  assert.match(out, /the tools still answer in text/);
+  assert.match(out, /MCP Servers panel/);
+  assert.ok(!existsSync(clineFile(s, 'code')));
+});
+
+test('cline: without --editor an existing 3.x file is the one written; --editor decides; the shared file wins once it exists; --remove finds the entry and names the others', async () => {
+  const s = sandbox('cline');
+  const code3 = clineFile(s, 'code');
+  put(code3, '{\n  "mcpServers": {}\n}\n');
+  let r = await run(s, 'cline', 'write');
+  assert.equal(r.code, 0, r.out);
+  assert.equal((servers('cline', readFileSync(code3, 'utf8')).baton as { type: string }).type, 'stdio');
+  assert.ok(!existsSync(clineFile(s, 'shared')));
+  assert.match(r.out, /Cline 3\.x's file in VS Code's storage/);
+  assert.match(r.out, /--editor shared/);
+  // --remove finds the entry where it is.
+  r = await run(s, 'cline', 'remove');
+  assert.equal(r.code, 0, r.out);
+  assert.equal(readFileSync(code3, 'utf8'), '{\n  "mcpServers": {}\n}\n');
+  assert.ok(!existsSync(clineFile(s, 'shared')));
+  // --editor cursor makes Cursor's file though VS Code's exists.
+  r = await run(s, 'cline', 'write', { editor: 'cursor' });
+  assert.equal(r.code, 0, r.out);
+  assert.ok(existsSync(clineFile(s, 'cursor')));
+  assert.match(r.out, /Cursor's storage/);
+  // --editor shared, and the shared file once it exists, win over the 3.x files.
+  assert.equal((await run(s, 'cline', 'write', { editor: 'shared' })).code, 0);
+  assert.ok(existsSync(clineFile(s, 'shared')));
+  put(code3, '{\n  "mcpServers": {}\n}\n');
+  const moved: ConnectInput = { ...s.input, mcp: path.join(s.root, 'moved', 'mcp.js') };
+  assert.equal((await run(s, 'cline', 'write', { input: moved })).code, 0);
+  assert.ok(readFileSync(clineFile(s, 'shared'), 'utf8').includes('moved'));
+  assert.equal(readFileSync(code3, 'utf8'), '{\n  "mcpServers": {}\n}\n');
+  // --remove with no --editor takes it out of the first file that has it, and names the others.
+  r = await run(s, 'cline', 'remove');
+  assert.equal(r.code, 0, r.out);
+  assert.ok(r.out.includes(`${clineFile(s, 'cursor')} has a baton entry too: run this again with --editor cursor`), r.out);
+  assert.ok(!readFileSync(clineFile(s, 'shared'), 'utf8').includes('baton'));
+});
+
+test("cline: disabled, autoApprove, timeout and metadata are the user's: not a difference, kept on update; the CLI's nested form is the same entry", async () => {
+  const s = sandbox('cline');
+  const file = clineFile(s);
+  const base = entryFor('cline', s.input);
+  const mine = { disabled: true, autoApprove: ['baton_status'], timeout: 120, metadata: { note: 'x' } };
+  const text = `${JSON.stringify({ mcpServers: { baton: { ...base, ...mine } } }, null, 2)}\n`;
+  put(file, text);
+  let r = await run(s, 'cline', 'write');
+  assert.match(r.out, /nothing to change/);
+  assert.equal(readFileSync(file, 'utf8'), text);
+  // Cline 4's CLI writes { transport: {...}, disabled }: the same server.
+  const nested = `${JSON.stringify({ mcpServers: { baton: { transport: { type: 'stdio', command: base.command, args: base.args }, disabled: false } } }, null, 2)}\n`;
+  put(file, nested);
+  r = await run(s, 'cline', 'write');
+  assert.match(r.out, /nothing to change/);
+  assert.equal(readFileSync(file, 'utf8'), nested);
+  // The clone moved: the command changes, the user's keys stay.
+  put(file, text);
+  const moved: ConnectInput = { ...s.input, mcp: path.join(s.root, 'moved', 'mcp.js') };
+  r = await run(s, 'cline', 'write', { input: moved });
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(servers('cline', readFileSync(file, 'utf8')).baton, { ...entryFor('cline', moved), ...mine });
+  assert.equal(backups(file).length, 1);
+  // A key that is not Cline's own makes the entry stale.
+  put(file, JSON.stringify({ mcpServers: { baton: { ...base, cwd: '/elsewhere' } } }));
+  r = await run(s, 'cline', 'write');
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(servers('cline', readFileSync(file, 'utf8')).baton, base);
+  // Other servers (with Cline's own keys) stay as they were.
+  const other = { command: 'other-server', args: [], disabled: false, autoApprove: ['x'], timeout: 60 };
+  put(file, `${JSON.stringify({ mcpServers: { other } }, null, 2)}\n`);
+  assert.equal((await run(s, 'cline', 'write')).code, 0);
+  assert.deepEqual(servers('cline', readFileSync(file, 'utf8')), { other, baton: base });
+  assert.equal((await run(s, 'cline', 'remove')).code, 0);
+  assert.deepEqual(servers('cline', readFileSync(file, 'utf8')), { other });
+});
+
+test('cline reads strict JSON: comments are refused and the file left alone; so is a path Cline would expand (${env:...}) and a relative CLINE_* path', async () => {
+  const s = sandbox('cline');
+  const file = clineFile(s);
+  const commented = '{\n  // mine\n  "mcpServers": {}\n}\n';
+  put(file, commented);
+  let r = await run(s, 'cline', 'write');
+  assert.equal(r.code, 1);
+  assert.match(r.out, /not valid JSON/);
+  assert.equal(readFileSync(file, 'utf8'), commented);
+  rmSync(file);
+  const odd: ConnectInput = { ...s.input, mcp: '/opt/${env:HOME}/baton/mcp.js' };
+  r = await run(s, 'cline', 'write', { input: odd });
+  assert.equal(r.code, 1);
+  assert.match(r.out, /Cline reads \${env:NAME}/);
+  assert.ok(!existsSync(file));
+  // A plain $ is not Cline's syntax.
+  assert.equal((await run(s, 'cline', 'write', { input: { ...s.input, mcp: '/opt/$HOME/baton/mcp.js' } })).code, 0);
+  for (const name of ['CLINE_DIR', 'CLINE_DATA_DIR', 'CLINE_MCP_SETTINGS_PATH']) {
+    r = await run(s, 'cline', 'write', { env: { ...s.env, [name]: 'relative/cline' } });
+    assert.equal(r.code, 1, name);
+    assert.ok(r.out.includes(`${name} is "relative/cline", a relative path`), r.out);
+    assert.ok(!existsSync(path.join(s.project, 'relative')));
+  }
+});
+
+test('cline: the environment variables Cline reads move the file', async () => {
+  const s = sandbox('cline');
+  const dir = path.join(s.root, 'cline-dir');
+  assert.equal((await run(s, 'cline', 'write', { env: { ...s.env, CLINE_DIR: dir } })).code, 0);
+  assert.ok(existsSync(path.join(dir, 'data', 'settings', 'cline_mcp_settings.json')));
+  const exact = path.join(s.root, 'somewhere', 'mcp.json');
+  assert.equal((await run(s, 'cline', 'write', { env: { ...s.env, CLINE_DIR: dir, CLINE_MCP_SETTINGS_PATH: exact } })).code, 0);
+  assert.equal((servers('cline', readFileSync(exact, 'utf8')).baton as { type: string }).type, 'stdio');
+  assert.ok(!existsSync(clineFile(s, 'shared')));
 });
 
 test('edits are one splice: add then remove gives every file back byte for byte, comments in place', () => {
@@ -670,6 +849,7 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['opencode', []],
     ['opencode', ['--global']],
     ['copilot', []],
+    ['cline', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // One at a time: two clients' files may not be written together, but each run is one Node start-up.
   for (const [client, flags] of targets) {
@@ -702,6 +882,10 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
   assert.equal(copilot.type, 'local');
   assert.deepEqual(copilot.tools, ['*']);
   assert.deepEqual(copilot.args.slice(1), ['--agent', 'copilot'], 'the label matches the handoff label <user>/copilot');
+  const cline = (JSON.parse(readFileSync(path.join(c.home, '.cline', 'data', 'settings', 'cline_mcp_settings.json'), 'utf8')) as { mcpServers: { baton: { type: string; command: string; args: string[] } } }).mcpServers.baton;
+  assert.equal(cline.type, 'stdio');
+  assert.equal(cline.command, process.execPath, 'Cline gets this Node by its absolute path');
+  assert.deepEqual(cline.args.slice(1), ['--agent', 'cline'], 'the label matches the handoff label <user>/cline');
   // --agent still names the label.
   const labelled = await baton(c, ['mcp-config', '--client', 'gemini', '--agent', 'gemini-work', '--write', '--yes']);
   assert.equal(labelled.code, 0, labelled.stdout);
@@ -738,7 +922,7 @@ test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --
 
 test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
   const c = cliSandbox();
-  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline'].map((client) => baton(c, ['mcp-config', '--client', client])));
   const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
   const args = (agent: string) => [mcp, '--agent', agent];
   // Byte for byte what mcp-config printed before --write existed.
@@ -759,7 +943,9 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.match(opencode.stderr, /opencode\.json .*--write \[--global\]\. OpenCode's terminal does not draw Baton's gallery: the tools answer in text\./);
   assert.deepEqual(JSON.parse(copilot.stdout), { mcpServers: { baton: { type: 'local', command: 'node', args: args('copilot'), tools: ['*'] } } });
   assert.match(copilot.stderr, /mcp-config\.json .*--write\. Copilot CLI is a terminal/);
-  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  assert.deepEqual(JSON.parse(cline.stdout), { mcpServers: { baton: { type: 'stdio', command: process.execPath, args: args('cline') } } });
+  assert.match(cline.stderr, /cline_mcp_settings\.json \(the file Cline 4\.x reads; Cline 3\.x reads .*saoudrizwan\.claude-dev.*--write --editor code.*Cline's chat does not draw Baton's gallery/);
+  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.deepEqual(readdirSync(c.project), []);
 });
 
@@ -790,6 +976,41 @@ test('the CLI: --vscode-file root writes the project .mcp.json for vscode (no to
   const r = await baton(c, ['mcp-config', '--client', 'vscode', '--vscode-file', 'root', '--remove', '--yes']);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^Removed Baton from /m);
+});
+
+test('the CLI: --editor picks Cline\'s file (no token), and is refused for other clients, other values and a plain print', async () => {
+  const c = cliSandbox();
+  const [other, bad, print] = await Promise.all([
+    baton(c, ['mcp-config', '--client', 'cursor', '--editor', 'code', '--write', '--yes']),
+    baton(c, ['mcp-config', '--client', 'cline', '--editor', 'zed', '--write', '--yes']),
+    baton(c, ['mcp-config', '--client', 'cline', '--editor', 'code']),
+  ]);
+  assert.equal(other.code, 1);
+  assert.match(other.stderr, /--editor is for --client cline only/);
+  assert.equal(bad.code, 1);
+  assert.match(bad.stderr, /--editor needs shared .* code, insiders, vscodium, cursor or windsurf/);
+  assert.equal(print.code, 1);
+  assert.match(print.stderr, /--editor goes with --write or --remove/);
+  assert.deepEqual(readdirSync(c.project), [], 'nothing was written');
+  assert.deepEqual(readdirSync(c.home), ['.baton'], 'nothing was written in HOME');
+
+  const files = clineFiles(process.platform === 'win32' ? path.win32 : path.posix, process.platform, c.home, c.env);
+  const w = await baton(c, ['mcp-config', '--client', 'cline', '--write', '--yes']);
+  assert.equal(w.code, 0, w.stdout + w.stderr);
+  assert.ok(existsSync(files.shared));
+  assert.match(w.stdout, /^Done: Cline starts Baton's MCP server from .*, as agent "cline"\./m);
+  const v = await baton(c, ['mcp-config', '--client', 'cline', '--editor', 'code', '--write', '--yes']);
+  assert.equal(v.code, 0, v.stdout + v.stderr);
+  assert.ok(existsSync(files.editors.code));
+  for (const f of [files.shared, files.editors.code]) {
+    const text = readFileSync(f, 'utf8');
+    assert.ok(!text.includes(TOKEN) && !text.includes('bt_'), `${f} holds no token`);
+    assert.deepEqual((JSON.parse(text) as { mcpServers: { baton: { type: string; args: string[] } } }).mcpServers.baton.args.slice(1), ['--agent', 'cline']);
+  }
+  const r = await baton(c, ['mcp-config', '--client', 'cline', '--remove', '--yes']);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /has a baton entry too: run this again with --editor code/);
+  assert.equal((await baton(c, ['mcp-config', '--client', 'cline', '--editor', 'code', '--remove', '--yes'])).code, 0);
 });
 
 test('the CLI: claude-code --global runs the claude on PATH (a fake script here) and checks what it wrote', { skip: process.platform === 'win32' && 'a POSIX script stands in for claude' }, async () => {

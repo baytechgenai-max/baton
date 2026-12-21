@@ -204,6 +204,7 @@ baton mcp-config --client vscode --write           # .vscode/mcp.json in this fo
 baton mcp-config --client gemini --write           # ~/.gemini/settings.json
 baton mcp-config --client opencode --write         # opencode.json in this folder (or the opencode.jsonc it has); --global: ~/.config/opencode/opencode.json
 baton mcp-config --client copilot --write         # GitHub Copilot CLI: ~/.copilot/mcp-config.json ($COPILOT_HOME when set)
+baton mcp-config --client cline --write           # Cline: cline_mcp_settings.json (4.x: ~/.cline/data/settings/; --editor code|insiders|vscodium|cursor|windsurf|shared picks the file; plain JSON, its chat draws no gallery)
 baton mcp-config --client vscode --write --vscode-file root   # vscode: the project's .mcp.json instead of .vscode/mcp.json
 baton mcp-config --client vscode --remove          # take it out again
 ```
