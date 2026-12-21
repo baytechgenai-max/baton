@@ -41,6 +41,8 @@ const user = (at: number, ...parts: Part[]): CrushMsg => ({ role: 'user', parts,
 const agent = (at: number, ...parts: Part[]): CrushMsg => ({ role: 'assistant', parts, at });
 const tool = (at: number, ...parts: Part[]): CrushMsg => ({ role: 'tool', parts, at });
 
+/** How edit and multiedit return a result that is not an error (`NewEditTool`): wrapped, then any LSP diagnostics. */
+const wrapped = (text: string, diagnostics = ''): string => `<result>\n${text}\n</result>\n${diagnostics}`;
 const cwdTag = (root: string) => `\n\n<cwd>${root.split(path.sep).join('/')}</cwd>`;
 const bashMeta = (extra: Json = {}): Json => ({ start_time: 1, end_time: 2, output: 'LEAK-TOOL-OUTPUT', description: 'LEAK-TOOL-OUTPUT', working_directory: '/w', ...extra });
 
@@ -67,8 +69,8 @@ export function crushMessages(root: string): CrushMsg[] {
     agent(20, call('t2', 'edit', { file_path: 'src/sum.ts', old_string: 'LEAK-FILE-BODY a + b', new_string: 'LEAK-FILE-BODY (a ?? 0) + (b ?? 0)' }), call('t3', 'edit', { file_path: abs('tests/sum.test.ts'), old_string: '', new_string: 'LEAK-FILE-BODY test' })),
     tool(
       21,
-      result('t2', 'edit', `Content replaced in file: ${abs('src/sum.ts')}`, { additions: 1, removals: 1, old_content: 'LEAK-FILE-BODY', new_content: 'LEAK-FILE-BODY' }),
-      result('t3', 'edit', `File created: ${abs('tests/sum.test.ts')}`, { additions: 5, removals: 0, old_content: '', new_content: 'LEAK-FILE-BODY' }),
+      result('t2', 'edit', wrapped(`Content replaced in file: ${abs('src/sum.ts')}`), { additions: 1, removals: 1, old_content: 'LEAK-FILE-BODY', new_content: 'LEAK-FILE-BODY' }),
+      result('t3', 'edit', wrapped(`File created: ${abs('tests/sum.test.ts')}`, '\n<diagnostics>LEAK-TOOL-OUTPUT</diagnostics>'), { additions: 5, removals: 0, old_content: '', new_content: 'LEAK-FILE-BODY' }),
     ),
     // write: Crush does not say whether the file was new (an edit here); multiedit; a refused write and a failed edit changed nothing.
     agent(
@@ -77,13 +79,15 @@ export function crushMessages(root: string): CrushMsg[] {
       call('t5', 'multiedit', { file_path: 'src/avg.ts', edits: [{ old_string: 'LEAK-FILE-BODY', new_string: 'x' }] }),
       call('t6', 'write', { file_path: 'src/denied.ts', content: 'LEAK-FILE-BODY' }),
       call('t7', 'edit', { file_path: 'src/missing.ts', old_string: 'a', new_string: 'b' }),
+      call('t7b', 'multiedit', { file_path: 'src/avg.test.ts', edits: [{ old_string: '', new_string: 'LEAK-FILE-BODY' }] }),
     ),
     tool(
       31,
       result('t4', 'write', `<result>\nFile successfully written: ${abs('docs/usage.md')}\n</result>`, { diff: 'LEAK-FILE-BODY', additions: 3, removals: 0 }),
-      result('t5', 'multiedit', `Applied 1 edits to file: ${abs('src/avg.ts')}`, { additions: 1, removals: 1, edits_applied: 1 }),
+      result('t5', 'multiedit', wrapped(`Applied 1 edits to file: ${abs('src/avg.ts')}`), { additions: 1, removals: 1, edits_applied: 1 }),
       result('t6', 'write', 'User denied permission', { diff: 'LEAK-FILE-BODY', outcome: 'denied' }, true),
       result('t7', 'edit', `file not found: ${abs('src/missing.ts')}`, {}, true),
+      result('t7b', 'multiedit', wrapped(`File created with 1 edits: ${abs('src/avg.test.ts')}`), { additions: 1, removals: 0, edits_applied: 1 }),
     ),
     agent(
       40,

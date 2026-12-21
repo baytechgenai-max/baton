@@ -41,7 +41,8 @@ import type { FileChange, PlanStep, SessionFile, SessionRecord } from './session
  *   of text is a prompt; a prompt Crush re-sends after summarizing ("The previous session was interrupted because
  *   it got too long, the initial user request was: ...") is not a new one.
  * - Tools: `edit { file_path, old_string, new_string }` ("File created: ..." when old_string was empty),
- *   `multiedit { file_path, edits }` ("File created with ..." likewise), `write { file_path, content }` (Crush does
+ *   `multiedit { file_path, edits }` ("File created with ..." likewise; both results wrapped as `<result>\n...\n</result>\n`
+ *   and followed by any LSP diagnostics, `NewEditTool` / `NewMultiEditTool`), `write { file_path, content }` (Crush does
  *   not record whether the file was new: an edit here), `lsp_replace_symbol { file_path }`, `download { file_path }`:
  *   each changed a file only when its result is not an error. `bash { command, run_in_background }`: its result
  *   is not an error even when the command failed; the output ends with Crush's own verdict, `Exit code N` (none when
@@ -279,7 +280,8 @@ export class CrushSession {
     if (!r || r.isError || r.outcome) return;
     const p = str(c.input.file_path) ?? str(r.meta.file_path);
     if (!p) return;
-    if (c.name === 'edit' || c.name === 'multiedit') return this.file(p, /^File created\b/.test(r.content) ? 'created' : 'edited');
+    // Both wrap their text as `<result>\n...\n</result>\n` (then any LSP diagnostics): the first line inside says what was done.
+    if (c.name === 'edit' || c.name === 'multiedit') return this.file(p, /^\s*(?:<result>\s*)?File created\b/.test(r.content) ? 'created' : 'edited');
     if (c.name === 'write' || c.name === 'lsp_replace_symbol' || c.name === 'download') this.file(p, 'edited');
   }
 

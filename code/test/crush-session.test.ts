@@ -76,7 +76,7 @@ function assertStory(rec: SessionRecord, repo: string, withChild: boolean): void
     CRUSH_LAST_TODOS.map((t) => ({ step: t.content, status: t.status })),
   );
   assert.equal(rec.planTool, 'todos');
-  // Results that say they ran: the refused write and the failed edit changed nothing; `File created:` is a new file; write is an edit.
+  // Results that say they ran: the refused write and the failed edit changed nothing; `File created` (inside the `<result>` wrapper) is a new file; write is an edit.
   assert.deepEqual(
     [...rec.files].map(([f, c]) => [rel(repo, f), c]),
     [
@@ -84,6 +84,7 @@ function assertStory(rec: SessionRecord, repo: string, withChild: boolean): void
       ['tests/sum.test.ts', 'created'],
       ['docs/usage.md', 'edited'],
       ['src/avg.ts', 'edited'],
+      ['src/avg.test.ts', 'created'], // multiedit whose first edit made the file
       ...(withChild ? [['lint-report.txt', 'edited']] : []),
       ['src/sed.ts', 'command'],
     ],
@@ -104,7 +105,7 @@ function assertStory(rec: SessionRecord, repo: string, withChild: boolean): void
   ]);
   // The first question was answered; the second was cancelled; the last message asks one more.
   assert.deepEqual(rec.questions, ['Should the README mention PORT too?', 'Do you want the tests split into two files?']);
-  assert.equal(rec.toolCalls, 22);
+  assert.equal(rec.toolCalls, 23);
 }
 
 test('a Crush session in .crush/crush.db: prompts, edits and commands from the tools\' results, the todos as the plan, open questions, a sub-agent read with its parent; reasoning, file bodies and outputs never read', { skip: noWriter }, async () => {
