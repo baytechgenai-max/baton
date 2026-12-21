@@ -10,6 +10,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdir, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 
 /**
@@ -677,4 +678,37 @@ export async function writeGooseSession(gooseDir, cwd) {
     ].join('\n'),
   );
   return db;
+}
+
+/**
+ * A short Continue session for `cwd` under `continueDir` (CONTINUE_GLOBAL_DIR here; Continue keeps
+ * `sessions/<id>.json` and the list `sessions/sessions.json` in its folder), as the VS Code extension writes it in agent
+ * mode (see code/test/continue-fixtures.ts): `workspaceDirectory` a folder URI, each assistant turn with its
+ * `toolCallStates`. An edit of greet.js, two runs of test.js with the exit code in the terminal tool's status (one
+ * fails), a run still in the background, and a question nobody answered. The extensions have no plan tool, so no plan.
+ */
+export async function writeContinueSession(continueDir, cwd) {
+  const id = '3f2b8c1e-5a7d-4e90-b1c4-9d6e0a2f7b11';
+  const call = (n, name, args, status, out, note) => {
+    const toolCall = { id: `call_${n}`, type: 'function', function: { name, arguments: JSON.stringify(args) } };
+    const state = { toolCallId: toolCall.id, toolCall, status, parsedArgs: args, output: [{ name: 'Tool Result', description: 'Tool execution result', content: out, ...(note ? { status: note } : {}) }] };
+    return [
+      { message: { role: 'assistant', content: '', toolCalls: [toolCall] }, contextItems: [], toolCallStates: [state] },
+      { message: { role: 'tool', content: out, toolCallId: toolCall.id }, contextItems: [] },
+    ];
+  };
+  const history = [
+    { message: { role: 'user', content: 'Make greet() ignore spaces around GREETING.' }, contextItems: [] },
+    ...call(1, 'edit_existing_file', { filepath: 'greet.js', changes: '...' }, 'done', 'Completed edit'),
+    ...call(2, 'run_terminal_command', { command: 'GREETING=hi node test.js' }, 'done', 'ok', 'Command completed'),
+    ...call(3, 'run_terminal_command', { command: "GREETING=' hi ' node test.js" }, 'done', 'expected hi', 'Command failed with exit code 1'),
+    ...call(4, 'run_terminal_command', { command: 'npm run e2e', waitForCompletion: false }, 'done', '', 'Command is running in the background...'),
+    { message: { role: 'assistant', content: 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?' }, contextItems: [] },
+  ];
+  const session = { sessionId: id, title: 'GREETING in greet.js', workspaceDirectory: pathToFileURL(cwd).href, history, mode: 'agent' };
+  const dir = path.join(continueDir, 'sessions');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, `${id}.json`), JSON.stringify(session, undefined, 2));
+  await writeFile(path.join(dir, 'sessions.json'), JSON.stringify([{ sessionId: id, title: session.title, dateCreated: String(Date.now()), workspaceDirectory: session.workspaceDirectory, messageCount: 5 }], undefined, 2));
+  return path.join(dir, `${id}.json`);
 }

@@ -15,6 +15,7 @@ import { COPILOT_ID, copilotStory, writeCopilotSession } from './copilot-fixture
 import { CLINE_TASK_ID, clineApi, clineUi, writeClineTask } from './cline-fixtures.js';
 import { aiderStory, writeAiderHistory } from './aider-fixtures.js';
 import { ROO_TASK_ID, rooApi, rooUi, writeRooTask } from './roo-fixtures.js';
+import { CONTINUE_IDE_ID, continueIdeSession, writeContinueSessions } from './continue-fixtures.js';
 import { ZED_THREAD_ID, writeZedThreads, zedThread } from './zed-fixtures.js';
 import { VSCODE_SESSION_ID, chatLog, folderMeta, vscodeChat, writeVscodeChat } from './vscode-fixtures.js';
 import { GOOSE_ID, gooseMessages, writeGooseDb } from './goose-fixtures.js';
@@ -55,6 +56,8 @@ function homeEnv(home: string, user: string): Record<string, string> {
     BATON_VSCODE_DIR: path.join(home, 'vscode-data'),
     // Goose's data folder: never the real one (~/.local/share/goose, %APPDATA%\\Block\\goose\\data on Windows).
     BATON_GOOSE_DIR: path.join(home, 'goose-data'),
+    // Continue's folder: never the real ~/.continue.
+    CONTINUE_GLOBAL_DIR: path.join(home, 'continue-data'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: user,
     GIT_AUTHOR_EMAIL: `${user}@example.invalid`,
@@ -946,4 +949,49 @@ test('Goose on one machine, no hub: its session handed to Codex as gil/goose wit
   const next = await baton(gil, 'gil', ['--user', 'gil', '--machine', 'g1', 'handoff', '--from-session', 'goose', '--yes', '--json'], repo);
   assert.equal(next.code, 0, next.stderr);
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('baton-handoff') || f.includes('.baton/handoff')), next.stdout);
+});
+
+test('Continue on one machine, no hub: its session handed to Codex as cora/continue with exit codes only where Continue records them, and a Claude Code session handed to Continue as a rule in .continue/rules kept out of git, beside the repository\'s own AGENTS.md', async () => {
+  const cora = path.join(dir, 'home-cora');
+  await mkdir(cora, { recursive: true });
+  const repo = await clone(cora, 'cora', 'app');
+  await writeFile(path.join(repo, 'src', 'config.js'), 'export const port = () => Number(process.env.PORT ?? 8080);\n');
+  // Continue's sessions, where CONTINUE_GLOBAL_DIR points them (the child processes get <home>/continue-data).
+  const json = continueIdeSession(repo);
+  await writeContinueSessions(path.join(cora, 'continue-data'), [{ id: CONTINUE_IDE_ID, dir: json.workspaceDirectory as string, created: Date.parse('2026-12-20T10:00:00Z'), json }]);
+
+  const sent = await baton(cora, 'cora', ['--user', 'cora', '--machine', 'c1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Continue session 3f2b8c1e \(2026-12-20 10:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /\*\*Commands whose last run failed:\*\*\n\n- `npm test` \(exit 1\)\n- `node \.\/missing\.js`/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Continue\):\*\*\n\n- `sleep 600`\n- `git push --force origin main`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by cora\/continue@c1 .*\| to: codex/);
+  const codex = await baton(cora, 'cora', ['--user', 'cora', '--machine', 'c1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as cora\/codex@c1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Continue session/);
+  assert.match(codex.stdout, /- Should the README mention PORT too\?/);
+  for (const leak of [...LEAKS, 'LEAK-SIDECHAIN', 'LEAK-PERSON']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to Continue: a Claude Code session, beside the repository's own AGENTS.md (which Continue reads too).
+  await writeClaude(path.join(cora, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  const toContinue = await baton(cora, 'cora', ['--user', 'cora', '--machine', 'c1', 'handoff', '--from-session', 'claude-code', '--to', 'continue', '--yes', '-m', 'Over to Continue.'], repo);
+  assert.equal(toContinue.code, 0, toContinue.stderr);
+  assert.match(toContinue.stdout, /handoff\/main v2 .* by cora\/claude-code@c1 .*\| to: continue/);
+  const before = git(cora, 'cora', repo, 'status', '--porcelain');
+  const picked = await baton(cora, 'cora', ['--user', 'cora', '--machine', 'c1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as cora\/continue@c1/);
+  assert.match(picked.stdout, /Brief written to \.continue\/rules\/baton-handoff\.md for Continue \([^)]*; listed in \.git\/info\/exclude, so never committed or handed on\)\. This repository's own AGENTS\.md is left as it is: Continue reads it too\./);
+  assert.match(picked.stdout, /Next: open this folder in Continue /);
+  const md = await readFile(path.join(repo, '.continue', 'rules', 'baton-handoff.md'), 'utf8');
+  assert.match(md, /^---\nname: Baton handoff\ndescription: [^\n]*\nalwaysApply: true\n---\n\n<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Continue\n/);
+  assert.match(md, /Handoff note from cora\/claude-code@c1:\n\n> Over to Continue\./);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  assert.equal(git(cora, 'cora', repo, 'status', '--porcelain'), before, 'the rule file is not a change git sees');
+  // The rule never travels: the next handoff's code state does not carry it.
+  const next = await baton(cora, 'cora', ['--user', 'cora', '--machine', 'c1', 'handoff', '--from-session', 'continue', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('baton-handoff') || f.includes('.continue')), next.stdout);
 });

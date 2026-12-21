@@ -92,6 +92,7 @@ try {
   BATON_ZED_DIR: path.join(sandbox, 'zed'),
   BATON_VSCODE_DIR: path.join(sandbox, 'vscode'),
   BATON_GOOSE_DIR: path.join(sandbox, 'goose'),
+  CONTINUE_GLOBAL_DIR: path.join(sandbox, 'continue'),
     GIT_CONFIG_GLOBAL: path.join(sandbox, 'gitconfig'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'alice',

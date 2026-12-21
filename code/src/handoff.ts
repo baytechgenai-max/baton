@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { CONTINUE_RULES, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
@@ -366,6 +366,10 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
   if (format === 'goose') {
     // Goose puts its hints files in the system prompt when a session starts (v1.64.0 `agents/prompt_manager.rs` `with_hints`).
     return `Next: start Goose (goose session, or its desktop app) in this folder: when the line above says Goose reads the brief with its hints, a session started now has it (one already open may not re-read the files: start a new one). Otherwise tell Goose "read ${GOOSE_FALLBACK}" in your first message. Delete the file once the work is picked up.`;
+  }
+  if (format === 'continue') {
+    // The extensions reload their config when a file is created under .continue/rules (core.ts `files/created`); cn reads the rules when it starts (src/systemMessage.ts).
+    return `Next: open this folder in Continue (the VS Code or JetBrains extension, or run cn from here): it puts ${CONTINUE_RULES} in the system message of every chat, agent and edit request (the rules toolbar above the input lists it; an extension already open picks the file up by itself, a cn already running reads its rules when it starts). Delete the file once the work is picked up.`;
   }
   if (format === 'zed') {
     // Zed puts its project instructions file in every request's system prompt and reads it again when the file changes (v1.33.0 `agent.rs` `handle_project_event`).
@@ -767,6 +771,47 @@ export async function writeRooRules(repoDir: string, text: string, env: NodeJS.P
     if (own !== undefined && !own.startsWith(HANDOFF_MARK)) beside.push(name);
   }
   return { file, excluded, fallback, beside };
+}
+
+export interface ContinueRulesResult {
+  /** The file the brief is in ({@link CONTINUE_RULES}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** The repository's own rules Continue reads too, left as they are: other files of `.continue/rules/`, and the first of AGENTS.md, AGENT.md and CLAUDE.md. */
+  beside: string[];
+}
+
+/**
+ * Write the brief, in the Continue format, to {@link CONTINUE_RULES} (a rule with `alwaysApply: true`) and keep it out
+ * of git (`info/exclude`). Continue reads every `.md` file of `.continue/rules/` and the repository's AGENTS.md /
+ * AGENT.md / CLAUDE.md (the first that exists), so the file takes nobody's place and nothing of the repository's is
+ * changed. A file of that name that git tracks, or one Baton did not write (no {@link HANDOFF_MARK} in its first lines),
+ * is left alone (an error says so, and the brief is printed). The folder is the repository's top: Continue reads
+ * `.continue/rules` of the workspace folder it has open (`cn`: of its working directory).
+ */
+export async function writeContinueRules(repoDir: string, text: string): Promise<ContinueRulesResult> {
+  const repo = await topOf(repoDir);
+  const file = path.join(repo, ...CONTINUE_RULES.split('/'));
+  if (await tracked(repo, CONTINUE_RULES)) throw new Error(`${CONTINUE_RULES} is tracked by git in this repository; Baton does not overwrite it. The brief is printed below instead.`);
+  const existing = await readFile(file, 'utf8').catch(() => undefined);
+  if (existing !== undefined && !existing.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK)) {
+    throw new Error(`${CONTINUE_RULES} is already here and Baton did not write it; Baton does not overwrite it. The brief is printed below instead.`);
+  }
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
+  const excluded = await excludeFromGit(repo, CONTINUE_RULES, 'The handoff brief `baton resume` writes for Continue (never committed)');
+  const beside: string[] = [];
+  const others = (await readdir(path.dirname(file)).catch(() => [] as string[])).filter((n) => n.endsWith('.md') && n !== path.basename(file));
+  if (others.length > 0) beside.push('.continue/rules/');
+  for (const name of ['AGENTS.md', 'AGENT.md', 'CLAUDE.md']) {
+    // A brief Baton wrote for another agent (AGENTS.md for OpenCode, CLAUDE.md for Claude Code) is not the repository's own.
+    const own = await readFile(path.join(repo, name), 'utf8').catch(() => undefined);
+    if (own === undefined) continue;
+    if (!own.split('\n').slice(0, 8).some((l) => l.startsWith(HANDOFF_MARK.slice(0, 16)))) beside.push(name);
+    break;
+  }
+  return { file, excluded, beside };
 }
 
 export interface ZedRulesResult {
