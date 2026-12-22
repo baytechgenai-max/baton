@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -430,4 +430,137 @@ test('Qoder CLI mcp-config: an existing baton entry keeps every user key of the 
   const rm = await run('remove');
   assert.equal(rm.code, 0, rm.out);
   assert.deepEqual(JSON.parse(await readFile(projFile, 'utf8')), { theme: 'dark', mcp: { enableAllProjectMcpServers: true }, mcpServers: { other: { command: 'other', args: [] } } });
+});
+
+test('Qoder CLI mcp-config on malformed settings: says what is wrong, writes nothing (no backup), leaves the file as it was', async () => {
+  const root = path.join(dir, 'malformed');
+  const project = path.join(root, 'project');
+  const homeDir = path.join(root, 'home');
+  await mkdir(project, { recursive: true });
+  await mkdir(homeDir, { recursive: true });
+  const env: Record<string, string> = { HOME: homeDir, USERPROFILE: homeDir };
+  const input: ConnectInput = { mcp: path.join(root, 'mcp.js'), agent: 'qoder', node: 'node', nodeAbsolute: '/node/bin/node', project, platform: process.platform };
+  const projFile = path.join(project, '.qoder', 'settings.local.json');
+  await mkdir(path.dirname(projFile), { recursive: true });
+  const bad: [string, string, RegExp][] = [
+    ['broken JSON', '{"mcpServers": {', /not valid JSON/],
+    ['an array', '[1, 2]', /not a JSON object/],
+    ['mcpServers an array', '{"mcpServers": []}', /"mcpServers" is not an object/],
+    ['mcpServers a string', '{"mcpServers": "baton"}', /"mcpServers" is not an object/],
+    ['mcpServers null', '{"mcpServers": null}', /"mcpServers" is not an object/],
+    ['baton twice', '{"mcpServers": {"baton": {"command": "a", "args": []}, "baton": {"command": "b", "args": []}}}', /names "baton" 2 times/],
+  ];
+  for (const [what, text, why] of bad) {
+    for (const action of ['write', 'remove'] as const) {
+      await writeFile(projFile, text);
+      let out = '';
+      const code = await runConnect({
+        action, client: 'qoder', yes: true, global: false, input, home: homeDir, env, confirm: null,
+        out: (t) => { out += t; }, claude: { find: () => null, run: () => ({ status: 0, stdout: '', stderr: '' }) }, self: 'baton',
+        configFile: path.join(homeDir, '.baton', 'config.json'),
+      });
+      assert.equal(code, 1, `${what} (${action}): ${out}`);
+      assert.match(out, why, `${what} (${action}): ${out}`);
+      assert.match(out, /Nothing changed\. Fix the file/, `${what} (${action})`);
+      assert.equal(await readFile(projFile, 'utf8'), text, `${what} (${action}): the file changed`);
+      assert.deepEqual(await readdir(path.dirname(projFile)), ['settings.local.json'], `${what} (${action}): a backup was made`);
+    }
+  }
+  // An empty file and a file with only whitespace are an empty settings file: the entry is added.
+  for (const text of ['', '  \n']) {
+    await writeFile(projFile, text);
+    const code = await runConnect({
+      action: 'write', client: 'qoder', yes: true, global: false, input, home: homeDir, env, confirm: null,
+      out: () => {}, claude: { find: () => null, run: () => ({ status: 0, stdout: '', stderr: '' }) }, self: 'baton',
+      configFile: path.join(homeDir, '.baton', 'config.json'),
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(JSON.parse(await readFile(projFile, 'utf8')), { mcpServers: { baton: entryFor('qoder', input) } });
+  }
+});
+
+test('Qoder CLI edge cases: an empty or junk-only session reads as an empty record; a missing home lists nothing; a relative QODER_CONFIG_DIR resolves against the working folder', async () => {
+  const { env, h, repo, qoder } = await home('edges');
+  const proj = qoderProjectDir(qoder, repo);
+  await mkdir(proj, { recursive: true });
+  await writeFile(path.join(proj, 'empty.jsonl'), '');
+  await writeFile(path.join(proj, 'junk.jsonl'), 'not json\n{"type":"summary","summary":"LEAK-SIDECHAIN","leafUuid":"u"}\n{"type":"system","subtype":"init"}\n');
+  const found = await findQoderSessions([repo], env);
+  assert.deepEqual(found.map((s) => s.id).sort(), ['empty', 'junk']);
+  for (const s of found) {
+    const rec = await readSession(s, env);
+    assert.equal(rec.agent, 'qoder');
+    assert.equal(rec.id, s.id);
+    assert.equal(rec.cwd, repo);
+    assert.deepEqual(rec.prompts, []);
+    assert.deepEqual(rec.commands, []);
+    assert.equal(rec.files.size, 0);
+    assert.equal(rec.toolCalls, 0);
+    const md = formatBrief(buildBrief(rec, { root: repo, target: 'qoder', prompts: true }), 'qoder', { from: 'dan/qoder@m1' });
+    assert.match(md, /# Handoff from a Qoder CLI session, for Qoder CLI/);
+    assert.ok(!md.includes('LEAK-SIDECHAIN'));
+  }
+
+  // A home (or projects folder) that does not exist: no Qoder sessions, no error; the other readers still run.
+  const missing = path.join(h, 'no-such-home');
+  const nowhere = { ...env, HOME: missing, USERPROFILE: missing };
+  assert.deepEqual(await findQoderSessions([repo], nowhere), []);
+  assert.equal((await findSessions(repo, nowhere)).filter((s) => s.agent === 'qoder').length, 0);
+  assert.equal(configFile('qoder', { platform: 'darwin', project: repo }, { home: missing, env: nowhere, global: true }), path.posix.join(missing, '.qoder', 'settings.json'));
+
+  // A relative QODER_CONFIG_DIR is resolved against the working folder (Qoder CLI's si(): resolve($QODER_CONFIG_DIR)).
+  const rel = path.join(h, 'relwork');
+  await mkdir(rel, { recursive: true });
+  const cwd0 = process.cwd();
+  process.chdir(rel);
+  try {
+    const renv = { ...env, QODER_CONFIG_DIR: 'relq' };
+    assert.equal(qoderHome(renv), path.join(rel, 'relq'));
+    const relId = '33333333-4444-4555-8666-777777777777';
+    const relFile = await writeQoderSession(path.join(rel, 'relq'), repo, relId, qoderStory(repo, relId));
+    const fromRel = await findQoderSessions([repo], renv);
+    assert.deepEqual(fromRel.map((s) => s.id), [relId]);
+    assert.equal(fromRel[0]!.file, relFile);
+    assert.equal((await qoderSessionAt(relFile, renv))?.id, relId);
+    assert.equal(configFile('qoder', { platform: 'darwin', project: rel }, { home: h, env: renv, global: true }), path.join(rel, 'relq', 'settings.json'));
+  } finally {
+    process.chdir(cwd0);
+  }
+});
+
+test('Qoder CLI worktree sessions: a worktree folder\'s own sessions are found from the worktree, a session Qoder filed under the main folder (its own worktree: originalCwd) from main, and an explicit path from anywhere', async () => {
+  const { env, h, qoder } = await home('worktree');
+  const main = path.join(h, 'repo');
+  await mkdir(main, { recursive: true });
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: main, encoding: 'utf8' });
+  git('init', '-q');
+  git('config', 'user.email', 't@example.com');
+  git('config', 'user.name', 'T');
+  await writeFile(path.join(main, 'README.md'), 'x\n');
+  git('add', '.');
+  git('commit', '-q', '-m', 'init');
+  const wt = path.join(main, '.claude', 'worktrees', 'feat');
+  await mkdir(path.dirname(wt), { recursive: true });
+  git('worktree', 'add', '-q', '-b', 'feat', wt);
+  const wtId = 'aaaaaaaa-1111-4222-8333-444444444444';
+  const ownId = 'bbbbbbbb-1111-4222-8333-444444444444';
+  // Started inside the worktree (Qoder's targetDir = the worktree): filed under the worktree's own folder.
+  const wtFile = await writeQoderSession(qoder, wt, wtId, qoderStory(wt, wtId));
+  // Started in a worktree Qoder made (getSessionArtifactProjectRoot() = originalCwd): filed under the main folder, the transcript's cwd the worktree.
+  const ownFile = await writeQoderSession(qoder, main, ownId, qoderStory(wt, ownId));
+
+  const inWt = await findQoderSessions([wt], env);
+  assert.deepEqual(inWt.map((s) => s.id), [wtId]);
+  assert.equal(inWt[0]!.file, wtFile);
+  const inMain = await findQoderSessions([main], env);
+  assert.deepEqual(inMain.map((s) => s.id), [ownId]);
+  assert.equal(inMain[0]!.file, ownFile);
+  const rec = await readSession(inMain[0]!, env);
+  assert.equal(rec.cwd, wt);
+  assert.equal(rec.prompts.length, 2);
+
+  // Baton looks under the folder it is run in (as for Claude Code): the other folder's session is reached by its path.
+  assert.equal((await pickSession(inWt, wtFile, main, env)).id, wtId);
+  assert.equal((await pickSession(inMain, ownFile, wt, env)).id, ownId);
+  assert.equal((await qoderSessionAt(wtFile, env))?.cwd, wt);
 });
