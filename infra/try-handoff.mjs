@@ -135,7 +135,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeGooseSession, writeKiloSession, writeOpenCodeSession, writeRooTask, writeVscodeChat, writeZedThread, writeContinueSession, writeQwenSession, writeCrushSession, writePiSession, writeKimiSession, writeAmazonQSession, writeCodebuffSession, writeCodewhaleSession, writeFreehandSession, writeForgeSession, writeVibeSession, writeOpenInterpreterRollout, writeDeepCodeSession, writeMimoCodeSession, writeOmpSession, writeOpenHandsSession, writeJcodeSession, writeJanusSession, canZstd } from './synthetic-sessions.mjs';
+import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeGooseSession, writeKiloSession, writeOpenCodeSession, writeRooTask, writeVscodeChat, writeZedThread, writeContinueSession, writeQwenSession, writeCrushSession, writePiSession, writeKimiSession, writeAmazonQSession, writeCodebuffSession, writeCodewhaleSession, writeFreehandSession, writeForgeSession, writeVibeSession, writeOpenInterpreterRollout, writeDeepCodeSession, writeMimoCodeSession, writeOmpSession, writeOpenHandsSession, writeJcodeSession, writeJanusSession, writeReasonixSession, canZstd } from './synthetic-sessions.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cliAt = process.argv.indexOf('--cli');
@@ -204,6 +204,8 @@ const env = {
   BATON_JCODE_DIR: path.join(sandbox, 'jcode'),
   // Janus's agent dir (~/.janus/agent, $JANUS_HOME/agent, $JANUS_CODING_AGENT_DIR): the sandbox's, via our own override.
   BATON_JANUS_DIR: path.join(sandbox, 'janus'),
+  // Reasonix's home (~/.reasonix, $REASONIX_HOME, %APPDATA%\reasonix): the sandbox's, via our own override.
+  BATON_REASONIX_DIR: path.join(sandbox, 'reasonix'),
   // Aider's home folder (its ~/.aider.conf.yml is looked at before Baton makes a config in the project): the sandbox's.
   BATON_AIDER_HOME: path.join(sandbox, 'aider-home'),
   // A scratch identity for the scratch project's commits; your own git config is not read or changed.
@@ -1198,6 +1200,36 @@ try {
     throw new Error('The Janus brief is not in .janus/APPEND_SYSTEM.md, git sees it, or AGENTS.md changed.');
   }
 
+  // reasonix: projects/<workspace slug>/sessions/<timestamp>-<model>.jsonl under BATON_REASONIX_DIR (Reasonix's home).
+  await writeReasonixSession(path.join(sandbox, 'reasonix'), project);
+  console.log(`\n   (reasonix works on in ${path.basename(project)}/: its session is projects/<workspace slug>/sessions/<timestamp>-<model>.jsonl in ~/.reasonix, here under BATON_REASONIX_DIR.)`);
+  await baton(
+    'reasonix (a). reasonix stops. `--from-session reasonix` names it (to Codex by default); each command\'s exit code and its open question travel:',
+    ['handoff', '--from-session', 'reasonix', '--yes', '-m', 'Over to Codex: GREETING=" hi " still fails.'],
+    project,
+    /handoff\/main v\d+ .* by \S+\/reasonix@\S+ .*\| to: codex/,
+    { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' },
+  );
+  await baton(
+    '    Codex, in the same folder:',
+    ['resume'],
+    project,
+    /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from a Reasonix session[\s\S]*`greet\.js` \(edited\)[\s\S]*- `GREETING=' hi ' node test\.js` \(exit 1\)[\s\S]*- `npm run build`[\s\S]*Should test\.js trim GREETING too\?/,
+  );
+  await baton('reasonix (b). And to reasonix: hand the Claude Code session over by name, to reasonix:', ['handoff', '--from-session', 'claude-code', '--to', 'reasonix', '--yes', '-m', 'Over to reasonix.'], project, /handoff\/main v\d+ .* by \S+\/claude-code@\S+ .*\| to: reasonix/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+  await baton(
+    '    reasonix, in the same folder (or `baton resume --agent reasonix`): the brief is REASONIX.md, loaded with AGENTS.md and CLAUDE.md when a session starts at the top of the repository, kept out of git',
+    ['resume'],
+    project,
+    /as \S+\/reasonix@[\s\S]*Brief written to REASONIX\.md for Reasonix[\s\S]*# Handoff from a Claude Code session, for Reasonix/,
+    { headOnly: 12, then: 'the brief itself, as written to REASONIX.md' },
+  );
+  const reasonixMd = await readFile(path.join(project, 'REASONIX.md'), 'utf8');
+  const reasonixSeen = await git(project, 'status', '--porcelain', '--untracked-files=all');
+  if (!reasonixMd.startsWith('<!-- baton-handoff:') || !reasonixMd.includes('# Handoff from a Claude Code session, for Reasonix') || /REASONIX\.md/.test(reasonixSeen) || !(await readFile(path.join(project, 'AGENTS.md'), 'utf8')).startsWith('# How we work here')) {
+    throw new Error('The Reasonix brief is not in REASONIX.md, git sees it, or AGENTS.md changed.');
+  }
+
   // A teammate's machine needs a hub. `baton up --local` (this machine only) stands in for `baton up`.
   console.log('\nFor a teammate or another machine you need a hub; you would leave this running in another terminal\n(`baton up` for the LAN; here `--local`, so nothing listens beyond 127.0.0.1):\n  $ baton up --local');
   hub = spawn(process.execPath, [cli, 'up', '--local', '--port', '0', '--mcp-port', '0', '--data', path.join(sandbox, 'hub'), '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -1229,7 +1261,7 @@ try {
   console.log(
     [
       '',
-      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor, Gemini CLI to Claude Code, Codex to Gemini CLI and Gemini CLI to Codex, OpenCode to Claude Code and Codex to OpenCode, Copilot CLI to Codex and Claude Code to Copilot CLI, Cline to Codex and Claude Code to Cline, Aider to Codex and Claude Code to Aider, Roo Code to Codex and Claude Code to Roo Code, Kilo Code to Codex and Claude Code to Kilo Code${zed ? ', Zed to Codex and Claude Code to Zed' : ' (Zed skipped: its threads need Node 22.15 or later to read)'}${goose ? ', Goose to Codex and Claude Code to Goose' : ' (Goose skipped: no SQLite reader here)'}, Continue to Codex and Claude Code to Continue, Qwen Code to Codex and Claude Code to Qwen Code${crush ? ', Crush to Codex and Claude Code to Crush' : ' (Crush skipped: no SQLite reader here)'}, Kimi CLI to Codex and Claude Code to Kimi CLI${amazonq ? ', Amazon Q to Codex and Claude Code to Amazon Q' : ' (Amazon Q skipped: no SQLite reader here)'}, Open Interpreter to Claude Code and Claude Code to Open Interpreter, Codebuff to Codex and Claude Code to Codebuff, Codewhale to Codex and Claude Code to Codewhale${mimo ? ', MiMo Code to Codex and Claude Code to MiMo Code' : ' (MiMo Code skipped: no SQLite reader here)'}, Freehand to Codex and Claude Code to Freehand, Forge to Codex and Claude Code to Forge, OpenHands to Codex and Claude Code to OpenHands, Mistral Vibe to Codex and Claude Code to Mistral Vibe, Deep Code CLI to Codex and Claude Code to Deep Code CLI, oh-my-pi to Codex and Claude Code to oh-my-pi, pi to Codex and Claude Code to pi, jcode to Codex and Claude Code to jcode, janus to Codex and Claude Code to janus with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
+      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor, Gemini CLI to Claude Code, Codex to Gemini CLI and Gemini CLI to Codex, OpenCode to Claude Code and Codex to OpenCode, Copilot CLI to Codex and Claude Code to Copilot CLI, Cline to Codex and Claude Code to Cline, Aider to Codex and Claude Code to Aider, Roo Code to Codex and Claude Code to Roo Code, Kilo Code to Codex and Claude Code to Kilo Code${zed ? ', Zed to Codex and Claude Code to Zed' : ' (Zed skipped: its threads need Node 22.15 or later to read)'}${goose ? ', Goose to Codex and Claude Code to Goose' : ' (Goose skipped: no SQLite reader here)'}, Continue to Codex and Claude Code to Continue, Qwen Code to Codex and Claude Code to Qwen Code${crush ? ', Crush to Codex and Claude Code to Crush' : ' (Crush skipped: no SQLite reader here)'}, Kimi CLI to Codex and Claude Code to Kimi CLI${amazonq ? ', Amazon Q to Codex and Claude Code to Amazon Q' : ' (Amazon Q skipped: no SQLite reader here)'}, Open Interpreter to Claude Code and Claude Code to Open Interpreter, Codebuff to Codex and Claude Code to Codebuff, Codewhale to Codex and Claude Code to Codewhale${mimo ? ', MiMo Code to Codex and Claude Code to MiMo Code' : ' (MiMo Code skipped: no SQLite reader here)'}, Freehand to Codex and Claude Code to Freehand, Forge to Codex and Claude Code to Forge, OpenHands to Codex and Claude Code to OpenHands, Mistral Vibe to Codex and Claude Code to Mistral Vibe, Deep Code CLI to Codex and Claude Code to Deep Code CLI, oh-my-pi to Codex and Claude Code to oh-my-pi, pi to Codex and Claude Code to pi, jcode to Codex and Claude Code to jcode, janus to Codex and Claude Code to janus, reasonix to Codex and Claude Code to reasonix with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
       '',
       'Your turn, with your own project (after `npm link -w code` puts baton and baton-mcp on your PATH;',
       `without it, run alias baton="node '${cli}'" in each terminal, or type that path;`,
@@ -1237,9 +1269,9 @@ try {
       '  in the folder Claude Code worked in:       baton handoff --from-session',
       '  Codex, in the same folder or a worktree:   baton resume',
       '  and back: the same two commands; the newest session (Claude Code, Codex, Open Interpreter, Cursor, Gemini CLI, OpenCode, Copilot CLI,',
-      '  Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter, Deep Code CLI, MiMo Code, oh-my-pi, pi, jcode or janus) is the one handed off, or name it: --from-session cursor (or claude-code, codex, open-interpreter, gemini, opencode,',
-      '  copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazon-q, deepcode, mimocode, omp, pi, jcode, janus; Open Interpreter with --from-session open-interpreter; Amazon Q with --from-session amazon-q). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter, Deep Code CLI, MiMo Code, oh-my-pi, pi, jcode and janus pick up with: baton resume --agent cursor',
-      '  (or --agent gemini, opencode, copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, deepcode, mimocode, omp, pi, jcode, janus; Open Interpreter with --agent open-interpreter; Amazon Q with --agent amazon-q)',
+      '  Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter, Deep Code CLI, MiMo Code, oh-my-pi, pi, jcode, janus or reasonix) is the one handed off, or name it: --from-session cursor (or claude-code, codex, open-interpreter, gemini, opencode,',
+      '  copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazon-q, deepcode, mimocode, omp, pi, jcode, janus, reasonix; Open Interpreter with --from-session open-interpreter; Amazon Q with --from-session amazon-q). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter, Deep Code CLI, MiMo Code, oh-my-pi, pi, jcode, janus and reasonix pick up with: baton resume --agent cursor',
+      '  (or --agent gemini, opencode, copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, deepcode, mimocode, omp, pi, jcode, janus, reasonix; Open Interpreter with --agent open-interpreter; Amazon Q with --agent amazon-q)',
       '  For a teammate\'s machine: `baton up --for <name>` once, then the same two commands.',
     ].join('\n'),
   );

@@ -1409,6 +1409,37 @@ export async function writeJanusSession(janusDir, cwd) {
 }
 
 /**
+ * A short Reasonix session for `cwd` under `reasonixDir` (BATON_REASONIX_DIR here, standing in for ~/.reasonix; Reasonix
+ * studio v2.61.0 files a CLI session under the repository root as projects/<workspace slug>/sessions/<timestamp>-<model>.jsonl,
+ * a JSONL of provider messages, with a .meta sidecar), as Reasonix writes it (see code/test/reasonix-fixtures.ts): a
+ * prompt, an edit_file of greet.js, three bash runs (exit 0, exit 1, exit 0) and the model's last words with a question.
+ */
+export async function writeReasonixSession(reasonixDir, cwd) {
+  const root = path.resolve(cwd);
+  const slug = (process.platform === 'win32' ? root.toLowerCase() : root).replace(/[/\\:]/g, '-');
+  const dir = path.join(reasonixDir, 'projects', slug, 'sessions');
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, '20261220-100000.000000000-deepseek-flash.jsonl');
+  const call = (id, name, args) => ({ id, name, arguments: JSON.stringify(args) });
+  const bash = (id, callId, text, state, exitCode) => ({ role: 'tool', id, content: text, tool_call_id: callId, name: 'bash', tool_execution: { kind: 'shell', shell: 'bash', state, ...(exitCode !== undefined ? { exitCode } : {}) } });
+  const messages = [
+    { role: 'user', id: 'ru1', content: `<workspace>\nCurrent workspace: ${JSON.stringify(root)}.\n</workspace>\n\nMake greet() ignore spaces around GREETING.`, raw_content: 'Make greet() ignore spaces around GREETING.', createdAt: Date.UTC(2026, 11, 20, 10, 0, 1) },
+    { role: 'assistant', id: 'ra1', tool_calls: [call('c1', 'edit_file', { path: path.join(root, 'greet.js'), old_string: 'process.env.GREETING', new_string: 'process.env.GREETING.trim()' })] },
+    { role: 'tool', id: 'rt1', content: 'edited greet.js', tool_call_id: 'c1', name: 'edit_file' },
+    { role: 'assistant', id: 'ra2', tool_calls: [call('c2', 'bash', { command: 'GREETING=hi node test.js' })] },
+    bash('rt2', 'c2', 'ok', 'completed', 0),
+    { role: 'assistant', id: 'ra3', tool_calls: [call('c3', 'bash', { command: "GREETING=' hi ' node test.js" })] },
+    bash('rt3', 'c3', 'fail', 'failed', 1),
+    { role: 'assistant', id: 'ra4', tool_calls: [call('c4', 'bash', { command: 'npm run build' })] },
+    bash('rt4', 'c4', 'ok', 'completed', 0),
+    { role: 'assistant', id: 'ra5', content: 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?' },
+  ];
+  await writeFile(file, messages.map((m) => JSON.stringify(m)).join('\n') + '\n');
+  await writeFile(`${file}.meta`, JSON.stringify({ id: 'rxn-try-1', created_at: '2026-12-20T10:00:00Z', updated_at: '2026-12-20T10:00:10Z', scope: 'project', workspace_root: root, model: 'deepseek-flash', turns: 1 }));
+  return file;
+}
+
+/**
  * A short jcode session for `cwd` under `jcodeDir` (BATON_JCODE_DIR here, standing in for ~/.jcode; jcode keeps
  * `sessions/<id>.json`, the JSON snapshot of its Session), as jcode v1.11.7 writes it (see code/test/jcode-fixtures.ts):
  * stored messages with text / tool_use / tool_result blocks. An edit of greet.js, three bash runs (one fails with

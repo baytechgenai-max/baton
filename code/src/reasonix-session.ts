@@ -213,13 +213,15 @@ async function readMeta(file: string): Promise<ReasonixMeta | undefined> {
 
 /** The workspace a transcript names in its own text: a `<workspace>` block or the session-context snapshot. */
 export function reasonixWorkspaceInText(text: string): string | undefined {
-  const m = /Current workspace:\s*"((?:[^"\\]|\\.)*)"/.exec(text);
+  // In a transcript's raw JSONL the quotes are escaped (\"); in a parsed message they are not.
+  const m = /Current workspace:\s*(?:\\"((?:[^"\\]|\\.)*)\\"|"((?:[^"\\]|\\.)*)")/.exec(text);
   if (!m) return undefined;
+  const raw = m[1] ?? m[2] ?? '';
   try {
-    const value = JSON.parse(`"${m[1]}"`) as unknown;
+    const value = JSON.parse(`"${raw}"`) as unknown;
     return typeof value === 'string' && value.trim() !== '' ? value : undefined;
   } catch {
-    return m[1];
+    return raw;
   }
 }
 
@@ -501,7 +503,7 @@ export class ReasonixSession {
       }
     }
     addCommandFiles(rec);
-    rec.questions = [...this.pendingAsk, ...questionsIn(this.lastAssistantText)].slice(-5);
+    rec.questions = [...questionsIn(this.lastAssistantText), ...this.pendingAsk].slice(-5);
     return rec;
   }
 }

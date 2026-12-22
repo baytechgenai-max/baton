@@ -1868,6 +1868,8 @@ export function removeToml(text: string | null, name = SERVER_NAME): Edit {
 interface ReasonixPluginBlock {
   start: number;
   end: number;
+  from: number;
+  to: number;
   statements: TomlStatement[];
   name: string;
 }
@@ -1887,7 +1889,7 @@ function reasonixPluginBlocks(text: string): ReasonixPluginBlock[] {
     const kvs = statements.slice(i + 1, last + 1);
     const nameKv = kvs.find((k) => k.path.length === 2 && k.path[0] === 'plugins' && k.path[1] === 'name');
     const name = nameKv?.value !== undefined ? tomlString(nameKv.value.trim()) ?? '' : '';
-    blocks.push({ start: st.start, end: statements[last]!.end, statements: statements.slice(i, last + 1), name });
+    blocks.push({ start: st.start, end: statements[last]!.end, from: i, to: last, statements: statements.slice(i, last + 1), name });
     i = last;
   }
   return blocks;
@@ -1915,10 +1917,10 @@ function sameReasonixEntry(block: ReasonixPluginBlock, entry: StdioEntry): boole
 
 function checkReasonixToml(oldText: string, newText: string, name: string, wanted: StdioEntry | null): void {
   const outside = (text: string) => {
+    const statements = scanToml(text);
     const block = reasonixPluginBlock(text, name);
-    const skip = new Set(block?.statements ?? []);
-    return scanToml(text)
-      .filter((st) => !skip.has(st))
+    return statements
+      .filter((_, i) => !block || i < block.from || i > block.to)
       .map((st) => `${st.kind} ${JSON.stringify(st.path)} ${text.slice(st.start, st.end).trimEnd()}`);
   };
   const before = outside(oldText);
