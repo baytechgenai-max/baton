@@ -248,6 +248,28 @@ test('list, space, share, delete and error reporting', async () => {
   assert.equal(gallery.structuredContent.space.you.user, 'alice');
 });
 
+test('baton_gallery author filter: the hub narrows the listing to one publisher; a name nobody has is empty', async () => {
+  const a = await call(alice, 'baton_publish', { name: 'gallery/alice-only.md', content: 'from alice' });
+  const b = await call(bob, 'baton_publish', { name: 'gallery/bob-only.md', content: 'from bob' });
+  assert.ok(!a.isError && !b.isError, `${text(a)} ${text(b)}`);
+  const byBob = await call(alice, 'baton_gallery', { author: 'bob' });
+  assert.ok(!byBob.isError, text(byBob));
+  const names = (byBob.structuredContent.artifacts as Array<{ name: string }>).map((x) => x.name);
+  assert.ok(names.includes('gallery/bob-only.md'), names.join(','));
+  assert.ok(!names.includes('gallery/alice-only.md'), names.join(','));
+  assert.ok(byBob.structuredContent.artifacts.every((x: { author: { agent: string } }) => x.author.agent === 'codex'));
+  // A user, agent or machine name, in any letter case; search and the publisher filter combine.
+  const byAgent = await call(bob, 'baton_gallery', { author: 'CLAUDE-CODE' });
+  assert.ok(byAgent.structuredContent.artifacts.length > 0);
+  assert.ok(byAgent.structuredContent.artifacts.every((x: { author: { agent: string } }) => x.author.agent === 'claude-code'));
+  const none = await call(alice, 'baton_gallery', { author: 'nobody-here' });
+  assert.ok(!none.isError, text(none));
+  assert.deepEqual(none.structuredContent.artifacts, []);
+  assert.ok(text(none).includes('0 artifact(s) shown'), text(none));
+  const combo = await call(alice, 'baton_gallery', { q: 'alice-only', author: 'bob' });
+  assert.deepEqual(combo.structuredContent.artifacts, []);
+});
+
 test('an artifact named like an id can still be fetched by name', async () => {
   const name = 'art_ab12cd34ef56';
   const pub = await call(alice, 'baton_publish', { name, content: 'named like an id' });
@@ -390,6 +412,7 @@ test('every tool input has a published size limit, and input over one is refused
   assert.ok(!text(listed).includes('limits/over.md'), text(listed));
   // The gallery's own inputs too (what the in-chat search box sends).
   assert.match(await refusal(alice, 'baton_gallery', { q: 'q'.repeat(INPUT_LIMITS.query + 1) }), /\bq\b/);
+  assert.match(await refusal(alice, 'baton_gallery', { author: 'a'.repeat(INPUT_LIMITS.author + 1) }), /\bauthor\b/);
   assert.match(await refusal(alice, 'baton_publish', { name: 'limits/tags.md', content: 'x', tags: Array.from({ length: INPUT_LIMITS.tags + 1 }, (_, i) => `t${i}`) }), /tags/);
   // At the limit is fine: the hub's own message limit is the same number.
   const at = await call(alice, 'baton_publish', { name: 'limits/at.md', content: 'x', message: 'm'.repeat(INPUT_LIMITS.message) });

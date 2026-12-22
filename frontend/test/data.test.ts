@@ -314,6 +314,33 @@ test('mcpSource maps baton_gallery counts onto the snapshot, and tolerates older
   assert.equal((await mcpSource(host, { maxBytes: 1 }).load('')).inboxTotal, 130);
 });
 
+test('mcpSource load: the publisher filter goes to baton_gallery as author, and narrows the inbox here', async () => {
+  const calls: Array<{ name: string; arguments?: Record<string, unknown> }> = [];
+  const bob = artifact({ id: 'art_2', author: { user: 'bob', agent: 'codex', machine: 'bob-linux' } });
+  const full = {
+    space: { space: { id: 'spc_1', name: 'demo', created_at: '' } },
+    artifacts: [bob, artifact()],
+    limit: 100,
+    inbox: [bob, artifact()],
+    inbox_total: 2,
+    seq: 1,
+    query: { q: '', tag: '' },
+  };
+  const host: ToolCaller = {
+    callServerTool: async (params) => {
+      calls.push(params);
+      return { structuredContent: full };
+    },
+  };
+  const source = mcpSource(host, { maxBytes: 1 });
+  const snap = await source.load('plan', ' Bob ');
+  assert.deepEqual(calls[0], { name: 'baton_gallery', arguments: { q: 'plan', author: 'Bob' } });
+  assert.deepEqual(snap.inbox.map((a) => a.id), ['art_2'], 'the inbox is narrowed to the publisher');
+  assert.equal(snap.inboxTotal, 2, 'the real inbox total stays the hub\'s count');
+  await source.load('', '');
+  assert.deepEqual(calls[1], { name: 'baton_gallery', arguments: {} }, 'no filter sends no author');
+});
+
 test('mcpSource: the snapshot guard and the presence/ask texts', () => {
   assert.equal(isSnapshot({ space: {}, artifacts: [], inbox: [] }), true);
   assert.equal(isSnapshot({ space: {}, artifacts: [] }), false);

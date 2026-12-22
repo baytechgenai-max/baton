@@ -149,4 +149,4 @@ The `baton-mcp` server exposes the same operations as tools, so an agent needs n
 
 A receiver checks every field again (types, enums, the same caps) before using it, since the artifact comes from someone else. What goes in and what never does: [decision 015](../key_decisions/2026-12-19-015-session-brief-privacy.md).
 
-`baton_gallery`'s structured content is `GalleryContent` in `baton-protocol`: `space` (as `GET /v1/space`), `artifacts` (the latest version of each matching name, at most `limit`), `limit`, `inbox` (a capped page of your open handoffs), `inbox_total` (their real count), `seq`, and `query` (`q` and `tag` the gallery was opened with).
+`baton_gallery` takes `q`, `tag` and `author` (a user, agent or machine name, the hub's `author` filter on `artifacts`; the view narrows its `inbox` by it too). Its structured content is `GalleryContent` in `baton-protocol`: `space` (as `GET /v1/space`), `artifacts` (the latest version of each matching name, at most `limit`), `limit`, `inbox` (a capped page of your open handoffs), `inbox_total` (their real count), `seq`, and `query` (`q` and `tag` the gallery was opened with).

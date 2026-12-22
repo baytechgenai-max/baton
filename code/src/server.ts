@@ -599,6 +599,7 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
       inputSchema: z.object({
         q: z.string().max(L.query).optional().describe('Optional search to start with.'),
         tag: z.string().max(L.tag).optional().describe('Optional tag to start with.'),
+        author: z.string().max(L.author).optional().describe('Optional publisher filter: a user, agent or machine name.'),
       }),
       annotations: { readOnlyHint: true },
       _meta: { ui: { resourceUri: ui.uri } },
@@ -607,7 +608,7 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
       run(async () => {
         const [space, list, inbox] = await Promise.all([
           client.space(),
-          client.list({ q: args.q, tag: args.tag, limit: GALLERY_LIMIT }),
+          client.list({ q: args.q, tag: args.tag, author: args.author, limit: GALLERY_LIMIT }),
           client.inbox(0, GALLERY_LIMIT),
         ]);
         const capped = inbox.total > inbox.artifacts.length ? ` (newest ${inbox.artifacts.length} shown)` : '';
