@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { HANDOFF_MARK, QODER_FALLBACK, QODER_RULES, buildBrief, formatBrief, formatFor, knownAgent } from '../src/brief.js';
-import { CLIENTS, CLIENT_NAMES, GLOBAL_CLIENTS, configFile, entryFor, runConnect, type ConnectInput } from '../src/connect.js';
+import { CLIENTS, CLIENT_NAMES, GLOBAL_CLIENTS, QODER_KEEP, configFile, entryFor, runConnect, sameEntry, type ConnectInput } from '../src/connect.js';
 import { briefNextStep, callingAgent, writeQoderContext } from '../src/handoff.js';
 import { findQoderSessions, parseQoderSession, qoderFolderName, qoderHome, qoderProjectDir, qoderSessionAt, qoderSessionFile, qoderStateFile } from '../src/qoder-session.js';
 import { findSessions, parseSession, pickSession, readSession } from '../src/session.js';
@@ -379,4 +379,55 @@ test('Qoder CLI mcp-config --write / --remove: project .qoder/settings.local.jso
   });
   assert.equal(freshRun, 0);
   assert.deepEqual(JSON.parse(await readFile(path.join(fresh, '.qoder', 'settings.local.json'), 'utf8')), { mcpServers: { baton: entryFor('qoder', input) } });
+});
+
+test('Qoder CLI mcp-config: an existing baton entry keeps every user key of the 1.2.3 MCPServerConfig schema (no-op write, update, remove)', async () => {
+  const root = path.join(dir, 'keep');
+  const project = path.join(root, 'project');
+  const homeDir = path.join(root, 'home');
+  await mkdir(project, { recursive: true });
+  await mkdir(homeDir, { recursive: true });
+  const env: Record<string, string> = { HOME: homeDir, USERPROFILE: homeDir };
+  const input: ConnectInput = { mcp: path.join(root, 'mcp.js'), agent: 'qoder', node: 'node', nodeAbsolute: '/node/bin/node', project, platform: process.platform };
+  const run = (action: 'write' | 'remove', use: ConnectInput = input) => {
+    let out = '';
+    return runConnect({
+      action, client: 'qoder', yes: true, global: false, input: use, home: homeDir, env, confirm: null,
+      out: (t) => { out += t; }, claude: { find: () => null, run: () => ({ status: 0, stdout: '', stderr: '' }) }, self: 'baton',
+      configFile: path.join(homeDir, '.baton', 'config.json'),
+    }).then((code) => ({ code, out }));
+  };
+  // Every field the bundle's MCPServerConfig schema names (besides command and args), set by the user on the entry.
+  const mine = {
+    command: 'node', args: [path.join(root, 'mcp.js'), '--agent', 'qoder'],
+    type: 'stdio', env: { TOKEN: 'x' }, cwd: project, url: 'https://example.invalid/mcp', headers: { Authorization: 'Bearer x' }, tcp: '127.0.0.1:9',
+    timeout: 5000, trust: true, description: 'team baton', includeTools: ['baton_*'], excludeTools: ['baton_admin'], toolOverrides: { baton_push: { readOnly: true } },
+    extension: { exposedName: 'baton' }, disabled: false, headersHelper: '/bin/headers.sh', alwaysAllow: ['baton_status'], deferred: true,
+    protocolVersion: '2025-06-18', oauth: { clientId: 'c' }, qoder_url: 'https://example.invalid/q',
+  };
+  // None of them makes the entry a different server.
+  assert.equal(sameEntry(mine, entryFor('qoder', input), QODER_KEEP), true);
+  const projFile = path.join(project, '.qoder', 'settings.local.json');
+  await mkdir(path.dirname(projFile), { recursive: true });
+  const before = JSON.stringify({ theme: 'dark', mcp: { enableAllProjectMcpServers: true }, mcpServers: { baton: mine, other: { command: 'other', args: [] } } }, null, 2);
+  await writeFile(projFile, before);
+  // Same entry: nothing to change, and not one key is dropped.
+  const same = await run('write');
+  assert.equal(same.code, 0, same.out);
+  assert.match(same.out, /nothing to change/);
+  assert.equal(await readFile(projFile, 'utf8'), before);
+  // Another server path: command and args change, every user key stays; other settings and entries stay.
+  const moved = { ...input, mcp: path.join(root, 'new-mcp.js') };
+  const updated = await run('write', moved);
+  assert.equal(updated.code, 0, updated.out);
+  assert.match(updated.out, /Update the baton entry/);
+  const after = JSON.parse(await readFile(projFile, 'utf8'));
+  assert.equal(after.theme, 'dark');
+  assert.deepEqual(after.mcp, { enableAllProjectMcpServers: true });
+  assert.deepEqual(after.mcpServers.baton, { ...mine, args: [path.join(root, 'new-mcp.js'), '--agent', 'qoder'] });
+  assert.deepEqual(after.mcpServers.other, { command: 'other', args: [] });
+  // Remove takes only baton out.
+  const rm = await run('remove');
+  assert.equal(rm.code, 0, rm.out);
+  assert.deepEqual(JSON.parse(await readFile(projFile, 'utf8')), { theme: 'dark', mcp: { enableAllProjectMcpServers: true }, mcpServers: { other: { command: 'other', args: [] } } });
 });

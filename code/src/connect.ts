@@ -546,8 +546,13 @@ export const PI_KEEP = ['enabled', 'exposure', 'toolExposure', 'timeout', 'proto
 export const JCODE_KEEP = ['env', 'shared', 'type', 'headers', 'enabled', 'disabled', 'timeout_secs'] as const;
 /** Reasonix's entry keys that are the user's (PluginEntry / mcpServerSpec): not a difference, kept on update. */
 export const REASONIX_KEEP = ['env', 'type', 'auto_start', 'load', 'startup_timeout_seconds', 'call_timeout_seconds', 'tool_timeout_seconds', 'disabled_tools', 'alwaysLoad', 'always_load', 'concurrency', 'headers', 'url'] as const;
-/** Qoder CLI's entry keys that are the user's (docs.qoder.com/cli/mcp-reference: the fields a server entry takes): not a difference, kept on update. */
-export const QODER_KEEP = ['type', 'env', 'cwd', 'timeout', 'description', 'trust', 'includeTools', 'excludeTools', 'disabled', 'alwaysAllow', 'protocolVersion', 'oauth', 'qoder_url'] as const;
+/**
+ * Qoder CLI's entry keys that are the user's (docs.qoder.com/cli/mcp-reference and the `MCPServerConfig` schema in
+ * `@qoder-ai/qodercli` 1.2.3: every field a server entry takes besides `command` and `args`): not a difference,
+ * kept on update. `url`, `headers` and `tcp` are a remote server's; a stdio entry that has them still runs stdio
+ * (Qoder CLI picks stdio whenever `command` is set), so they are kept too, as Reasonix's and jcode's are.
+ */
+export const QODER_KEEP = ['type', 'env', 'cwd', 'url', 'headers', 'tcp', 'timeout', 'description', 'trust', 'includeTools', 'excludeTools', 'toolOverrides', 'extension', 'disabled', 'headersHelper', 'alwaysAllow', 'deferred', 'protocolVersion', 'oauth', 'qoder_url'] as const;
 
 /** The file VS Code's entry goes in: its own `.vscode/mcp.json` (its docs: deprecated, removed February 2027) or the project's `.mcp.json`. */
 export type VscodeFile = 'vscode' | 'root';
