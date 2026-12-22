@@ -327,6 +327,16 @@
  *   values expand `${NAME}`. pi does not render MCP Apps views: it omits `ui://` and `text/html;profile=mcp-app`
  *   resources (`docs/mcp.md`, `src/extensions/mcp/resources.ts`), so the tools answer in text and the gallery is a link.
  *   The agent label is `pi`, the name a handoff `--to pi` is addressed to (and `<user>/pi` in the roster).
+ * - Janus (janus-sh/Janus, a fork of the pi engine), as read in github.com/janus-sh/Janus at tag v0.3.2 (acf2763); Janus
+ *   was not run here. Janus runs `@earendil-works/pi-coding-agent` 1.6.1 with a front package naming it `janus` with
+ *   config folder `.janus` (`lib/engine.mjs`), so its MCP files are pi's under Janus's names: the project's
+ *   `.janus/mcp.json`, read only after project trust (`dist/extensions/mcp/config.js` `loadMcpConfig`), and the agent
+ *   dir's `mcp.json` for every project, the agent dir being `$JANUS_CODING_AGENT_DIR` (`~` expanded, a relative one from
+ *   where janus runs), else `<JANUS_HOME>/agent` (`$JANUS_HOME` expanded, else `~/.janus/agent`; `lib/main.mjs`), else
+ *   `~/.janus/agent`. Top-level `mcpServers`, entries `{ command, args, env?, cwd? }`; plain JSON, other fields kept; the
+ *   user's fields on the entry kept on update. Janus draws no MCP Apps views (the pi engine omits `ui://` resources): the
+ *   tools answer in text and the gallery is a link. The agent label is `janus`, the name a handoff `--to janus` is
+ *   addressed to (and `<user>/janus` in the roster).
  *
  * - Amazon Q Developer CLI (AWS's terminal agent, `q`, github.com/aws/amazon-q-developer-cli), as read at tag v1.19.7
  *   (cf39ab6); Amazon Q was not run here. Its global MCP file: `~/.aws/amazonq/mcp.json` (`crates/chat-cli/src/util/paths.rs`
@@ -393,7 +403,7 @@ import { planVibeConfig, removeVibeConfig, VibeTomlError } from './vibe-toml.js'
 import { DshYamlError, planDshPatch, removeDshPatch } from './dsh-yaml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp', 'pi', 'jcode', 'dsh'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp', 'pi', 'jcode', 'janus', 'dsh'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -427,9 +437,10 @@ export const CLIENT_NAMES: Record<Client, string> = {
   pi: 'pi',
   jcode: 'jcode',
   dsh: 'DeepSeek Harness',
+  janus: 'Janus',
 };
 /** Clients with a second, user-wide file (`--global`). */
-export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue', 'mimocode', 'pi', 'jcode'];
+export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue', 'mimocode', 'pi', 'jcode', 'janus'];
 /** Desktop apps that may start a server without the shell's PATH: they get an absolute Node (OpenCode as Cursor). */
 const GUI_CLIENTS: readonly Client[] = ['claude-desktop', 'vscode', 'cursor', 'opencode', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'dsh'];
 /** Platforms Claude Desktop runs on (Linux as a beta). */
@@ -791,6 +802,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'dsh':
       // The home-level user patch layer, $DSH_HOME/cordis.patch.yml, applied over every dsh profile: --global is not taken.
       return p.join(dshHomeDir(p, home, input.project, env), 'cordis.patch.yml');
+    case 'janus':
+      // The project's .janus/mcp.json (the pi engine read in a trusted project); with --global the agent dir's mcp.json, for every project.
+      return options.global ? p.join(janusConfigDir(p, home, input.project, env), 'mcp.json') : p.join(input.project, '.janus', 'mcp.json');
   }
 }
 
@@ -974,6 +988,25 @@ export function jcodeConfigDir(p: path.PlatformPath, home: string, project: stri
   if (env.BATON_JCODE_DIR) return p.resolve(project, env.BATON_JCODE_DIR);
   if (env.JCODE_HOME) return p.resolve(project, env.JCODE_HOME);
   return p.join(home, '.jcode');
+}
+
+/**
+ * Janus's agent dir (`lib/main.mjs`, the pi engine's `getAgentDir` under `piConfig` name janus, config folder .janus):
+ * `$BATON_JANUS_DIR` (Baton's own), else `$JANUS_CODING_AGENT_DIR` (`~` expanded; a relative one from where janus runs,
+ * here the project), else `<JANUS_HOME>/agent` (`$JANUS_HOME`, or `$ANUS_HOME` when that is unset as `adoptOldEnv` takes
+ * it; `~` expanded; a relative one from the project), else `~/.janus/agent`. Its `mcp.json` is the user-level file.
+ */
+export function janusConfigDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
+  const expand = (value: string): string => {
+    let out = value;
+    if (out === '~' || out.startsWith('~/') || out.startsWith('~\\')) out = p.join(home, ...out.slice(2).split(/[/\\]+/).filter(Boolean));
+    return p.isAbsolute(out) ? out : p.resolve(project, out);
+  };
+  if (env.BATON_JANUS_DIR) return expand(env.BATON_JANUS_DIR);
+  if (env.JANUS_CODING_AGENT_DIR) return expand(env.JANUS_CODING_AGENT_DIR);
+  const janusHome = env.JANUS_HOME || env.ANUS_HOME;
+  if (janusHome) return p.join(expand(janusHome), 'agent');
+  return p.join(home, '.janus', 'agent');
 }
 
 /** A config file that does not parse, or holds the entry in a form this does not edit. */
@@ -2095,6 +2128,14 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `pi reads mcp.json when it starts: start pi in ${global ? 'any folder' : 'this folder'} and trust the project; \`pi mcp list\` lists ${SERVER_NAME}, /mcp shows it in a session, and /reload after an outside change.`,
         "pi does not render MCP Apps views (it omits ui:// resources), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
       ].join('\n');
+    case 'janus':
+      return [
+        global
+          ? "That is Janus's user-level mcp.json in its agent dir: it applies to every project (Baton is not tied to one). A .janus/mcp.json of a project with a baton entry replaces it there."
+          : `That is the project's .janus/mcp.json: Janus reads it only after you trust the project (start janus in ${input.project} and trust it when Janus asks).`,
+        `Janus reads mcp.json when it starts: start janus in ${global ? 'any folder' : 'this folder'} and trust the project; /mcp shows the servers, and /reload after an outside change.`,
+        "Janus does not render MCP Apps views (the pi engine omits ui:// resources), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
+      ].join('\n');
     case 'kimi':
       return [
         "That is Kimi CLI's MCP file: it applies to every project (Baton is not tied to one).",
@@ -2176,7 +2217,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json), continue (~/.continue/mcpServers/), pi (~/.pi/agent/mcp.json), jcode (~/.jcode/mcp.json, $JCODE_HOME/mcp.json) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' || client === 'omp' || client === 'dsh' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json), continue (~/.continue/mcpServers/), pi (~/.pi/agent/mcp.json), jcode (~/.jcode/mcp.json, $JCODE_HOME/mcp.json), janus (~/.janus/agent/mcp.json, $JANUS_HOME/agent/mcp.json) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' || client === 'omp' || client === 'janus' || client === 'dsh' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {

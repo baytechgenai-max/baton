@@ -1400,6 +1400,15 @@ export async function writePiSession(piDir, cwd) {
 }
 
 /**
+ * A short Janus session for `cwd` under `janusDir` (BATON_JANUS_DIR here, standing in for ~/.janus/agent; Janus v0.3.2
+ * runs the pi engine 1.6.1, which keeps pi's `sessions/--<encoded cwd>--/<timestamp>_<id>.jsonl` under its agent dir).
+ * Same shape as the pi session above.
+ */
+export async function writeJanusSession(janusDir, cwd) {
+  return writePiSession(janusDir, cwd);
+}
+
+/**
  * A short jcode session for `cwd` under `jcodeDir` (BATON_JCODE_DIR here, standing in for ~/.jcode; jcode keeps
  * `sessions/<id>.json`, the JSON snapshot of its Session), as jcode v1.11.7 writes it (see code/test/jcode-fixtures.ts):
  * stored messages with text / tool_use / tool_result blocks. An edit of greet.js, three bash runs (one fails with

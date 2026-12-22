@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 import { freehandHomeDir } from './freehand-session.js';
 
@@ -335,11 +335,14 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * runs (v1.11.0 `cli/setup.ts`, `rpc-entry.ts`, `docs/environment-variables.md`); `PI_CODING_AGENT` is pi's own.
  * jcode sets `JCODE_SESSION_ID` in every command its bash tool runs (v1.11.7 `crates/jcode-app-core/src/tool/bash.rs`,
  * foreground and background); it is the session id, set by jcode for its own tools, so any value names jcode.
+ * Janus runs the pi engine 1.6.1, which sets `PI_CODING_AGENT=true` and `AI_AGENT=pi` itself (same literals as pi), and
+ * its `lib/main.mjs` sets `JANUS_ROOT` and `JANUS_CODING_AGENT_DIR` in its own process and every command it runs; those
+ * two name Janus, not pi.
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
-export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode' | undefined {
-  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode')[] = [];
+export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode' | 'janus' | undefined {
+  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode' | 'janus')[] = [];
   if (env.CLAUDECODE === '1') found.push('claude-code');
   if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED) found.push('codex');
   if (env.GEMINI_CLI === '1') found.push('gemini');
@@ -354,7 +357,9 @@ export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code
   if (env.CODEWHALE_AGENT_PROJECT || env.CODEWHALE_AGENT_THREAD_ID) found.push('codewhale');
   if (env.FREEHAND_SESSION) found.push('freehand');
   if (env.MIMOCODE === '1') found.push('mimocode');
-  if (env.PI_CODING_AGENT === 'true') found.push('pi');
+  // Janus's engine is pi and sets pi's markers too; Janus's own process markers tell them apart.
+  if (env.JANUS_ROOT || env.JANUS_CODING_AGENT_DIR) found.push('janus');
+  else if (env.PI_CODING_AGENT === 'true') found.push('pi');
   if (env.JCODE_SESSION_ID) found.push('jcode');
   return found.length === 1 ? found[0] : undefined;
 }
@@ -396,6 +401,11 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // pi reads .pi/APPEND_SYSTEM.md into its system prompt when a session starts in a trusted project (v1.11.0 `resource-loader.ts`); /reload reads it again.
     if (callingAgent(env) === 'pi') return `The brief is in pi's system prompt file now (${PI_APPEND}, or the file named above): run /reload to load it into this session, or read the file now.`;
     return `Next: start pi at the top of this repository and trust the project when pi asks (pi reads ${PI_APPEND} only in a trusted project): when the line above says ${PI_APPEND}, the session has the brief appended to its system prompt. Otherwise tell pi "read ${PI_FALLBACK}" in your first message, or run pi --append-system-prompt ${PI_FALLBACK}. Delete the file once the work is picked up.`;
+  }
+  if (format === 'janus') {
+    // Janus runs the pi engine with config folder .janus (v0.3.2 `lib/engine.mjs`; pi 1.6.1 `resource-loader.ts` `discoverAppendSystemPromptFile`): it reads .janus/APPEND_SYSTEM.md when a session starts in a trusted project; /reload reads it again.
+    if (callingAgent(env) === 'janus') return `The brief is in Janus's system prompt file now (${JANUS_APPEND}, or the file named above): run /reload to load it into this session, or read the file now.`;
+    return `Next: start janus at the top of this repository and trust the project when Janus asks (Janus reads ${JANUS_APPEND} only in a trusted project): when the line above says ${JANUS_APPEND}, the session has the brief appended to its system prompt. Otherwise tell Janus "read ${JANUS_FALLBACK}" in your first message. Delete the file once the work is picked up.`;
   }
   if (format === 'codebuff') {
     // Codebuff reads the root AGENTS.md (or CLAUDE.md) into the system prompt when a chat starts; a chat resumed from
@@ -1836,6 +1846,59 @@ export async function writePiContext(repoDir: string, text: string): Promise<PiC
     return { file, via: 'file', excluded: await excludeFromGit(repo, PI_FALLBACK, why) };
   }
   throw new Error(`This repository has a ${PI_APPEND} that Baton did not write (or git tracks it) and a ${PI_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
+}
+
+export interface JanusContextResult {
+  /** The file the brief is in ({@link JANUS_APPEND}, or {@link JANUS_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** `append`: `.janus/APPEND_SYSTEM.md`, appended to the system prompt when a session starts in a trusted project; `file`: a plain file Janus is told to read. */
+  via: 'append' | 'file';
+}
+
+/**
+ * Write the brief, in the Janus format (the pi format), where Janus reads project instructions, and keep it out of git
+ * (`info/exclude`, as for the other agents). Janus (v0.3.2 `lib/engine.mjs`; pi engine 1.6.1 `core/resource-loader.js`
+ * `discoverAppendSystemPromptFile`, `CONFIG_DIR_NAME` `.janus`) appends the project's `.janus/APPEND_SYSTEM.md` to its
+ * system prompt when a session starts, in a trusted project:
+ * - no `.janus/APPEND_SYSTEM.md` of the person's (none, or one Baton wrote: {@link HANDOFF_MARK} in its first lines): the
+ *   brief is that file, read beside the repository's AGENTS.md and CLAUDE.md, which stay as they are;
+ * - the person's own (any letter case of the folder or the file, as a case-insensitive disk would read it):
+ *   {@link JANUS_FALLBACK}, a plain file; the caller says how to have Janus read it.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the
+ * brief is printed).
+ */
+export async function writeJanusContext(repoDir: string, text: string): Promise<JanusContextResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for Janus (never committed)';
+  const names = await readdir(repo).catch(() => [] as string[]);
+  // `.janus/APPEND_SYSTEM.md` in any letter case: on a case-insensitive disk Janus reads any of them as the same file.
+  const locals: string[] = [];
+  for (const d of names.filter((n) => n.toLowerCase() === '.janus')) {
+    for (const f of await readdir(path.join(repo, d)).catch(() => [] as string[])) if (f.toLowerCase() === 'append_system.md') locals.push(`${d}/${f}`);
+  }
+  let free = !(await tracked(repo, JANUS_APPEND));
+  for (const rel of locals) {
+    const existing = await readFile(path.join(repo, ...rel.split('/')), 'utf8').catch(() => undefined);
+    if ((existing !== undefined && !ours(existing)) || (await tracked(repo, rel))) free = false;
+  }
+  if (free) {
+    const file = path.join(repo, ...JANUS_APPEND.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'append', excluded: await excludeFromGit(repo, JANUS_APPEND, why) };
+  }
+  const existing = await readFile(path.join(repo, ...JANUS_FALLBACK.split('/')), 'utf8').catch(() => undefined);
+  if ((existing === undefined || ours(existing)) && !(await tracked(repo, JANUS_FALLBACK))) {
+    const file = path.join(repo, ...JANUS_FALLBACK.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'file', excluded: await excludeFromGit(repo, JANUS_FALLBACK, why) };
+  }
+  throw new Error(`This repository has a ${JANUS_APPEND} that Baton did not write (or git tracks it) and a ${JANUS_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface AiderHandoffResult {

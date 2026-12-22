@@ -83,6 +83,7 @@ const env = {
   // oh-my-pi's agent folder (~/.omp/agent, $PI_CONFIG_DIR / $PI_CODING_AGENT_DIR / a profile): the scratch one, via our own override.
   BATON_OMP_DIR: path.join(scratch, 'omp'),
   BATON_PI_DIR: path.join(scratch, 'pi'),
+  BATON_JANUS_DIR: path.join(scratch, 'janus'),
   // jcode's home (~/.jcode, $JCODE_HOME): the scratch one, via our own override.
   BATON_JCODE_DIR: path.join(scratch, 'jcode'),
   GIT_CONFIG_GLOBAL: path.join(scratch, 'gitconfig'),
