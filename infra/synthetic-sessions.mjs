@@ -1,6 +1,6 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter, Deep Code CLI and MiMo Code ones further down), written where those agents keep them (under a
+// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter, Deep Code CLI, MiMo Code and oh-my-pi ones further down), written where those agents keep them (under a
 // sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
 // BATON_CLINE_DIR, BATON_ROO_DIR and BATON_KILO_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
 // opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts, aider-fixtures.ts and roo-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
@@ -1293,5 +1293,65 @@ export async function writeMimoCodeSession(dataDir, cwd) {
       `INSERT INTO task (id, session_id, status, summary, created_at, last_event_at) VALUES ('T2', ${q(id)}, 'in_progress', 'make test.js pass with spaces', ${start + 3000}, ${start + 4000});`,
     ].join('\n'),
   );
+  return file;
+}
+
+
+/**
+ * A short oh-my-pi (`omp`) session for `cwd` under `ompDir` (BATON_OMP_DIR here, standing in for ~/.omp/agent; oh-my-pi keeps
+ * `<agent dir>/sessions/<encoded folder>/<timestamp>_<id>.jsonl`), as oh-my-pi v19.8.8 writes it (see
+ * code/test/omp-fixtures.ts): a title slot line, the session header naming the folder, then `message` entries (the user's
+ * prompt, assistant tool calls with `toolCall` blocks, `toolResult` entries). A todo list, an edit of greet.js, two runs of
+ * test.js (one fails with exit 1), a run in the background nobody looked at, and a question in the last message.
+ */
+export async function writeOmpSession(ompDir, cwd) {
+  const id = '019c625b-b900-7000-8000-00000000e2e0';
+  const start = Date.UTC(2026, 11, 20, 10, 0, 0);
+  let n = 0;
+  const iso = () => new Date(start + ++n * 1000).toISOString();
+  let seq = 0;
+  const id8 = () => (++seq).toString(16).padStart(8, '0');
+  let parent = null;
+  const lines = [];
+  const push = (message) => {
+    const entry = { type: 'message', id: id8(), parentId: parent, timestamp: iso(), message: { ...message, timestamp: start + n * 1000 } };
+    parent = entry.id;
+    lines.push(entry);
+  };
+  const call = (cid, name, args, text, extra = {}) => {
+    push({ role: 'assistant', content: [{ type: 'toolCall', id: cid, name, arguments: args }], stopReason: 'toolUse' });
+    push({ role: 'toolResult', toolCallId: cid, toolName: name, content: [{ type: 'text', text }], timestamp: start, ...extra });
+  };
+  push({ role: 'user', content: 'Make greet() ignore spaces around GREETING.' });
+  call('c1', 'todo', { op: 'init', list: [{ phase: 'Work', items: ['trim GREETING in greet.js', 'make test.js pass with spaces'] }] }, 'Todo list updated', {
+    details: {
+      op: 'init',
+      phases: [
+        {
+          name: 'Work',
+          tasks: [
+            { content: 'trim GREETING in greet.js', status: 'completed' },
+            { content: 'make test.js pass with spaces', status: 'in_progress' },
+          ],
+        },
+      ],
+    },
+  });
+  call('c2', 'edit', { path: path.join(cwd, 'greet.js'), old_string: 'process.env.GREETING', new_string: 'process.env.GREETING.trim()' }, 'Successfully replaced text in greet.js', {
+    details: { path: path.join(cwd, 'greet.js'), op: 'update', diff: '-process.env.GREETING\n+process.env.GREETING.trim()' },
+  });
+  call('c3', 'bash', { command: 'GREETING=hi node test.js' }, 'ok');
+  call('c4', 'bash', { command: "GREETING=' hi ' node test.js" }, "\n\n[exit code 1]", { isError: true, details: { exitCode: 1 } });
+  call('c5', 'bash', { command: 'npm run e2e' }, '\n\n[backgrounded as job-1, deadline 600s total; result arrives as follow-up; never poll]', { details: { backgroundJobs: [{ id: 'job-1' }] } });
+  push({ role: 'assistant', content: [{ type: 'text', text: 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?' }], stopReason: 'stop' });
+  const base = { type: 'title', v: 1, title: 'Trim GREETING', source: 'auto', updatedAt: new Date(start).toISOString() };
+  const unpadded = `${JSON.stringify({ ...base, pad: '' })}\n`;
+  const slot = JSON.stringify({ ...base, pad: ' '.repeat(256 - Buffer.byteLength(unpadded)) });
+  const bucket = `--${path.resolve(cwd).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`;
+  const dir = path.join(ompDir, 'sessions', bucket);
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, `2026-12-20T10-00-00-000Z_${id}.jsonl`);
+  const header = { type: 'session', version: 3, id, timestamp: new Date(start).toISOString(), cwd };
+  await writeFile(file, [slot, JSON.stringify(header), ...lines.map((l) => JSON.stringify(l))].join('\n') + '\n');
   return file;
 }

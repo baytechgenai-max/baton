@@ -358,7 +358,18 @@
  *   `mimo mcp` checks that a server connects (README). Nothing in its source reads a `ui://` resource: the tools answer
  *   in text and the gallery is a link. The agent label is `mimocode`, the name a handoff `--to mimocode` is addressed to
  *   (and `<user>/mimocode` in the roster).
+ * - oh-my-pi (`omp`, github.com/can1357/oh-my-pi), as read at tag v19.8.8 (70577af); oh-my-pi was not run here. Its
+ *   user MCP file: `<agent dir>/mcp.json` (`docs/mcp-config.md`, `discovery/builtin.ts`): `<agent dir>` is
+ *   `<config root>/profiles/<profile>/agent` for a named profile (`$OMP_PROFILE`, else `$PI_PROFILE`; empty or
+ *   `default` is none), else `$PI_CODING_AGENT_DIR` resolved, else `<config root>/agent`, `<config root>` being
+ *   `~/<PI_CONFIG_DIR or ".omp">` (`dirs.ts`: `PI_CONFIG_DIR` is a folder name under the home folder). Baton writes the
+ *   user file, which applies to every project (--global is not taken); the project file `.omp/mcp.json` is
+ *   oh-my-pi's own and left alone. Top-level `mcpServers`, entries `{ type: "stdio", command, args }` (omitted `type`
+ *   is stdio too; the explicit type is the schema-valid form), checked against `config/mcp-schema.json`. Plain JSON.
+ *   oh-my-pi reads no `ui://` resource (docs/mcp-config.md): the tools answer in text and the gallery is a link. The
+ *   agent label is `omp`, the name a handoff `--to omp` is addressed to (and `<user>/omp` in the roster).
  *
+
  * The desktop apps (Claude Desktop, VS Code, Cursor) get this Node by its absolute path, since an
  * app started from the Dock or Start menu may not see the shell's PATH; the terminal agents get
  * `node` when the PATH's `node` is this one.
@@ -369,7 +380,7 @@ import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goo
 import { planVibeConfig, removeVibeConfig, VibeTomlError } from './vibe-toml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -399,6 +410,7 @@ export const CLIENT_NAMES: Record<Client, string> = {
   'amazon-q': 'Amazon Q Developer CLI',
   deepcode: 'Deep Code CLI',
   mimocode: 'MiMo Code',
+  omp: 'oh-my-pi',
 };
 /** Clients with a second, user-wide file (`--global`). */
 export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue', 'mimocode'];
@@ -661,7 +673,8 @@ export function entryFor(client: Client, input: ConnectInput): StdioEntry | Open
   // Crush expands $, backquotes and backslashes in both: they are written so they come out as they are.
   if (client === 'crush') return { type: 'stdio', command: crushLiteral(command), args: args.map(crushLiteral) };
   // VS Code needs the type; Claude Code writes it itself (`claude mcp add-json`).
-  return client === 'vscode' || client === 'claude-code' || client === 'cline' || client === 'roo' ? { type: 'stdio', command, args } : { command, args };
+  // oh-my-pi: explicit `type: "stdio"` (its schema-valid form; a missing type is stdio too).
+  return client === 'vscode' || client === 'claude-code' || client === 'cline' || client === 'roo' || client === 'omp' ? { type: 'stdio', command, args } : { command, args };
 }
 
 /** The file each client reads its MCP servers from, on the platform the input is for (docs cited above). */
@@ -746,6 +759,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
       return p.join(deepCodeConfigDir(p, home, env), 'settings.json');
     case 'mimocode':
       return mimocodeFile(p, options.global ? mimocodeConfigDir(p, home, env) : input.project, options.global === true, options.exists);
+    case 'omp':
+      // One file for every project (oh-my-pi's user agent folder): --global is not taken.
+      return p.join(ompAgentDir(p, home, input.project, env), 'mcp.json');
   }
 }
 
@@ -819,6 +835,21 @@ export function codewhaleConfigFile(p: path.PlatformPath, home: string, env: Rec
  */
 export function freehandConfigDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
   return env.FREEHAND_HOME ? p.resolve(project, env.FREEHAND_HOME) : p.join(home, '.freehand');
+}
+
+
+/**
+ * oh-my-pi's active agent folder (`dirs.ts` `DirResolver`): a named profile's (`$OMP_PROFILE`, else `$PI_PROFILE`;
+ * empty or `default` is none; an invalid name is ignored), else `$PI_CODING_AGENT_DIR` (a relative one from the
+ * project), else `<config root>/agent`, `<config root>` being `~/<PI_CONFIG_DIR or ".omp">`.
+ */
+export function ompAgentDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
+  const root = p.join(home, env.PI_CONFIG_DIR || '.omp');
+  const raw = (env.OMP_PROFILE !== undefined ? env.OMP_PROFILE : env.PI_PROFILE)?.trim();
+  const valid = raw && raw !== 'default' && raw !== '.' && raw !== '..' && !raw.endsWith('.') && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(raw) && !/^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$/i.test(raw);
+  if (valid) return p.join(root, 'profiles', raw, 'agent');
+  if (env.PI_CODING_AGENT_DIR) return p.resolve(project, env.PI_CODING_AGENT_DIR);
+  return p.join(root, 'agent');
 }
 
 /**
@@ -2037,6 +2068,12 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `MiMo Code reads it when it starts: start mimo (or restart it) in this folder; \`mimo mcp\` checks that ${SERVER_NAME} connects, and /mcp shows it in a session.`,
         "MiMo Code's terminal draws no MCP Apps views, so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
       ].join('\n');
+    case 'omp':
+      return [
+        "That is oh-my-pi's user MCP file (its active agent folder): it applies to every project (Baton is not tied to one).",
+        `oh-my-pi reads it when a session starts: start omp (any folder: the server starts in oh-my-pi's working folder); /mcp lists ${SERVER_NAME}.`,
+        "oh-my-pi draws no MCP Apps views, so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
+      ].join('\n');
     case 'copilot':
       return [
         'Start copilot (any folder: the server starts in the folder you run it in); `/mcp` lists the servers, `/mcp reload` picks up a change in a running session.',
@@ -2056,7 +2093,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' || client === 'omp' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {

@@ -233,6 +233,12 @@ function fixture(client: Client, stale: boolean): { text: string; keep: string[]
         text: `{\n  "env": {\n    "MODEL": "deepseek-v4-pro",\n    "API_KEY": "sk-test-not-real"\n  },\n  "thinkingEnabled": true,\n  "mcpServers": {\n    "other": {\n      "command": "other-server",\n      "args": ["--flag"],\n      "env": { "NAME": "café" }\n    }${stale ? `,\n    "baton": {\n      "command": "node",\n      "args": [${old}]\n    }` : ''}\n  }\n}\n`,
         keep: ['  "env": {', '    "MODEL": "deepseek-v4-pro",', '    "API_KEY": "sk-test-not-real"', '  "thinkingEnabled": true,', '      "command": "other-server",', '      "env": { "NAME": "café" }'],
       };
+    case 'omp':
+      // oh-my-pi's ~/.omp/agent/mcp.json: plain JSON, mcpServers, a stdio entry with its explicit type.
+      return {
+        text: `{\n  "$schema": "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json",\n  "mcpServers": {\n    "other": { "type": "stdio", "command": "other-server", "args": ["--flag"] }${stale ? `,\n    "baton": { "type": "stdio", "command": "node", "args": [${old}] }` : ''}\n  }\n}\n`,
+        keep: ['  "$schema": "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json",', '    "other": { "type": "stdio", "command": "other-server", "args": ["--flag"] }'],
+      };
     case 'vscode':
     case 'cursor':
     case 'copilot':
@@ -515,6 +521,18 @@ test('the files are where each client reads them, inside the temporary HOME, APP
   assert.equal(configFile('mimocode', win, { home: 'C:\\Users\\u', env: {} }), 'C:\\p\\mimocode.json');
   assert.equal(configFile('mimocode', win, { home: 'C:\\Users\\u', env: {}, global: true }), path.win32.join('C:\\Users\\u', '.config', 'mimocode', 'mimocode.jsonc'));
   assert.equal(configFile('mimocode', win, { home: 'C:\\Users\\u', env: { MIMOCODE_HOME: 'D:\\m' }, global: true }), path.win32.join('D:\\m', 'config', 'mimocode.jsonc'));
+  // oh-my-pi: <agent dir>/mcp.json, agent dir ~/.omp/agent (<PI_CONFIG_DIR or .omp>), PI_CODING_AGENT_DIR, a named profile's
+  // agent folder (OMP_PROFILE, else PI_PROFILE; empty or default is none); one file for every project.
+  assert.equal(configFile('omp', mac, { home: '/h', env: {} }), path.posix.join('/h', '.omp', 'agent', 'mcp.json'));
+  assert.equal(configFile('omp', linux, { home: '/h', env: { PI_CONFIG_DIR: '.omp-alt' } }), path.posix.join('/h', '.omp-alt', 'agent', 'mcp.json'));
+  assert.equal(configFile('omp', linux, { home: '/h', env: { PI_CODING_AGENT_DIR: '/c/a' } }), path.posix.join('/c', 'a', 'mcp.json'));
+  assert.equal(configFile('omp', linux, { home: '/h', env: { PI_CODING_AGENT_DIR: 'rel/agent' } }), path.posix.join('/p', 'rel', 'agent', 'mcp.json'));
+  assert.equal(configFile('omp', linux, { home: '/h', env: { OMP_PROFILE: 'work', PI_CODING_AGENT_DIR: '/c/a' } }), path.posix.join('/h', '.omp', 'profiles', 'work', 'agent', 'mcp.json'));
+  assert.equal(configFile('omp', linux, { home: '/h', env: { PI_PROFILE: 'work' } }), path.posix.join('/h', '.omp', 'profiles', 'work', 'agent', 'mcp.json'));
+  assert.equal(configFile('omp', linux, { home: '/h', env: { OMP_PROFILE: '', PI_PROFILE: 'work' } }), path.posix.join('/h', '.omp', 'agent', 'mcp.json'));
+  assert.equal(configFile('omp', mac, { home: '/h', env: {}, global: true }), path.posix.join('/h', '.omp', 'agent', 'mcp.json'), 'one file for every project');
+  assert.equal(configFile('omp', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.omp', 'agent', 'mcp.json'));
+  assert.equal(configFile('omp', win, { home: 'C:\\Users\\u', env: { PI_CONFIG_DIR: '.omp-alt', OMP_PROFILE: 'p' } }), path.win32.join('C:\\Users\\u', '.omp-alt', 'profiles', 'p', 'agent', 'mcp.json'));
   // Qwen Code: ~/.qwen/settings.json; QWEN_HOME replaces ~/.qwen itself (~ is the home folder, a relative one is from the project).
   assert.equal(configFile('qwen', mac, opts), path.posix.join('/h', '.qwen', 'settings.json'));
   assert.equal(configFile('qwen', linux, { ...opts, env: { QWEN_HOME: '/q' } }), path.posix.join('/q', 'settings.json'));
@@ -592,6 +610,8 @@ test('the entries: the printed server and agent; an absolute Node for the deskto
   assert.deepEqual(entryFor('deepcode', input), { command: 'node', args });
   // MiMo Code: OpenCode's 1.x entry under "mcp" (one command array, enabled); a terminal agent, so `node`.
   assert.deepEqual(entryFor('mimocode', input), { type: 'local', command: ['node', ...args], enabled: true });
+  // oh-my-pi: typed stdio entry under "mcpServers"; a terminal agent, so `node`.
+  assert.deepEqual(entryFor('omp', input), { type: 'stdio', command: 'node', args });
   assert.deepEqual(entryFor('crush', { ...input, mcp: '/c/$HOME/co`de/mcp.js' }), { type: 'stdio', command: 'node', args: ['/c/\\$HOME/co\\`de/mcp.js', '--agent', 'x'] });
   assert.deepEqual(entryFor('opencode', input), { type: 'local', command: ['/n/bin/node', ...args], enabled: true });
   // Copilot CLI: its own type word, all tools, a terminal agent so `node` (its token is never in it).
@@ -1784,6 +1804,7 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['deepcode', []],
     ['mimocode', []],
     ['mimocode', ['--global']],
+    ['omp', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // Goose's config.yaml must exist (its own first run makes it): a minimal one, as `goose configure` leaves it.
   const goose = configFile('goose', { platform: process.platform, project: c.project }, { home: c.home, env: c.env });
@@ -1876,6 +1897,13 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     assert.equal(mm.command[0], process.execPath, 'MiMo Code gets this Node by its absolute path, as OpenCode does');
     assert.deepEqual(mm.command.slice(2), ['--agent', 'mimocode']);
   }
+  // oh-my-pi's user file, <home>/.omp/agent/mcp.json: plain JSON, { type: "stdio", command, args }.
+  const ompText = readFileSync(path.join(c.home, '.omp', 'agent', 'mcp.json'), 'utf8');
+  assert.ok(!/\/\/|\/\*|,\s*[}\]]/.test(ompText), 'no comments, no trailing commas');
+  const ompEntry = (JSON.parse(ompText) as { mcpServers: { baton: Record<string, unknown> } }).mcpServers.baton;
+  assert.deepEqual(Object.keys(ompEntry).sort(), ['args', 'command', 'type']);
+  assert.equal(ompEntry.type, 'stdio');
+  assert.deepEqual((ompEntry.args as string[]).slice(1), ['--agent', 'omp'], 'the label matches the handoff label <user>/omp');
   const copilot = (JSON.parse(readFileSync(path.join(c.home, '.copilot', 'mcp-config.json'), 'utf8')) as { mcpServers: { baton: { type: string; command: string; args: string[]; tools: string[] } } }).mcpServers.baton;
   assert.equal(copilot.type, 'local');
   assert.deepEqual(copilot.tools, ['*']);
@@ -1951,7 +1979,7 @@ test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --
 
 test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
   const c = cliSandbox();
-  const [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazonq, deepcode, mimocode] = await Promise.all(['claude-code', 'codex', 'open-interpreter', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazonq, deepcode, mimocode, omp] = await Promise.all(['claude-code', 'codex', 'open-interpreter', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp'].map((client) => baton(c, ['mcp-config', '--client', client])));
   const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
   const args = (agent: string) => [mcp, '--agent', agent];
   // Byte for byte what mcp-config printed before --write existed.
@@ -2025,7 +2053,10 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.equal(mimocode.code, 0, mimocode.stderr);
   assert.deepEqual(JSON.parse(mimocode.stdout), { mcp: { baton: { type: 'local', command: ['node', ...args('mimocode')], enabled: true } } });
   assert.match(mimocode.stderr, /Merge this into "mcp" in .*mimocode\.json .*--write \[--global\]\. MiMo Code's terminal answers in text: the gallery is a link\./);
-  for (const r of [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazonq, deepcode, mimocode]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  assert.equal(omp.code, 0, omp.stderr);
+  assert.deepEqual(JSON.parse(omp.stdout), { mcpServers: { baton: { type: 'stdio', command: 'node', args: args('omp') } } });
+  assert.match(omp.stderr, /Merge this into "mcpServers" in .*\.omp[\\/]agent[\\/]mcp\.json .*plain JSON.*run this again with --write\. oh-my-pi answers in text: the gallery is a link\./);
+  for (const r of [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazonq, deepcode, mimocode, omp]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.deepEqual(readdirSync(c.project), []);
 });
 

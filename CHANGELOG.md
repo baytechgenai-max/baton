@@ -57,6 +57,19 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   skill OpenHands loads with AGENTS.md when a conversation starts (`.baton/handoff.md` when you have one of your own),
   kept out of git. `baton mcp-config --client openhands [--write|--remove]` edits `~/.openhands/mcp.json`
   (`$OPENHANDS_PERSISTENCE_DIR/mcp.json`), `"mcpServers"` `{ command, args }`, plain JSON. OpenHands draws no MCP Apps views.
+- oh-my-pi (`omp`), both ways: `baton handoff --from-session` also reads oh-my-pi's sessions (JSONL files under
+  `~/.omp/agent/sessions/<encoded folder>/<timestamp>_<id>.jsonl`; `$PI_CONFIG_DIR` changes the `.omp` folder name under
+  the home folder, `$PI_CODING_AGENT_DIR` the agent folder, `$OMP_PROFILE` / `$PI_PROFILE` pick a named profile's agent
+  folder, `$XDG_DATA_HOME/omp/sessions` once `omp config init-xdg` has run, and `BATON_OMP_DIR` replaces the agent
+  folder; source can1357/oh-my-pi v19.8.8, 70577af, oh-my-pi not run): the active branch only (abandoned branches, a
+  `/clear` boundary and turns copied by a fork are left out), the `todo` list as the plan, `edit` / `write` / `ast_edit`
+  once their result is not an error (created or edited by its `op`), `bash` commands with `details.exitCode` (a timeout
+  fails with no code; a backgrounded run or one with no result is "outcome not recorded by oh-my-pi"), unanswered `ask`
+  questions and a last question. Published as `<user>/omp`. `baton resume --agent omp` writes the brief to
+  `.omp/AGENTS.md`, read as project context when an oh-my-pi session starts at the top of the repository
+  (`.baton/handoff.md` when you have your own), kept out of git. `baton mcp-config --client omp [--write|--remove]` edits
+  `~/.omp/agent/mcp.json` (`$PI_CODING_AGENT_DIR/mcp.json`, a profile's agent folder, `$PI_CONFIG_DIR`), `"mcpServers"`
+  `{ type: "stdio", command, args }`, plain JSON. oh-my-pi draws no MCP Apps views.
 - Kimi CLI, both ways: `baton handoff --from-session` also reads Kimi CLI's sessions (the wire log
   `~/.kimi/sessions/<MD5 of the folder>/<id>/wire.jsonl`, `$KIMI_SHARE_DIR` replacing `~/.kimi`, `BATON_KIMI_DIR` replacing
   both; folders inside the checkout through `kimi.json`; background sub-agents' own logs read with the session, foreground

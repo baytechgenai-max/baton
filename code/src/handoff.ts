@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
@@ -396,6 +396,9 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // one resumed with -c or --resume keeps the first message it began with (e8dfbed `session.py` `context_block`, `control.py` `fresh`).
     if (callingAgent(env) === 'freehand') return `The brief is in Freehand's context files now (${FREEHAND_CONTEXT}, or the file named above): Freehand reads them into the first message of a new session, so read the file now, or start a new session in this folder.`;
     return `Next: start a new Freehand session (freehand) in this repository, in a folder you trust (Freehand loads project AGENTS.md files only there; a session resumed with -c or --resume keeps the first message it began with): when the line above says ${FREEHAND_CONTEXT}, the new session has the brief with its AGENTS.md files. Otherwise tell Freehand "read ${FREEHAND_FALLBACK}" in your first message. Inside a Freehand session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
+  }
+  if (format === 'omp') {
+    return `Next: start an oh-my-pi session (omp) at the top of this repository: when the line above says ${OMP_CONTEXT}, the new session reads the brief with its project context files. Otherwise tell oh-my-pi "read ${OMP_FALLBACK}" in your first message. Inside an oh-my-pi session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
   }
   if (format === 'forge') {
     // Forge reads the AGENTS.md files once, when its custom-instructions service is first asked (v2.14.0 instructions.rs,
@@ -1649,6 +1652,65 @@ export async function writeDeepCodeContext(repoDir: string, text: string): Promi
     return { file, via: 'file', excluded: await excludeFromGit(repo, DEEPCODE_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${DEEPCODE_CONTEXT} that Baton did not write (or git tracks it) and a ${DEEPCODE_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
+}
+
+export interface OmpContextResult {
+  /** The file the brief is in ({@link OMP_CONTEXT}, or {@link OMP_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** `agents`: `.omp/AGENTS.md`, read into oh-my-pi's project context when a session starts; `file`: a plain file oh-my-pi is told to read. */
+  via: 'agents' | 'file';
+  /** The repository's own AGENTS.md at the top (oh-my-pi reads it too), left as it is. */
+  beside: string[];
+}
+
+/**
+ * Write the brief, in the oh-my-pi format, where oh-my-pi reads project context, and keep it out of git (`info/exclude`,
+ * as for the other agents). oh-my-pi (v19.8.8 `docs/context-files.md`, `discovery/builtin.ts`) reads the `AGENTS.md`
+ * of the nearest non-empty `.omp/` folder walking up from where a session starts toward the repository root, into its
+ * project context when the session starts:
+ * - no `.omp/AGENTS.md` of the person's (none, or one Baton wrote: {@link HANDOFF_MARK} in its first lines): the brief
+ *   is that file, read beside the repository's AGENTS.md, which stays as it is;
+ * - the person's own (any letter case of the folder or the file, as a case-insensitive disk would read it):
+ *   {@link OMP_FALLBACK}, a plain file; the caller says how to have oh-my-pi read it.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the
+ * brief is printed).
+ */
+export async function writeOmpContext(repoDir: string, text: string): Promise<OmpContextResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for oh-my-pi (never committed)';
+  const names = await readdir(repo).catch(() => [] as string[]);
+  const top = ['AGENTS.md', 'agents.md'].find((n) => names.includes(n));
+  const topText = top ? await readFile(path.join(repo, top), 'utf8').catch(() => undefined) : undefined;
+  const beside = top && topText !== undefined && !ours(topText) ? [top] : [];
+  // `.omp/AGENTS.md` in any letter case: on a case-insensitive disk oh-my-pi reads any of them.
+  const locals: string[] = [];
+  for (const d of names.filter((n) => n.toLowerCase() === '.omp')) {
+    for (const f of await readdir(path.join(repo, d)).catch(() => [] as string[])) if (f.toLowerCase() === 'agents.md') locals.push(`${d}/${f}`);
+  }
+  let free = !(await tracked(repo, OMP_CONTEXT));
+  for (const rel of locals) {
+    const existing = await readFile(path.join(repo, ...rel.split('/')), 'utf8').catch(() => undefined);
+    if ((existing !== undefined && !ours(existing)) || (await tracked(repo, rel))) free = false;
+  }
+  if (free) {
+    const rel = locals[0] ?? OMP_CONTEXT;
+    const file = path.join(repo, ...rel.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'agents', excluded: await excludeFromGit(repo, rel, why), beside };
+  }
+  const existing = await readFile(path.join(repo, ...OMP_FALLBACK.split('/')), 'utf8').catch(() => undefined);
+  if ((existing === undefined || ours(existing)) && !(await tracked(repo, OMP_FALLBACK))) {
+    const file = path.join(repo, ...OMP_FALLBACK.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'file', excluded: await excludeFromGit(repo, OMP_FALLBACK, why), beside };
+  }
+  throw new Error(`This repository has a ${OMP_CONTEXT} that Baton did not write (or git tracks it) and a ${OMP_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface AiderHandoffResult {

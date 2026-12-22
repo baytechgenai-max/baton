@@ -371,6 +371,7 @@ test('receiving formats: an AGENTS.md block with update_plan for Codex, a CLAUDE
   assert.equal(formatFor('qwen'), 'qwen');
   assert.equal(formatFor('crush'), 'crush');
   assert.equal(formatFor('kimi'), 'kimi');
+  assert.equal(formatFor('omp'), 'omp');
   assert.equal(formatFor('codewhale'), 'codewhale');
   assert.equal(formatFor('freehand'), 'freehand');
   assert.equal(formatFor('forge'), 'forge');

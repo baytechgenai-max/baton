@@ -32,6 +32,7 @@ import { amazonqStoryState, writeAmazonQDb } from './amazonq-fixtures.js';
 import { CODEBUFF_ID, codebuffStory, writeCodebuffChat } from './codebuff-fixtures.js';
 import { DEEPCODE_ID, deepCodeStory, writeDeepCodeSession } from './deepcode-fixtures.js';
 import { MIMOCODE_ID, mimoSql, mimoStory, writeMimoDb } from './mimocode-fixtures.js';
+import { OMP_ID, ompStory, writeOmpSession } from './omp-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -57,7 +58,7 @@ const clients: Client[] = [];
 function homeEnv(home: string, user: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'FORGE_CONFIG', 'INTERPRETER_HOME', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'OPENHANDS_CONVERSATIONS_DIR', 'OPENHANDS_PERSISTENCE_DIR', 'OH_CONVERSATIONS_PATH', 'OH_CANVAS_SAFE_STATE_DIR', 'VIBE_HOME', 'FREEBUFF_CONFIG_DIR', 'NEXT_PUBLIC_CB_ENVIRONMENT', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'MIMOCODE_HOME', 'MIMOCODE_DB', 'MIMOCODE'].includes(k)) env[k] = v;
+    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'FORGE_CONFIG', 'INTERPRETER_HOME', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'OPENHANDS_CONVERSATIONS_DIR', 'OPENHANDS_PERSISTENCE_DIR', 'OH_CONVERSATIONS_PATH', 'OH_CANVAS_SAFE_STATE_DIR', 'VIBE_HOME', 'FREEBUFF_CONFIG_DIR', 'NEXT_PUBLIC_CB_ENVIRONMENT', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'MIMOCODE_HOME', 'MIMOCODE_DB', 'MIMOCODE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'OMP_PROFILE', 'PI_PROFILE'].includes(k)) env[k] = v;
   }
   return {
     ...env,
@@ -1587,4 +1588,49 @@ test('MiMo Code on one machine, no hub: its session handed to Codex as kim/mimoc
   const next = await baton(kim, 'kim', ['--user', 'kim', '--machine', 'k1', 'handoff', '--from-session', 'mimocode', '--yes', '--json'], repo);
   assert.equal(next.code, 0, next.stderr);
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('mimocode') || f.includes('BATON-HANDOFF')), next.stdout);
+});
+
+test("oh-my-pi on one machine, no hub: its session handed to Codex as yuki/omp with its plan and exit codes, and a Claude Code session handed to oh-my-pi as .omp/AGENTS.md kept out of git, beside the repository's own AGENTS.md", async () => {
+  const yuki = path.join(dir, 'home-yuki');
+  await mkdir(yuki, { recursive: true });
+  const repo = await clone(yuki, 'yuki', 'app');
+  // oh-my-pi's sessions where it keeps them: <agent dir>/sessions/<bucket>/<timestamp>_<id>.jsonl (~/.omp/agent here, HOME is this person's temp folder).
+  await writeOmpSession(path.join(yuki, '.omp', 'agent'), repo, OMP_ID, ompStory(repo));
+
+  const sent = await baton(yuki, 'yuki', ['--user', 'yuki', '--machine', 'm1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your oh-my-pi session 019c625b \(2026-12-20 10:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /- `npm run lint` \(exit 1\)/);
+  assert.match(sent.stderr, /- `make test` \(exit 2\)/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by oh-my-pi\):\*\*\n\n- `npm run serve`\n- `node slow\.js`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by yuki\/omp@m1 .*\| to: codex/);
+  const codex = await baton(yuki, 'yuki', ['--user', 'yuki', '--machine', 'm1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as yuki\/codex@m1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a oh-my-pi session/);
+  assert.match(codex.stdout, /\[in_progress\] trim GREETING/);
+  assert.match(codex.stdout, /- Which node version \(and & why\)\?/);
+  for (const leak of [...LEAKS, 'LEAK-SIDECHAIN', 'LEAK-REASONING', 'LEAK-FILE-BODY']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to oh-my-pi: a Claude Code session, beside the repository's own AGENTS.md (which oh-my-pi reads too).
+  await writeClaude(path.join(yuki, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  const toOmp = await baton(yuki, 'yuki', ['--user', 'yuki', '--machine', 'm1', 'handoff', '--from-session', 'claude-code', '--to', 'omp', '--yes', '-m', 'Over to oh-my-pi.'], repo);
+  assert.equal(toOmp.code, 0, toOmp.stderr);
+  assert.match(toOmp.stdout, /handoff\/main v2 .* by yuki\/claude-code@m1 .*\| to: omp/);
+  const before = git(yuki, 'yuki', repo, 'status', '--porcelain');
+  const picked = await baton(yuki, 'yuki', ['--user', 'yuki', '--machine', 'm1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as yuki\/omp@m1/);
+  assert.match(picked.stdout, /Brief written to \.omp\/AGENTS\.md for oh-my-pi \([^)]*; listed in \.git\/info\/exclude, so never committed or handed on\)\. This repository's own AGENTS\.md is left as it is: oh-my-pi reads it too\./);
+  assert.match(picked.stdout, /Next: start an oh-my-pi session \(omp\) at the top of this repository/);
+  const md = await readFile(path.join(repo, '.omp', 'AGENTS.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for oh-my-pi\n/);
+  assert.match(md, /Handoff note from yuki\/claude-code@m1:\n\n> Over to oh-my-pi\./);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  assert.equal(git(yuki, 'yuki', repo, 'status', '--porcelain'), before, 'the brief is not a change git sees');
+  // The brief never travels: the next handoff's code state does not carry it.
+  const next = await baton(yuki, 'yuki', ['--user', 'yuki', '--machine', 'm1', 'handoff', '--from-session', 'omp', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('.omp')), next.stdout);
 });
