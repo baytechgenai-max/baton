@@ -213,8 +213,10 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   `.jcode/prompt-overlay.md`, read into jcode's system prompt when a session starts at the top of the repository
   (`.baton/handoff.md` when you have your own), with to-dos for its `todo` tool, kept out of git. `baton mcp-config
   --client jcode [--write|--remove]` edits the project's `.jcode/mcp.json` or, with `--global`, the home's `mcp.json`
-  (`$JCODE_HOME/mcp.json`): `"mcpServers"` `{ command, args }`, plain JSON, the user's fields on the entry kept. jcode
-  draws no MCP Apps views.
+  (`$JCODE_HOME/mcp.json`): `"mcpServers"` `{ command, args }`, plain JSON, the user's fields on the entry kept (a file
+  with jcode's own `"servers"` key is edited under `"servers"`, since jcode fails to parse a file holding both). jcode
+  draws no MCP Apps views. A `bash` timeout on jcode's Unix detached foreground path (its message lacks "(not killed)")
+  counts as outcome not recorded, like the in-process one.
 - Briefs after a stranger's QA: files a session's successful shell commands wrote (`sed -i`, `perl -i`, `> file`, `tee`, `touch`, `cp` / `mv` targets, `rm`; read from the command line) are listed as "changed by a command", and other uncommitted files in the working tree apart as not traced to the session (`files_untraced`); the preview's heading states the session's own times, as the brief does (not when its file was last written); without `--yes` and without a terminal, the brief is also kept in `.git/baton/review.md` to read; `baton resume` run by a person adds one line saying how to give the AGENTS.md / CLAUDE.md block to the agent.
 - An Agent Skill (`skills/baton/SKILL.md`).
 

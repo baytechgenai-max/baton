@@ -85,12 +85,14 @@ export function jcodeStory(root: string): Rec {
     message('m21', 'user', at(6, 5), [toolResult('b1', 'ok\nLEAK-TOOL-OUTPUT')]),
     message('m22', 'assistant', at(7), [toolUse('b2', 'bash', { command: "GREETING=' hi ' node test.js", timeout: 60000 })]),
     message('m23', 'user', at(7, 5), [toolResult('b2', 'LEAK-TOOL-OUTPUT\n\nExit code: 1')]),
-    // Outlived its foreground timeout: promoted to a background task, still running.
+    // Outlived its foreground timeout: promoted to a background task, still running. jcode builds this message
+    // itself (bash.rs), so no command output precedes it; the Unix detached foreground path says the same without
+    // "(not killed)" (that case is its own test).
     message('m24', 'assistant', at(8), [toolUse('b3', 'bash', { command: 'npm run build', timeout: 30000 })]),
     message('m25', 'user', at(8, 30), [
       toolResult(
         'b3',
-        'LEAK-TOOL-OUTPUT\n\nCommand exceeded the foreground timeout after 30.0s and is continuing in background (not killed).\n\nTask ID: bg-1\nName: npm run build\n\nUse the bg tool to check it.',
+        'Command exceeded the foreground timeout after 30.0s and is continuing in background (not killed).\n\nTask ID: bg-1\nName: npm run build\n\nUse the bg tool to check it.',
       ),
     ]),
     // Started in the background: still running when the call returned.

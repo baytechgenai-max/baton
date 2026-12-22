@@ -6,7 +6,7 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { HANDOFF_MARK, JCODE_CONTEXT, JCODE_FALLBACK, buildBrief, formatBrief, formatFor, knownAgent, parseBrief, renderBriefSection } from '../src/brief.js';
 import { briefNextStep, callingAgent, writeJcodeContext } from '../src/handoff.js';
-import { jcodeHome, jcodeJournalPath, jcodeSessionPath, jcodeTodoPlan, parseJcodeSession } from '../src/jcode-session.js';
+import { JcodeSession, jcodeHome, jcodeJournalPath, jcodeSessionPath, jcodeTodoPlan, parseJcodeSession } from '../src/jcode-session.js';
 import { findSessions, parseSession, pickSession, readSession } from '../src/session.js';
 import type { SessionRecord } from '../src/session.js';
 import { JCODE_ID, JCODE_JOURNAL_ID, JCODE_SECOND_ID, at, jcodeJournalStory, jcodeShort, jcodeStory, writeJcodeSession } from './jcode-fixtures.js';
@@ -147,6 +147,112 @@ test('the journal replayed over the snapshot: stale lines skipped, duplicate mes
   const twice = parseSession('jcode', JSON.stringify(dup), repo);
   assert.deepEqual(twice.prompts, ['First prompt.']);
   assert.equal(twice.toolCalls, 0);
+});
+
+const jmsg = (id: string, role: 'user' | 'assistant', time: string, content: Record<string, unknown>[], extra: Record<string, unknown> = {}): Record<string, unknown> => ({ id, role, content, timestamp: time, ...extra });
+const jtext = (t: string): Record<string, unknown> => ({ type: 'text', text: t });
+const jcall = (id: string, name: string, input: unknown): Record<string, unknown> => ({ type: 'tool_use', id, name, input });
+const jresult = (id: string, content: string, isError = false): Record<string, unknown> => ({ type: 'tool_result', tool_use_id: id, content, ...(isError ? { is_error: true } : {}) });
+
+test('the bash foreground timeout on the detached path (no "(not killed)") is still running: outcome not recorded by jcode, not a success', () => {
+  const root = path.join(dir, 'detached');
+  const snapshot = {
+    id: 'session_det_1',
+    parent_id: null,
+    title: 'Run the suite',
+    created_at: at(0),
+    updated_at: at(1),
+    working_dir: root,
+    original_working_dir: root,
+    status: 'Closed',
+    messages: [
+      jmsg('d1', 'user', at(0), [jtext('Run the suite.')]),
+      // execute_reload_persistable_foreground (bash.rs): the Unix agent turn's ordinary foreground path. Its
+      // timeout message has no "(not killed)" (that phrase is the in-process child path's).
+      jmsg('d2', 'assistant', at(0, 10), [jcall('b1', 'bash', { command: 'npm test', timeout: 30000 })]),
+      jmsg('d3', 'user', at(0, 40), [
+        jresult(
+          'b1',
+          'Command exceeded the foreground timeout after 30.0s and is continuing in background.\n\nTask ID: bg-3\nName: npm test\nForeground time used: 30.0s\nOutput file: /tmp/bg-3.out\n\nUse the bg tool to check it.',
+        ),
+      ]),
+    ],
+  };
+  const rec = parseJcodeSession(JSON.stringify(snapshot), root);
+  assert.deepEqual(rec.commands, [{ command: 'npm test', failed: false, unrecorded: true }]);
+});
+
+test('a journal line torn mid-write and glued to a complete entry: the glued entry is salvaged as jcode does; a torn tail is dropped', async () => {
+  const { env, repo, jhome } = await home('salvage');
+  const { snapshot } = jcodeJournalStory(repo);
+  const meta = (m: number) => ({ updated_at: at(m), title: 'Old title', working_dir: repo, original_working_dir: repo, status: 'Active', saved: false });
+  const entry = (m: number, ...msgs: Record<string, unknown>[]) => JSON.stringify({ meta: meta(m), append_messages: msgs });
+  const torn = '{"meta":{"updated_at":"2026-12-20T10:04:00Z","title":"Ol';
+  // A torn line without a newline, then the next append on the same line (persistence.rs
+  // `salvage_glued_journal_entries`); a complete entry with a torn tail after it loses only the tail.
+  const lines = [
+    `${torn}${entry(4, jmsg('g1', 'user', at(4), [jtext('Salvaged prompt.')]))}`,
+    `${entry(5, jmsg('g2', 'user', at(5), [jtext('After the torn tail.')]))}{"meta":{"updated_at":"2026`,
+    '{ this is not json at all',
+    entry(6, jmsg('g3', 'user', at(6), [jtext('Third prompt.')])),
+  ];
+  await writeJcodeSession(jhome, JCODE_JOURNAL_ID, snapshot, `${lines.join('\n')}\n`);
+  const rec = await readSession((await findSessions(repo, env))[0]!, env);
+  assert.deepEqual(rec.prompts, ['First prompt.', 'Salvaged prompt.', 'After the torn tail.', 'Third prompt.']);
+  assert.equal(rec.end, Date.parse(at(6)));
+});
+
+test('jcode edges: multiedit, patch with moved-to, display_role notices and a bare [Scheduled task], a meta-only journal entry moving working_dir', () => {
+  const root = path.join(dir, 'edges');
+  const moved = path.join(dir, 'edges-moved');
+  const snapshot = {
+    id: 'session_edge_1',
+    parent_id: null,
+    title: 'Edges',
+    created_at: at(0),
+    updated_at: at(10),
+    working_dir: root,
+    original_working_dir: root,
+    status: 'Active',
+    messages: [
+      jmsg('e1', 'user', at(0), [jtext('[Scheduled task]\nnightly check\nLEAK-SCHEDULE-NO-ROLE')]),
+      jmsg('e2', 'user', at(0), [jtext('Jarvis prompt.')], { display_role: 'jarvis_user' }),
+      jmsg('e3', 'user', at(0), [jtext('LEAK-BACKGROUND')], { display_role: 'background_task' }),
+      jmsg('e4', 'user', at(0), [jtext('LEAK-ACTIVITY')], { display_role: 'file_activity' }),
+      // An older multiedit call is an edit like edit.
+      jmsg('e5', 'assistant', at(1), [jcall('c1', 'multiedit', { file_path: 'a.js', edits: [{ old_string: 'a', new_string: 'b' }] })]),
+      jmsg('e6', 'user', at(1, 1), [jresult('c1', 'Edited a.js: applied 1 edits')]),
+      // The patch tool (unified diff) reports ✓ lines too; a move changes both files.
+      jmsg('e7', 'assistant', at(2), [jcall('c2', 'patch', { patch_text: '--- a/old.js\n+++ b/new.js\n' })]),
+      jmsg('e8', 'user', at(2, 1), [jresult('c2', '✓ src/b.js: modified (2 hunks), moved to src/c.js\nLEAK-DIFF\n\n✓ src/d.js: deleted')]),
+      // An assistant reasoning block only: not text, not a question.
+      jmsg('e9', 'assistant', at(3), [{ type: 'anthropic_thinking', thinking: 'LEAK-THINKING', signature: 'x' }]),
+    ],
+  };
+  const rec0 = parseJcodeSession(JSON.stringify(snapshot), root);
+  assert.deepEqual(rec0.prompts, ['Jarvis prompt.']);
+  assert.deepEqual(
+    [...rec0.files].map(([f, c]) => [rel(root, f), c]),
+    [
+      ['a.js', 'edited'],
+      ['src/b.js', 'edited'],
+      ['src/c.js', 'edited'],
+      ['src/d.js', 'deleted'],
+    ],
+  );
+  assert.deepEqual(rec0.questions, []);
+
+  // A meta-only journal entry written after the snapshot is taken (no messages to compare), ends the stale prefix
+  // and applies its metadata: jcode `apply_journal_meta` moves the session's working_dir, and updated_at is the end.
+  const parser = new JcodeSession(root);
+  parser.snapshot(snapshot);
+  // Written no later than the snapshot: stale, its working_dir is not taken.
+  assert.equal(parser.journalLine(JSON.stringify({ meta: { updated_at: at(10), working_dir: path.join(dir, 'stale') } })), true);
+  // Written after it: taken.
+  assert.equal(parser.journalLine(JSON.stringify({ meta: { updated_at: at(11), working_dir: moved, original_working_dir: root } })), true);
+  const rec = parser.finish();
+  assert.equal(rec.cwd, moved);
+  assert.equal(rec.end, Date.parse(at(11)));
 });
 
 test('where jcode keeps its sessions: <home>/sessions/<id>.json and the journal beside it; JCODE_HOME, BATON_JCODE_DIR; by folder, name, id or file', async () => {

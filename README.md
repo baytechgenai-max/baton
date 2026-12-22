@@ -225,7 +225,7 @@ baton mcp-config --client forge --write          # Forge: ~/.forge/.mcp.json ($F
 baton mcp-config --client amazon-q --write       # Amazon Q Developer CLI: ~/.aws/amazonq/mcp.json, "mcpServers" { command, args } as `q mcp add` writes it; plain JSON; no MCP Apps views: the gallery is a link
 baton mcp-config --client mimocode --write       # MiMo Code (an OpenCode fork): mimocode.json in this folder (or the mimocode.jsonc / .mimocode/mimocode.json(.c) it has); --global: ~/.config/mimocode/mimocode.jsonc ($MIMOCODE_HOME/config); "mcp" { type: "local", command: [...], enabled: true } as OpenCode's; comments and trailing commas kept; no MCP Apps views: the gallery is a link
 baton mcp-config --client pi --write             # pi: .pi/mcp.json in this folder (read only in a trusted project); --global: ~/.pi/agent/mcp.json ($PI_CODING_AGENT_DIR/mcp.json), "mcpServers" { command, args } as `pi mcp add` writes them; plain JSON; no MCP Apps views: the gallery is a link
-baton mcp-config --client jcode --write          # jcode: .jcode/mcp.json in this folder; --global: ~/.jcode/mcp.json ($JCODE_HOME/mcp.json), "mcpServers" { command, args }; plain JSON; no MCP Apps views: the gallery is a link
+baton mcp-config --client jcode --write          # jcode: .jcode/mcp.json in this folder; --global: ~/.jcode/mcp.json ($JCODE_HOME/mcp.json), "mcpServers" (a file with jcode's own "servers" key is edited there) { command, args }; plain JSON; no MCP Apps views: the gallery is a link
 baton mcp-config --client vscode --write --vscode-file root   # vscode: the project's .mcp.json instead of .vscode/mcp.json
 baton mcp-config --client vscode --remove          # take it out again
 ```

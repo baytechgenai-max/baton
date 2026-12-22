@@ -1412,6 +1412,44 @@ test("jcode: the project's .jcode/mcp.json by default, the home's mcp.json with 
   assert.deepEqual(JSON.parse(readFileSync(user, 'utf8')), { mcpServers: {} });
 });
 
+test('jcode: an mcp.json jcode itself wrote (key "servers") is edited under "servers", so jcode can still parse it; a file with both keys is refused', async () => {
+  const s = sandbox('jcode');
+  const proj = fileOf(s, 'jcode');
+  const flat = entryFor('jcode', s.input);
+  // jcode's McpConfig serializes the map as "servers" ("mcpServers" is only a read alias, and serde rejects a
+  // file holding both keys); jcode's own save_to_file (its Codex import) writes "servers".
+  const own = {
+    servers: {
+      other: { command: 'other-server', args: ['--flag'], env: { NAME: 'café' } },
+      baton: { command: 'node', args: ['/old/mcp.js'], timeout_secs: 60 },
+    },
+  };
+  put(proj, JSON.stringify(own, null, 2) + '\n');
+  const r = await run(s, 'jcode', 'write');
+  assert.equal(r.code, 0, r.out);
+  const written = JSON.parse(readFileSync(proj, 'utf8')) as Record<string, Record<string, unknown>>;
+  assert.deepEqual(Object.keys(written), ['servers'], 'one key only');
+  assert.deepEqual(written.servers!.other, own.servers.other);
+  assert.deepEqual(written.servers!.baton, { ...flat, timeout_secs: 60 });
+  // Nothing to change on the second run; remove takes baton out of "servers" and keeps the rest.
+  const same = await run(s, 'jcode', 'write');
+  assert.equal(same.code, 0, same.out);
+  assert.match(same.out, /nothing to change/);
+  const rm = await run(s, 'jcode', 'remove');
+  assert.equal(rm.code, 0, rm.out);
+  assert.deepEqual(JSON.parse(readFileSync(proj, 'utf8')), { servers: { other: own.servers.other } });
+
+  // Both keys: jcode would fail to parse the file, so nothing is written.
+  const both = sandbox('jcode');
+  const bothFile = fileOf(both, 'jcode');
+  const bothText = JSON.stringify({ servers: {}, mcpServers: {} }, null, 2);
+  put(bothFile, bothText);
+  const bad = await run(both, 'jcode', 'write');
+  assert.equal(bad.code, 1);
+  assert.match(bad.out, /has both "servers" and "mcpServers"; jcode reads a file with exactly one of them/);
+  assert.equal(readFileSync(bothFile, 'utf8'), bothText);
+});
+
 // ---------------------------------------------------------------------------------------------
 // Continue: a block file of Baton's own (.continue/mcpServers/baton.yaml), written whole.
 

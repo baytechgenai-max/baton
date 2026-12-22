@@ -1423,7 +1423,9 @@ export async function writeJcodeSession(jcodeDir, cwd) {
     message('assistant', [use('c3', 'bash', { command: "GREETING=' hi ' node test.js", timeout: 60000 })]),
     message('user', [result('c3', 'fail\n\nExit code: 1')]),
     message('assistant', [use('c4', 'bash', { command: 'npm run build', timeout: 30000 })]),
-    message('user', [result('c4', 'slow\n\nCommand exceeded the foreground timeout after 30.0s and is continuing in background (not killed).\n\nTask ID: bg-1')]),
+    // jcode builds the timeout message itself (bash.rs `execute_reload_persistable_foreground` on Unix, without
+    // "(not killed)"; the in-process child path adds that phrase). No command output precedes it.
+    message('user', [result('c4', 'Command exceeded the foreground timeout after 30.0s and is continuing in background.\n\nTask ID: bg-1\nName: npm run build')]),
     message('assistant', [use('c5', 'user_response', { content: 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?' })]),
     message('user', [result('c5', 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?')]),
   ];

@@ -106,7 +106,8 @@ const HELP = [
   '                         draws no MCP Apps views: answers in text, the gallery is a link',
   '                         pi writes .pi/mcp.json in this folder (read only in a project you trust; --global: ~/.pi/agent/mcp.json,',
   '                         $PI_CODING_AGENT_DIR/mcp.json), key "mcpServers", plain JSON. pi draws no MCP Apps views: the gallery is a link',
-  '                         jcode writes .jcode/mcp.json in this folder (--global: ~/.jcode/mcp.json, $JCODE_HOME/mcp.json), key "mcpServers",',
+  '                         jcode writes .jcode/mcp.json in this folder (--global: ~/.jcode/mcp.json, $JCODE_HOME/mcp.json), key "mcpServers"',
+  '                         (a file using jcode\'s own "servers" key is edited under "servers"),',
   '                         plain JSON. jcode draws no MCP Apps views: the gallery is a link',
   '',
   'Handoffs that carry code',
@@ -1495,7 +1496,7 @@ async function main(): Promise<void> {
         // jcode's mcp.json: key "mcpServers", entries { command, args }, plain JSON (McpConfig::load_for_dir); the project's .jcode/mcp.json, or --global the home's mcp.json ($JCODE_HOME/mcp.json).
         console.log(JSON.stringify({ mcpServers: { baton: entryFor('jcode', { mcp: entry, agent, node: 'node', nodeAbsolute: process.execPath, project: process.cwd(), platform: process.platform }) } }, null, 2));
         const file = configFile('jcode', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env });
-        console.error(`Merge this into "mcpServers" in ${file} (the project's .jcode/mcp.json, read when jcode runs in this folder; ~/.jcode/mcp.json or $JCODE_HOME/mcp.json for every project: run this again with --write --global), or run this again with --write. jcode does not draw MCP Apps views: the tools answer in text, and the gallery is a link.`);
+        console.error(`Merge this into "mcpServers" (or "servers", if the file has it) in ${file} (the project's .jcode/mcp.json, read when jcode runs in this folder; ~/.jcode/mcp.json or $JCODE_HOME/mcp.json for every project: run this again with --write --global), or run this again with --write. jcode does not draw MCP Apps views: the tools answer in text, and the gallery is a link.`);
       } else if (target === 'gemini') {
         console.log(JSON.stringify({ mcpServers: { baton: { command: 'node', args } } }, null, 2));
         console.error(`Merge this into ${configFile('gemini', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env })}; or run this again with --write`);

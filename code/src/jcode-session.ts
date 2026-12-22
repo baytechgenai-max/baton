@@ -50,7 +50,8 @@ import type { CommandRun, FileChange, PlanStep, SessionFile, SessionRecord } fro
  *   `JournalReplayDedupe`): a line whose messages are all already in the snapshot (by message id) — or, with no
  *   messages, whose `meta.updated_at` is no later than the snapshot's `updated_at` — belongs to the snapshot and is
  *   skipped; after the first new line, later lines are taken and any message id already seen is dropped. A snapshot
- *   with a repeated message id keeps the first copy.
+ *   with a repeated message id keeps the first copy. A line that does not parse is skipped, and complete entries
+ *   glued onto a torn line are salvaged as jcode's `salvage_glued_journal_entries` does.
  * - Tools: `edit { file_path, edits: [{ old_string, new_string, replace_all? }] | old_string, new_string }` changes the
  *   file when its result is not an error (older sessions name it `multiedit`); `write { file_path, content }` reports "Created <path> (N lines):" for a
  *   new file and "Updated <path> (N lines)" for one it overwrote; `apply_patch { patch_text }` (Codex `*** Begin
@@ -59,15 +60,16 @@ import type { CommandRun, FileChange, PlanStep, SessionFile, SessionRecord } fro
  *   the file), and `✗ <path>: ...` for a file they refused or failed to change; an `Add File` hunk reports `created`
  *   even when it replaced an existing file. `bash { command, timeout?, run_in_background? }`: a result whose text ends
  *   `Exit code: N` (appended after the output, only when N is not 0) failed with that code; a command that outlived
- *   its foreground timeout is promoted to a background task ("... is continuing in background (not killed).") and one
- *   started with `run_in_background` answers "Command started in background as requested." — both still running, how
- *   they end is not in the tool result; a tool error (`is_error: true`) is a refusal (the destructive-command gate),
- *   invalid arguments or a command that could not start, which never ran; a call with no result "outcome not recorded
- *   by jcode". `todo { todos?, add?, update?, cancel?, plan?, ... }`: the result text is the pretty-printed JSON array
- *   of the session's todos (each with `name` — the item's `content` — and `status`: `pending`, `in_progress`,
- *   `completed`, or `cancelled`), then optionally `Plan:`, `Goals:` and other sections; `cancelled` items are left
- *   out. `user_response { content, title? }` (Jcode Desktop) is the agent's reply shown to the person: its content is
- *   read as the agent's last words for open questions.
+ *   its foreground timeout is promoted to a background task ("Command exceeded the foreground timeout after Xs and
+ *   is continuing in background" — the in-process child path adds "(not killed)", the Unix detached foreground path
+ *   does not) and one started with `run_in_background` answers "Command started in background as requested." — both
+ *   still running, how they end is not in the tool result; a tool error (`is_error: true`) is a refusal (the
+ *   destructive-command gate), invalid arguments or a command that could not start, which never ran; a call with no
+ *   result "outcome not recorded by jcode". `todo { todos?, add?, update?, cancel?, plan?, ... }`: the result text is
+ *   the pretty-printed JSON array of the session's todos (each with `name` — the item's `content` — and `status`:
+ *   `pending`, `in_progress`, `completed`, or `cancelled`), then optionally `Plan:`, `Goals:` and other sections;
+ *   `cancelled` items are left out. `user_response { content, title? }` (Jcode Desktop) is the agent's reply shown to
+ *   the person: its content is read as the agent's last words for open questions.
  *
  * What the record does not have: the outcome of a backgrounded command; the files an MCP server, a subagent or
  * `codemode` changed; the words of the model's reasoning, tool output and file bodies (never read). Outputs, file
@@ -358,8 +360,10 @@ function jcodeRunEnd(command: string, result: Result | undefined): CommandRun | 
   // A tool error: refused by the destructive-command gate, invalid arguments, or a command that could not start.
   if (result.isError) return undefined;
   const text = result.text;
-  // Promoted to a background task after its foreground timeout, or started in the background: still running.
-  if (text.includes('is continuing in background (not killed).') || text.startsWith('Command started in background as requested.')) return unrecorded;
+  // Promoted to a background task after its foreground timeout (the in-process child path says "(not killed)",
+  // the detached reload-persistable foreground path, bash.rs `execute_reload_persistable_foreground`, does not),
+  // or started in the background: still running, how it ends is not in the tool result.
+  if (text.startsWith('Command exceeded the foreground timeout after ') || text.startsWith('Command started in background as requested.')) return unrecorded;
   // format_command_output appends "\n\nExit code: N" only when the exit code is not 0.
   const code = /\n\nExit code: (-?\d+)\s*$/.exec(text);
   if (code) return { command, failed: true, exit: Number(code[1]) };
@@ -440,9 +444,66 @@ export async function readJcodeSession(session: SessionFile): Promise<SessionRec
   } catch {
     // no journal: the snapshot is the whole session
   }
-  for (const line of journal.split('\n')) if (line.trim()) parser.journalLine(line);
+  for (const line of journal.split('\n')) {
+    if (!line.trim()) continue;
+    if (parser.journalLine(line)) continue;
+    for (const entry of salvageGluedEntries(line)) parser.journalLine(entry);
+  }
   const rec = parser.finish();
   rec.id ||= session.id;
   if (rec.end === undefined && session.modified > 0) rec.end = session.modified;
   return rec;
+}
+
+/**
+ * The complete entries glued onto a torn journal line: jcode's `salvage_glued_journal_entries`
+ * (`session/persistence.rs`). A crash can leave a torn line without its newline, and the next append then starts on
+ * the same line (`<torn json><complete entry>` or `<entry><entry>`); serialized entries always begin `{"meta":`.
+ * Returns the consecutive complete entries from the first `{"meta":` that yields any, as JSON text.
+ */
+export function salvageGluedEntries(line: string): string[] {
+  const START = '{"meta":';
+  for (let from = 0; ; ) {
+    const at = line.indexOf(START, from);
+    if (at < 0) return [];
+    const out: string[] = [];
+    for (let pos = at; pos < line.length; ) {
+      while (pos < line.length && /\s/.test(line[pos]!)) pos++;
+      if (pos >= line.length) break;
+      const end = jsonObjectEnd(line, pos);
+      if (end < 0) break;
+      const text = line.slice(pos, end);
+      let ok = false;
+      try {
+        const value: unknown = JSON.parse(text);
+        ok = value !== null && typeof value === 'object';
+      } catch {
+        ok = false;
+      }
+      if (!ok) break;
+      out.push(text);
+      pos = end;
+    }
+    if (out.length > 0) return out;
+    from = at + START.length;
+  }
+}
+
+/** The end (exclusive) of the JSON object starting at `start`, or -1 when it is not closed on the line. */
+function jsonObjectEnd(s: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < s.length; i++) {
+    const c = s[i];
+    if (inString) {
+      if (c === '\\') i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === '{' || c === '[') depth++;
+    else if (c === '}' || c === ']') {
+      depth--;
+      if (depth <= 0) return depth === 0 ? i + 1 : -1;
+    }
+  }
+  return -1;
 }

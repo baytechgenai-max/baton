@@ -2256,6 +2256,23 @@ export async function runConnect(run: ConnectRun): Promise<number> {
       }
       if ('mcpServers' in record) t.key = 'mcpServers';
     }
+    // jcode reads one map key: `mcpServers` (the Claude Code spelling it accepts) or its own `servers` (what jcode's
+    // own save_to_file writes); serde reads both into the same field, so a file holding both fails to parse and jcode
+    // would ignore the whole file. Edit under whichever key the file has.
+    if (client === 'jcode' && original !== null) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(original);
+      } catch {
+        throw new ConfigError('is not valid JSON.');
+      }
+      const record = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+      if (!record) throw new ConfigError('must hold a JSON object.');
+      if ('servers' in record && 'mcpServers' in record) {
+        throw new ConfigError('has both "servers" and "mcpServers"; jcode reads a file with exactly one of them. Remove one by hand and run this again.');
+      }
+      if ('servers' in record) t.key = 'servers';
+    }
     if (t.format === 'toml') edit = action === 'write' ? planToml(original, t.entry as StdioEntry) : removeToml(original);
     else if (t.format === 'vibe-toml') {
       try {
