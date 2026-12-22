@@ -17,6 +17,7 @@ import { findQwenSessions, parseQwenSession, qwenSessionFile, readQwenSession } 
 import { crushDatabaseFile, findCrushSessions, newestCrushInDb, readCrushSession } from './crush-session.js';
 import { findKimiSessions, kimiSessionAt, kimiWireFile, parseKimiSession, readKimiSession } from './kimi-session.js';
 import { codewhaleSessionFile, findCodewhaleSessions, parseCodewhaleSession, readCodewhaleSession } from './codewhale-session.js';
+import { findFreehandSessions, freehandTranscriptFile, parseFreehandSession, readFreehandSession } from './freehand-session.js';
 
 /**
  * Reading a coding agent's own session record, for a handoff brief.
@@ -76,11 +77,11 @@ import { codewhaleSessionFile, findCodewhaleSessions, parseCodewhaleSession, rea
  * and its older one-object `.json` files (as listed at {@link GeminiSession}).
  */
 
-export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'cline' | 'aider' | 'roo' | 'kilo' | 'zed' | 'vscode' | 'goose' | 'continue' | 'qwen' | 'crush' | 'kimi' | 'codewhale';
+export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'cline' | 'aider' | 'roo' | 'kilo' | 'zed' | 'vscode' | 'goose' | 'continue' | 'qwen' | 'crush' | 'kimi' | 'codewhale' | 'freehand';
 
-export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini', 'opencode', 'copilot', 'cline', 'aider', 'roo', 'kilo', 'zed', 'vscode', 'goose', 'continue', 'qwen', 'crush', 'kimi', 'codewhale'];
+export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini', 'opencode', 'copilot', 'cline', 'aider', 'roo', 'kilo', 'zed', 'vscode', 'goose', 'continue', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand'];
 
-export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI', cline: 'Cline', aider: 'Aider', roo: 'Roo Code', kilo: 'Kilo Code', zed: 'Zed', vscode: 'Copilot Chat in VS Code', goose: 'Goose', continue: 'Continue', qwen: 'Qwen Code', crush: 'Crush', kimi: 'Kimi CLI', codewhale: 'Codewhale' };
+export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI', cline: 'Cline', aider: 'Aider', roo: 'Roo Code', kilo: 'Kilo Code', zed: 'Zed', vscode: 'Copilot Chat in VS Code', goose: 'Goose', continue: 'Continue', qwen: 'Qwen Code', crush: 'Crush', kimi: 'Kimi CLI', codewhale: 'Codewhale', freehand: 'Freehand' };
 
 export type StepStatus = 'pending' | 'in_progress' | 'completed';
 
@@ -1148,6 +1149,8 @@ export function parseSession(agent: SessionAgent, text: string, cwd?: string): S
   if (agent === 'kimi') return parseKimiSession(text, cwd);
   // Codewhale: the text is one saved session JSON (`<codewhale home>/sessions/<id>.json`).
   if (agent === 'codewhale') return parseCodewhaleSession(text, cwd);
+  // Freehand: the text is one session's transcript.json.
+  if (agent === 'freehand') return parseFreehandSession(text, cwd);
   if (agent === 'copilot') return parseCopilotSession(text, cwd);
   // Cline: the text is the task's api_conversation_history.json (its ui_messages.json, with times, is read by readSession).
   if (agent === 'cline') return parseClineSession(text, cwd);
@@ -1509,6 +1512,8 @@ export async function findSessions(root: string | string[], env: NodeJS.ProcessE
   found.push(...(await findKimiSessions(roots, env)));
   // Codewhale: <home>/sessions/<id>.json (~/.codewhale, CODEWHALE_HOME, ~/.deepseek legacy), each naming its workspace.
   found.push(...(await findCodewhaleSessions(roots, env)));
+  // Freehand: <home>/sessions/<id>/transcript.json (~/.freehand, FREEHAND_HOME), each session.json naming its folder.
+  found.push(...(await findFreehandSessions(roots, env)));
   const list: SessionList = found.sort((a, b) => b.modified - a.modified);
   const why = { opencode: opencode.unreadable, cline: cline.unreadable, kilo: kilo.unreadable, zed: zed.unreadable, goose: goose.unreadable, crush: crush.unreadable };
   const by = Object.entries(why).filter((e): e is [SessionAgent, string] => !!e[1]);
@@ -1575,6 +1580,11 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
       const kimi = await kimiSessionAt(file);
       return { agent: 'kimi', id: kimi.id, file, modified: info.mtimeMs, cwd: kimi.cwd ?? path.resolve(root) };
     }
+    // A Freehand session: transcript.json in <home>/sessions/<id>/ beside its session.json.
+    if (w.endsWith('.json')) {
+      const freehand = await freehandTranscriptFile(file);
+      if (freehand) return { agent: 'freehand', id: freehand.id, file, modified: info.mtimeMs, cwd: freehand.cwd ?? path.resolve(root) };
+    }
     // A Qwen Code session: its .jsonl log (Claude Code's keys, Gemini's content), or an older Gemini-format file with `qwen` messages.
     const qwen = await qwenSessionFile(file);
     if (qwen) return { agent: 'qwen', id: qwen.id ?? path.basename(file).replace(/\.jsonl?$/, ''), file, modified: info.mtimeMs, cwd: qwen.cwd ?? path.resolve(root) };
@@ -1614,8 +1624,8 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
     const why = agent ? sessions.unreadableBy?.[agent] : sessions.unreadable;
     const unreadable = why ? ` ${why}` : '';
     throw new Error(
-      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI or Codewhale'} session found for ${path.basename(root)}.${unreadable} ` +
-        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode, the Cline task folders (VS Code globalStorage/saoudrizwan.claude-dev, ~/.cline/data), the Roo Code and Kilo Code ones (globalStorage/rooveterinaryinc.roo-cline, kilocode.kilo-code), Kilo 7 in ~/.local/share/kilo, the threads/threads.db of Zed, the chatSessions folders in the workspaceStorage of VS Code (Code, Insiders, VSCodium), the sessions/sessions.db of Goose (~/.local/share/goose), ~/.continue/sessions, ~/.qwen/projects (Qwen Code), the .crush/crush.db of Crush (or the data dir its projects.json lists), ~/.kimi/sessions (Kimi CLI), ~/.codewhale/sessions (Codewhale) and the repository .aider.chat.history.md (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME / BATON_CLINE_DIR / BATON_ROO_DIR / BATON_KILO_DIR / BATON_ZED_DIR / BATON_VSCODE_DIR / BATON_GOOSE_DIR / GOOSE_PATH_ROOT / CONTINUE_GLOBAL_DIR / QWEN_HOME / QWEN_RUNTIME_DIR / BATON_QWEN_DIR / CRUSH_DATA_DIR / CRUSH_GLOBAL_DATA / BATON_CRUSH_DIR / KIMI_SHARE_DIR / BATON_KIMI_DIR / CODEWHALE_HOME / BATON_CODEWHALE_DIR / AIDER_CHAT_HISTORY_FILE); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, a Gemini CLI .json one, a Cline, Roo Code or Kilo Code task api_conversation_history.json, an Aider .aider.chat.history.md, the threads.db of Zed, a VS Code chatSessions .jsonl or .json file, the sessions.db of Goose, a Continue ~/.continue/sessions/<id>.json, a Qwen Code ~/.qwen/projects/<folder>/chats/<id>.jsonl, the crush.db of Crush, a Kimi CLI ~/.kimi/sessions/<folder>/<id>/wire.jsonl, or a Codewhale ~/.codewhale/sessions/<id>.json.',
+      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale or Freehand'} session found for ${path.basename(root)}.${unreadable} ` +
+        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode, the Cline task folders (VS Code globalStorage/saoudrizwan.claude-dev, ~/.cline/data), the Roo Code and Kilo Code ones (globalStorage/rooveterinaryinc.roo-cline, kilocode.kilo-code), Kilo 7 in ~/.local/share/kilo, the threads/threads.db of Zed, the chatSessions folders in the workspaceStorage of VS Code (Code, Insiders, VSCodium), the sessions/sessions.db of Goose (~/.local/share/goose), ~/.continue/sessions, ~/.qwen/projects (Qwen Code), the .crush/crush.db of Crush (or the data dir its projects.json lists), ~/.kimi/sessions (Kimi CLI), ~/.codewhale/sessions (Codewhale), ~/.freehand/sessions (Freehand) and the repository .aider.chat.history.md (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME / BATON_CLINE_DIR / BATON_ROO_DIR / BATON_KILO_DIR / BATON_ZED_DIR / BATON_VSCODE_DIR / BATON_GOOSE_DIR / GOOSE_PATH_ROOT / CONTINUE_GLOBAL_DIR / QWEN_HOME / QWEN_RUNTIME_DIR / BATON_QWEN_DIR / CRUSH_DATA_DIR / CRUSH_GLOBAL_DATA / BATON_CRUSH_DIR / KIMI_SHARE_DIR / BATON_KIMI_DIR / CODEWHALE_HOME / BATON_CODEWHALE_DIR / FREEHAND_HOME / BATON_FREEHAND_DIR / AIDER_CHAT_HISTORY_FILE); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, a Gemini CLI .json one, a Cline, Roo Code or Kilo Code task api_conversation_history.json, an Aider .aider.chat.history.md, the threads.db of Zed, a VS Code chatSessions .jsonl or .json file, the sessions.db of Goose, a Continue ~/.continue/sessions/<id>.json, a Qwen Code ~/.qwen/projects/<folder>/chats/<id>.jsonl, the crush.db of Crush, a Kimi CLI ~/.kimi/sessions/<folder>/<id>/wire.jsonl, a Codewhale ~/.codewhale/sessions/<id>.json, or a Freehand ~/.freehand/sessions/<id>/transcript.json.',
     );
   }
   if (w === 'latest' || agent) return pool[0]!;
@@ -1639,6 +1649,7 @@ export async function readSession(session: SessionFile, env: NodeJS.ProcessEnv =
   if (session.agent === 'crush') return readCrushSession(session, env);
   if (session.agent === 'kimi') return readKimiSession(session);
   if (session.agent === 'codewhale') return readCodewhaleSession(session);
+  if (session.agent === 'freehand') return readFreehandSession(session);
   if (session.agent === 'copilot') return readCopilotSession(session, env);
   if (session.agent === 'cline') return readClineSession(session);
   if (session.agent === 'aider') return readAiderSession(session);

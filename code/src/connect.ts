@@ -243,6 +243,17 @@
  *   terminal draws no MCP Apps views (nothing in its source reads `ui://` resources): the tools answer in text and the
  *   gallery is a link. Its MCP client is `crush`; the agent label is `crush`, the name a handoff `--to crush` is addressed
  *   to (and `<user>/crush` in the roster).
+ * - Freehand (Microsoft's MIT coding agent, github.com/microsoft/FreeHand at commit e8dfbed, 21 Dec 2026, no release tag
+ *   yet), as read in its source; Freehand was not run here. Its one MCP file: `<home>/config.json` (`session.py`
+ *   `settings_path`, `mcp.py`), `<home>` being `$FREEHAND_HOME` taken as given (`auth.py` `home`: no `~`; a relative path
+ *   is from the folder Freehand starts in) or `~/.freehand`; no project file ("There is no project configuration": a
+ *   repository cannot add servers). Top-level `mcp_servers`, entries `{ command, args, env? }` for a server started as a
+ *   process or `{ url, headers? }` for one over HTTP (`docs/config.md`, `freehand mcp add`); `${NAME}` in env and header
+ *   values is read from the environment at each call. Freehand reads the file with `json.loads` and writes it with
+ *   `json.dumps(indent=1)`: plain JSON, no comments, no trailing commas, and the other settings in the file (model,
+ *   projects, ...) are kept. Tools are all this client asks a server for; a `ui://` resource is never read (its terminal,
+ *   `freehand web`, the desktop app and `freehand acp`): the tools answer in text and the gallery is a link. The agent
+ *   label is `freehand`, the name a handoff `--to freehand` is addressed to (and `<user>/freehand` in the roster).
  * - Kimi CLI (Moonshot AI's terminal agent), as read in github.com/MoonshotAI/kimi-cli at tag 1.52.0 (9ab1286); Kimi CLI
  *   was not run here. Its one MCP file: `<share>/mcp.json` (`src/kimi_cli/cli/mcp.py` `get_global_mcp_config_file`),
  *   `<share>` being `$KIMI_SHARE_DIR` taken as given (no `~`; a relative path from the current folder) or `~/.kimi`
@@ -275,7 +286,7 @@ import path from 'node:path';
 import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goose-yaml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -296,6 +307,7 @@ export const CLIENT_NAMES: Record<Client, string> = {
   crush: 'Crush',
   kimi: 'Kimi CLI',
   codewhale: 'Codewhale',
+  freehand: 'Freehand',
 };
 /** Clients with a second, user-wide file (`--global`). */
 export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue'];
@@ -613,6 +625,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'codewhale':
       // One file for every project (Codewhale's home): --global is not taken.
       return codewhaleConfigFile(p, home, env, options.exists);
+    case 'freehand':
+      // One file for every project (Freehand's home): --global is not taken.
+      return p.join(freehandConfigDir(p, home, input.project, env), 'config.json');
   }
 }
 
@@ -680,6 +695,14 @@ export function codewhaleConfigFile(p: path.PlatformPath, home: string, env: Rec
   return primary;
 }
 
+/**
+ * Freehand's home (`auth.home`): `$FREEHAND_HOME` as given (`Path(value)`: no `~`; a relative path is from the folder
+ * Freehand starts in, here the project), else `~/.freehand`.
+ */
+export function freehandConfigDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
+  return env.FREEHAND_HOME ? p.resolve(project, env.FREEHAND_HOME) : p.join(home, '.freehand');
+}
+
 /** A config file that does not parse, or holds the entry in a form this does not edit. */
 export class ConfigError extends Error {}
 
@@ -688,7 +711,7 @@ export interface Target {
   file: string;
   /** `yaml` is Continue's block file (Baton's own, written whole), `goose-yaml` Goose's config.yaml (goose-yaml.ts). */
   format: 'json' | 'toml' | 'yaml' | 'goose-yaml';
-  /** The object that holds the servers: `servers` for VS Code's own file, `mcp` for OpenCode, `extensions` for Goose, `mcpServers` for the other files (the project's `.mcp.json` too). */
+  /** The object that holds the servers: `servers` for VS Code's own file, `mcp` for OpenCode, `extensions` for Goose, `mcp_servers` for Freehand, `mcpServers` for the other files (the project's `.mcp.json` too). */
   key: string;
   /** JSON with `//` and `/* *\/` comments allowed (VS Code's own file, Cursor, Gemini CLI, Qwen Code, OpenCode, Copilot CLI, Kilo Code, Zed read them). */
   comments: boolean;
@@ -705,7 +728,7 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
     client,
     file: configFile(client, input, options),
     format: client === 'codex' ? 'toml' : client === 'continue' ? 'yaml' : client === 'goose' ? 'goose-yaml' : 'json',
-    key: ownVscodeFile || client === 'codewhale' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'goose' ? 'extensions' : 'mcpServers',
+    key: ownVscodeFile || client === 'codewhale' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'goose' ? 'extensions' : client === 'freehand' ? 'mcp_servers' : 'mcpServers',
     // The project's .mcp.json is shared with Claude Code, which reads plain JSON: no comments there.
     comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'copilot' || client === 'zed',
     trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed',
@@ -1756,6 +1779,12 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `Crush reads it when it starts: start crush again (any folder: the server starts in the folder Crush runs in); its sidebar lists ${SERVER_NAME} under MCPs, and Toggle MCPs in its command palette turns it off and on.`,
         "Crush is a terminal and draws no MCP Apps views, so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
       ].join('\n');
+    case 'freehand':
+      return [
+        "That is Freehand's config file: it applies to every project (Baton is not tied to one); your other settings there are kept.",
+        `Freehand reads it when it starts: start a new Freehand session (freehand, or its desktop app: a session already running keeps its tools); \`freehand mcp\` lists ${SERVER_NAME}. Its bash tool reaches an MCP server through \`freehand mcp tools ${SERVER_NAME}\` and \`freehand mcp call ${SERVER_NAME} <tool> '<json>'\`.`,
+        "Freehand draws no MCP Apps views (its terminal, web and desktop interfaces, ACP), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
+      ].join('\n');
     case 'kimi':
       return [
         "That is Kimi CLI's MCP file: it applies to every project (Baton is not tied to one).",
@@ -1787,7 +1816,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codewhale' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codewhale' || client === 'freehand' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {

@@ -125,7 +125,7 @@ function servers(client: Client, text: string): Record<string, unknown> {
     return out;
   }
   const parsed = JSON.parse(blankTrailingCommas(blankJsonComments(text))) as Record<string, Record<string, unknown>>;
-  return parsed[client === 'vscode' || client === 'codewhale' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' ? 'mcp' : client === 'zed' ? 'context_servers' : 'mcpServers'] ?? {};
+  return parsed[client === 'vscode' || client === 'codewhale' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'freehand' ? 'mcp_servers' : 'mcpServers'] ?? {};
 }
 
 /** A file with another server, comments where the client allows them, odd indentation, and optionally a stale baton entry. */
@@ -167,6 +167,12 @@ function fixture(client: Client, stale: boolean): { text: string; keep: string[]
       return {
         text: `{\n  "timeouts": { "connect_timeout": 30 },\n  "servers": {\n    "other": { "command": "other-server", "args": ["--flag"] }${stale ? `,\n    "baton": { "command": "node", "args": [${old}] }` : ''}\n  }\n}\n`,
         keep: ['  "timeouts": { "connect_timeout": 30 },', '    "other": { "command": "other-server", "args": ["--flag"] }'],
+      };
+    case 'freehand':
+      // Freehand's config.json: plain JSON (read with json.loads), its other settings beside "mcp_servers" and a stdio server.
+      return {
+        text: `{\n "provider": "openai-responses",\n "model": "gpt-6.1-sol",\n "projects": {\n  "/p": "trusted"\n },\n "mcp_servers": {\n  "other": {\n   "command": "other-server",\n   "args": [\n    "--flag"\n   ],\n   "env": {\n    "NAME": "café"\n   }\n  }${stale ? `,\n  "baton": {\n   "command": "node",\n   "args": [${old}]\n  }` : ''}\n }\n}\n`,
+        keep: [' "provider": "openai-responses",', ' "model": "gpt-6.1-sol",', ' "projects": {', '   "env": {', '    "NAME": "café"'],
       };
     case 'vscode':
     case 'cursor':
@@ -371,6 +377,15 @@ test('the files are where each client reads them, inside the temporary HOME, APP
   assert.equal(configFile('codewhale', mac, { home: '/h', env: {}, exists: hasFile('/h/.deepseek/mcp.json') }), path.posix.join('/h', '.deepseek', 'mcp.json'), 'legacy file in use');
   assert.equal(configFile('codewhale', mac, { home: '/h', env: {}, exists: hasFile('/h/.deepseek/mcp.json', '/h/.codewhale/mcp.json') }), path.posix.join('/h', '.codewhale', 'mcp.json'));
   assert.equal(configFile('codewhale', mac, { home: '/h', env: { CODEWHALE_HOME: '/c' }, exists: hasFile('/h/.deepseek/mcp.json') }), '/c/mcp.json', 'explicit home: no legacy');
+  // Freehand: <home>/config.json, <home> being $FREEHAND_HOME as given (no ~; relative from the project) or ~/.freehand; one file for every project.
+  assert.equal(configFile('freehand', mac, { home: '/h', env: {} }), path.posix.join('/h', '.freehand', 'config.json'));
+  assert.equal(configFile('freehand', linux, { home: '/h', env: { FREEHAND_HOME: '/f' } }), path.posix.join('/f', 'config.json'));
+  assert.equal(configFile('freehand', linux, { home: '/h', env: { FREEHAND_HOME: 'rel/f' } }), path.posix.join('/p', 'rel', 'f', 'config.json'));
+  assert.equal(configFile('freehand', mac, { home: '/h', env: { FREEHAND_HOME: '~/f' } }), path.posix.join('/p', '~', 'f', 'config.json'), 'no ~ expansion');
+  assert.equal(configFile('freehand', mac, { home: '/h', env: {}, global: true }), path.posix.join('/h', '.freehand', 'config.json'), 'one file for every project');
+  assert.equal(configFile('freehand', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.freehand', 'config.json'));
+  assert.equal(configFile('freehand', win, { home: 'C:\\Users\\u', env: { FREEHAND_HOME: 'D:\\f' } }), path.win32.join('D:\\f', 'config.json'));
+  assert.equal(configFile('freehand', win, { home: 'C:\\Users\\u', env: { FREEHAND_HOME: 'f' } }), path.win32.join('C:\\p', 'f', 'config.json'));
   // Qwen Code: ~/.qwen/settings.json; QWEN_HOME replaces ~/.qwen itself (~ is the home folder, a relative one is from the project).
   assert.equal(configFile('qwen', mac, opts), path.posix.join('/h', '.qwen', 'settings.json'));
   assert.equal(configFile('qwen', linux, { ...opts, env: { QWEN_HOME: '/q' } }), path.posix.join('/q', 'settings.json'));
@@ -430,6 +445,8 @@ test('the entries: the printed server and agent; an absolute Node for the deskto
   assert.deepEqual(entryFor('kimi', input), { command: 'node', args });
   // Codewhale: { command, args }; a terminal agent, so `node`.
   assert.deepEqual(entryFor('codewhale', input), { command: 'node', args });
+  // Freehand: { command, args } as `freehand mcp add` writes it; a terminal/web/desktop agent whose bash reaches servers, so `node`.
+  assert.deepEqual(entryFor('freehand', input), { command: 'node', args });
   assert.deepEqual(entryFor('crush', { ...input, mcp: '/c/$HOME/co`de/mcp.js' }), { type: 'stdio', command: 'node', args: ['/c/\\$HOME/co\\`de/mcp.js', '--agent', 'x'] });
   assert.deepEqual(entryFor('opencode', input), { type: 'local', command: ['/n/bin/node', ...args], enabled: true });
   // Copilot CLI: its own type word, all tools, a terminal agent so `node` (its token is never in it).
@@ -1585,6 +1602,7 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['crush', []],
     ['kimi', []],
     ['codewhale', []],
+    ['freehand', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // Goose's config.yaml must exist (its own first run makes it): a minimal one, as `goose configure` leaves it.
   const goose = configFile('goose', { platform: process.platform, project: c.project }, { home: c.home, env: c.env });
@@ -1622,6 +1640,12 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
   const kimiEntry = (JSON.parse(kimiText) as { mcpServers: { baton: Record<string, unknown> } }).mcpServers.baton;
   assert.deepEqual(Object.keys(kimiEntry).sort(), ['args', 'command']);
   assert.deepEqual((kimiEntry.args as string[]).slice(1), ['--agent', 'kimi'], 'the label matches the handoff label <user>/kimi');
+  // Freehand's one file, <home>/.freehand/config.json: plain JSON (read with json.loads), "mcp_servers", { command, args }.
+  const freehandText = readFileSync(path.join(c.home, '.freehand', 'config.json'), 'utf8');
+  assert.ok(!/\/\/|\/\*|,\s*[}\]]/.test(freehandText), 'no comments, no trailing commas');
+  const freehandEntry = (JSON.parse(freehandText) as { mcp_servers: { baton: Record<string, unknown> } }).mcp_servers.baton;
+  assert.deepEqual(Object.keys(freehandEntry).sort(), ['args', 'command']);
+  assert.deepEqual((freehandEntry.args as string[]).slice(1), ['--agent', 'freehand'], 'the label matches the handoff label <user>/freehand');
   const copilot = (JSON.parse(readFileSync(path.join(c.home, '.copilot', 'mcp-config.json'), 'utf8')) as { mcpServers: { baton: { type: string; command: string; args: string[]; tools: string[] } } }).mcpServers.baton;
   assert.equal(copilot.type, 'local');
   assert.deepEqual(copilot.tools, ['*']);
@@ -1697,7 +1721,7 @@ test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --
 
 test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
   const c = cliSandbox();
-  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale, freehand] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand'].map((client) => baton(c, ['mcp-config', '--client', client])));
   const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
   const args = (agent: string) => [mcp, '--agent', agent];
   // Byte for byte what mcp-config printed before --write existed.
@@ -1745,6 +1769,10 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.deepEqual(JSON.parse(codewhale.stdout), { servers: { baton: { command: 'node', args: args('codewhale') } } });
   assert.match(codewhale.stderr, /Merge this into "servers" in .*\.codewhale[\\/]mcp\.json .*"mcpServers" is also read, use only one of the two keys\), or run this again with --write\. Codewhale Desktop and codewhale web render MCP Apps views/);
   for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  assert.equal(freehand.code, 0, freehand.stderr);
+  assert.deepEqual(JSON.parse(freehand.stdout), { mcp_servers: { baton: { command: 'node', args: args('freehand') } } });
+  assert.match(freehand.stderr, /Merge this into "mcp_servers" in .*\.freehand[\\/]config\.json .*plain JSON.*freehand mcp add baton -- node .* --agent freehand; or run this again with --write\. Freehand answers in text: the gallery is a link\./);
+  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, freehand]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.deepEqual(readdirSync(c.project), []);
 });
 

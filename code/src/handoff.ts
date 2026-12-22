@@ -2,7 +2,8 @@ import { execFile } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, KIMI_CONTEXT, KIMI_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, FREEHAND_CONTEXT, FREEHAND_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { freehandHomeDir } from './freehand-session.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
@@ -316,12 +317,13 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * Kimi CLI sets nothing of its own in its shells' environment (1.52.0 `utils/subprocess_env.py`): `baton resume
  * --agent kimi` names it. Codewhale sets `CODEWHALE_AGENT_PROJECT` (the workspace) in every shell its shell tool starts, and
  * `CODEWHALE_AGENT_POSTURE`, `CODEWHALE_AGENT_THREAD_ID`, `CODEWHALE_AGENT_TURN_ID`, `CODEWHALE_AGENT_TOOL_CALL_ID`
- * with it (v0.10.5 `tools/shell.rs` `insert_agent_mark_env`).
+ * with it (v0.10.5 `tools/shell.rs` `insert_agent_mark_env`). Freehand sets `FREEHAND_SESSION` (the session folder) for the
+ * commands its bash tool runs (commit e8dfbed `runtime/agent.py` `tool_bash`): that names it.
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
-export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | undefined {
-  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale')[] = [];
+export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | undefined {
+  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand')[] = [];
   if (env.CLAUDECODE === '1') found.push('claude-code');
   if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED) found.push('codex');
   if (env.GEMINI_CLI === '1') found.push('gemini');
@@ -334,6 +336,7 @@ export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code
   if (env.QWEN_CODE === '1') found.push('qwen');
   if (env.CRUSH === '1' && env.AGENT === 'crush') found.push('crush');
   if (env.CODEWHALE_AGENT_PROJECT || env.CODEWHALE_AGENT_THREAD_ID) found.push('codewhale');
+  if (env.FREEHAND_SESSION) found.push('freehand');
   return found.length === 1 ? found[0] : undefined;
 }
 
@@ -369,6 +372,12 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // workspace's AGENTS.md / instructions; the prompt is built from that context when a session starts.
     if (callingAgent(env) === 'codewhale') return `The brief is in Codewhale's project rules now (${CODEWHALE_RULES}, or the file named above): Codewhale reads .codewhale/rules when it builds a session's context, so read the file now or start a new session in this folder.`;
     return `Next: start a new Codewhale session (codewhale) at the top of this repository (Codewhale reads .codewhale/rules/*.md of the folder it starts in, with its AGENTS.md and instructions): when the line above says ${CODEWHALE_RULES}, the session has the brief. Otherwise tell Codewhale "read ${CODEWHALE_FALLBACK}" in your first message. Inside a Codewhale session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
+  }
+  if (format === 'freehand') {
+    // Freehand reads project AGENTS.md files into the first message of a new session, only in a folder the person trusted;
+    // one resumed with -c or --resume keeps the first message it began with (e8dfbed `session.py` `context_block`, `control.py` `fresh`).
+    if (callingAgent(env) === 'freehand') return `The brief is in Freehand's context files now (${FREEHAND_CONTEXT}, or the file named above): Freehand reads them into the first message of a new session, so read the file now, or start a new session in this folder.`;
+    return `Next: start a new Freehand session (freehand) in this repository, in a folder you trust (Freehand loads project AGENTS.md files only there; a session resumed with -c or --resume keeps the first message it began with): when the line above says ${FREEHAND_CONTEXT}, the new session has the brief with its AGENTS.md files. Otherwise tell Freehand "read ${FREEHAND_FALLBACK}" in your first message. Inside a Freehand session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
   }
   if (format === 'opencode') {
     if (callingAgent(env) === 'opencode') return 'The brief is in OpenCode\'s instructions now: AGENTS.md is read again with your next message; a file named in opencode.json is read once OpenCode starts again.';
@@ -1181,6 +1190,87 @@ export async function writeCodewhaleContext(repoDir: string, text: string): Prom
     return { file, via: 'file', excluded: await excludeFromGit(repo, CODEWHALE_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${CODEWHALE_RULES} that Baton did not write (or git tracks it) and a ${CODEWHALE_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
+}
+
+export interface FreehandContextResult {
+  /** The file the brief is in ({@link FREEHAND_CONTEXT}, or {@link FREEHAND_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** `agents`: `AGENTS.md` at the top of the checkout, read into the first message of a new session in a folder you trust; `file`: a plain file Freehand is told to read. */
+  via: 'agents' | 'file';
+  /** The repository's own instruction files at the top (AGENTS.md, or the fallback names Freehand reads instead), left as they are. */
+  beside: string[];
+}
+
+/** The instruction file names Freehand reads in a folder without AGENTS.md, from `instruction_fallbacks` in its config.json; default `CLAUDE.md` (`session.py`). */
+async function freehandFallbacks(env: NodeJS.ProcessEnv): Promise<string[]> {
+  const fallback = ['CLAUDE.md'];
+  try {
+    const data: unknown = JSON.parse(await readFile(path.join(freehandHomeDir(env), 'config.json'), 'utf8'));
+    const raw = data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>).instruction_fallbacks : undefined;
+    if (!Array.isArray(raw)) return fallback;
+    const names: string[] = [];
+    for (const n of raw) {
+      // Freehand's own filter: plain, visible file names only.
+      if (typeof n === 'string' && n && path.basename(n) === n && !n.startsWith('.') && !n.includes('\\') && !names.includes(n)) names.push(n);
+    }
+    return names;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Write the brief, in the Freehand format, where Freehand reads project context, and keep it out of git (`info/exclude`,
+ * as for the other agents). Freehand (commit e8dfbed `session.py` `project_files`, `context_block`) reads, in each folder
+ * from the repository's top (the git root) down to the folder a session starts in, the first of `AGENTS.md` and the names
+ * in its `instruction_fallbacks` setting (default `CLAUDE.md`), into the first message of a new session as a
+ * `<context>` block, and only in a folder the person trusted (`project_instructions` in the session's `config.json`):
+ * - the repository has no instruction file of its own at the top (none, or an `AGENTS.md` Baton wrote: {@link HANDOFF_MARK}
+ *   in its first lines): the brief is `AGENTS.md` there, read beside any AGENTS.md in deeper folders, which stay as they
+ *   are. It is not written over a repository's own CLAUDE.md (or other fallback file): writing AGENTS.md would hide it;
+ * - the repository has one of its own: {@link FREEHAND_FALLBACK}, a plain file; the caller says how to have Freehand read it.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the brief
+ * is printed).
+ */
+export async function writeFreehandContext(repoDir: string, text: string, env: NodeJS.ProcessEnv = process.env): Promise<FreehandContextResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for Freehand (never committed)';
+  const names = await readdir(repo).catch(() => [] as string[]);
+  const fallbacks = await freehandFallbacks(env);
+  const agentsFiles = names.filter((n) => n.toLowerCase() === FREEHAND_CONTEXT.toLowerCase());
+  const beside: string[] = [];
+  for (const n of names) {
+    if (agentsFiles.includes(n)) continue;
+    if (!fallbacks.some((f) => f.toLowerCase() === n.toLowerCase())) continue;
+    const own = await readFile(path.join(repo, n), 'utf8').catch(() => undefined);
+    if (own !== undefined && !ours(own)) beside.push(n);
+  }
+  for (const n of agentsFiles) {
+    const own = await readFile(path.join(repo, n), 'utf8').catch(() => undefined);
+    if (own !== undefined && !ours(own)) beside.push(n);
+  }
+  let agentsFree = beside.length === 0;
+  if (await tracked(repo, FREEHAND_CONTEXT)) agentsFree = false;
+  for (const n of agentsFiles) if (await tracked(repo, n)) agentsFree = false;
+  if (agentsFree) {
+    // Where a file of another letter case is ours already, it is the one rewritten (a case-insensitive disk has one file).
+    const rel = agentsFiles.includes(FREEHAND_CONTEXT) ? FREEHAND_CONTEXT : (agentsFiles[0] ?? FREEHAND_CONTEXT);
+    const file = path.join(repo, rel);
+    await writeFile(file, body);
+    return { file, via: 'agents', excluded: await excludeFromGit(repo, rel, why), beside };
+  }
+  const existing = await readFile(path.join(repo, ...FREEHAND_FALLBACK.split('/')), 'utf8').catch(() => undefined);
+  if ((existing === undefined || ours(existing)) && !(await tracked(repo, FREEHAND_FALLBACK))) {
+    const file = path.join(repo, ...FREEHAND_FALLBACK.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'file', excluded: await excludeFromGit(repo, FREEHAND_FALLBACK, why), beside };
+  }
+  throw new Error(`This repository has a ${FREEHAND_CONTEXT} (or a fallback instruction file) that Baton did not write (or git tracks it) and a ${FREEHAND_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface AiderHandoffResult {

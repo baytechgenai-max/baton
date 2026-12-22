@@ -1,6 +1,6 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI and Codewhale ones further down), written where those agents keep them (under a
+// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale and Freehand ones further down), written where those agents keep them (under a
 // sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
 // BATON_CLINE_DIR, BATON_ROO_DIR and BATON_KILO_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
 // opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts, aider-fixtures.ts and roo-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
@@ -877,5 +877,40 @@ export async function writeCodewhaleSession(cwDir, cwd) {
   await mkdir(dir, { recursive: true });
   const file = path.join(dir, `${id}.json`);
   await writeFile(file, JSON.stringify(doc));
+}
+
+/**
+ * A short Freehand session for `cwd` under `freehandHome` (FREEHAND_HOME here, standing in for ~/.freehand; Freehand keeps
+ * `sessions/<id>/session.json` and `transcript.json`), as Freehand's runtime writes them (see code/test/freehand-fixtures.ts):
+ * the `<context>` block before the first prompt, a sed -i edit of greet.js, two runs of test.js (one fails with exit 1), a
+ * run killed by its timeout (no exit code), one the person interrupted, a harness note and a question in the last answer.
+ */
+export async function writeFreehandSession(freehandHome, cwd) {
+  const id = '20261220-100000-f4a5b6';
+  const dir = path.join(freehandHome, 'sessions', id);
+  await mkdir(path.join(dir, 'log'), { recursive: true });
+  const user = (text) => ({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
+  const call = (callId, command) => ({ type: 'function_call', id: `fc_${callId}`, call_id: callId, name: 'bash', arguments: JSON.stringify({ command }) });
+  const out = (callId, output) => ({ type: 'function_call_output', call_id: callId, output });
+  const items = [
+    user(`<context>\n<environment>\ncwd: ${cwd}\n</environment>\n</context>\n\nMake greet() ignore spaces around GREETING.`),
+    call('c1', "sed -i 's/process.env.GREETING/process.env.GREETING.trim()/' greet.js"),
+    out('c1', '[exit 0, 0.3s]'),
+    call('c2', 'GREETING=hi node test.js'),
+    out('c2', '[exit 0, 0.2s]'),
+    call('c3', "GREETING=' hi ' node test.js"),
+    out('c3', '1 failing\n[exit 1, 0.4s]'),
+    call('c4', 'sleep 999'),
+    out('c4', '[killed after 30s timeout]'),
+    call('c5', 'node slow.js'),
+    out('c5', '[interrupted by the user before this finished]'),
+    { type: 'message', role: 'developer', content: [{ type: 'input_text', text: '[harness] turn 1 | context 900 tokens' }] },
+    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?' }] },
+  ];
+  await writeFile(path.join(dir, 'session.json'), JSON.stringify({ id, cwd, project: cwd, created: '2026-12-20T10:00:00+0000', interactive: true }, null, 1) + '\n');
+  await writeFile(path.join(dir, 'config.json'), JSON.stringify({ provider: 'openai-responses', model: 'gpt-6.1-sol', workdir: cwd, project_instructions: true }, null, 1) + '\n');
+  const file = path.join(dir, 'transcript.json');
+  await writeFile(file, JSON.stringify({ items }, null, 1) + '\n');
+  await writeFile(path.join(dir, 'log', 'journal.jsonl'), JSON.stringify({ ts: Date.now() / 1000, turn: 1, kind: 'assistant' }) + '\n');
   return file;
 }
