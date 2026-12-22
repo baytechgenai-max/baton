@@ -115,7 +115,7 @@ test('Reasonix home, state root and workspace slug: REASONIX_HOME, REASONIX_STAT
   assert.equal(reasonixStateRoot(base, 'darwin', '/w'), '/Users/me/.reasonix');
   assert.equal(reasonixHome({ ...base, REASONIX_HOME: '/data/r' }, 'darwin', '/w'), '/data/r');
   assert.equal(reasonixHome({ ...base, REASONIX_HOME: '~/rxn-home' }, 'darwin', '/w'), '/Users/me/rxn-home');
-  assert.equal(reasonixHome({ ...base, REASONIX_HOME: 'rel' }, 'darwin', '/w'), path.resolve('/w', 'rel'));
+  assert.equal(reasonixHome({ ...base, REASONIX_HOME: 'rel' }, 'darwin', '/w'), path.posix.resolve('/w', 'rel'));
   assert.equal(reasonixStateRoot({ ...base, REASONIX_HOME: '/data/r', REASONIX_STATE_HOME: '/state' }, 'darwin', '/w'), '/state');
   assert.equal(reasonixStateRoot({ ...base, REASONIX_HOME: '/data/r', REASONIX_STATE_HOME: '~/st' }, 'darwin', '/w'), '/Users/me/st');
   // Baton's own override replaces the home (and so the state root).
@@ -435,7 +435,7 @@ test('Reasonix mcp-config --write / --remove: project .mcp.json (JSON) and --glo
   assert.deepEqual(JSON.parse(await readFile(projFile, 'utf8')), { mcpServers: { other: { command: 'other', args: [] } } });
 
   // --global: the home's config.toml, a [[plugins]] entry named baton; the project's .mcp.json untouched.
-  const cfg = path.join(homeDir, '.reasonix', 'config.toml');
+  const cfg = process.platform === 'win32' ? path.join(env.APPDATA!, 'reasonix', 'config.toml') : path.join(homeDir, '.reasonix', 'config.toml');
   await mkdir(path.dirname(cfg), { recursive: true });
   const before = 'config_version = 1\n# keep me\n\n[[plugins]]\nname = "example"\ncommand = "example-mcp"\nargs = []\n';
   await writeFile(cfg, before);

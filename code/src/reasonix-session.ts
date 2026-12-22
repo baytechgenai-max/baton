@@ -219,7 +219,16 @@ export function reasonixWorkspaceInText(text: string): string | undefined {
   const raw = m[1] ?? m[2] ?? '';
   try {
     const value = JSON.parse(`"${raw}"`) as unknown;
-    return typeof value === 'string' && value.trim() !== '' ? value : undefined;
+    if (typeof value !== 'string') return undefined;
+    // The workspace line is Reasonix's JSON.stringify(path) inside the transcript, so in the raw JSONL a Windows
+    // backslash is escaped twice; decode the second layer when the first pass still holds an escape.
+    if (/\\\\/.test(value)) {
+      try {
+        const again = JSON.parse(`"${value}"`) as unknown;
+        if (typeof again === 'string' && again.trim() !== '') return again;
+      } catch { /* keep the first pass */ }
+    }
+    return value.trim() !== '' ? value : undefined;
   } catch {
     return raw;
   }
