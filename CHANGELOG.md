@@ -187,6 +187,19 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   `mimocode.json` in the project (or the `mimocode.jsonc` / `.mimocode/` file it has); `--global` writes
   `~/.config/mimocode/mimocode.jsonc` (`$MIMOCODE_HOME/config`), `"mcp"` `{ type: "local", command: [...], enabled: true }` as
   OpenCode's, comments and trailing commas kept. MiMo Code draws no MCP Apps views.
+- pi, both ways: `baton handoff --from-session` also reads pi's sessions (JSONL at
+  `<agent dir>/sessions/--<encoded folder>--/<timestamp>_<id>.jsonl`, the agent dir being `$PI_CODING_AGENT_DIR` or
+  `~/.pi/agent`; `$PI_CODING_AGENT_SESSION_DIR` or the `sessionDir` setting — the project's `.pi/settings.json` over
+  the agent dir's — names a folder of session files taken by their headers; `BATON_PI_DIR` replaces the agent dir;
+  `/fork` and `/clone` copies skipped through `parentSession`; source earendil-works/pi v1.11.0, 968e938, pi not run):
+  `edit` and `write` once not an error (a `write` is an edit), `bash` / `powershell` with the exit code from `Command
+  exited with code N`, a timeout (no code), a signal (`Command terminated without an exit code`), `Command aborted` or
+  no result as "outcome not recorded by pi", and a question in its last message (pi has no to-do or question tool).
+  Published as `<user>/pi`. `baton resume --agent pi` writes the brief to `.pi/APPEND_SYSTEM.md`, appended to pi's
+  system prompt when a session starts at the top of the repository in a trusted project (`.baton/handoff.md` when you
+  have your own), kept out of git. `baton mcp-config --client pi [--write|--remove]` edits the project's `.pi/mcp.json`
+  or, with `--global`, the agent dir's `mcp.json` (`$PI_CODING_AGENT_DIR/mcp.json`): `"mcpServers"` `{ command, args }`,
+  plain JSON, the user's fields on the entry kept. pi draws no MCP Apps views.
 - Briefs after a stranger's QA: files a session's successful shell commands wrote (`sed -i`, `perl -i`, `> file`, `tee`, `touch`, `cp` / `mv` targets, `rm`; read from the command line) are listed as "changed by a command", and other uncommitted files in the working tree apart as not traced to the session (`files_untraced`); the preview's heading states the session's own times, as the brief does (not when its file was last written); without `--yes` and without a terminal, the brief is also kept in `.git/baton/review.md` to read; `baton resume` run by a person adds one line saying how to give the AGENTS.md / CLAUDE.md block to the agent.
 - An Agent Skill (`skills/baton/SKILL.md`).
 

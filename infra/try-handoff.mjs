@@ -114,10 +114,14 @@
 //  MiMo Code (a). baton handoff --from-session mimocode, then baton resume: its task list and exit codes, for Codex
 //  MiMo Code (b). baton handoff --from-session claude-code --to mimocode, then baton resume: the brief written as
 //      BATON-HANDOFF.md named in mimocode.json "instructions", beside the project's AGENTS.md, kept out of git
+// and pi (sessions/--<encoded cwd>--/<timestamp>_<id>.jsonl under the sandbox's BATON_PI_DIR, standing in for ~/.pi/agent):
+//  pi (a). baton handoff --from-session pi, then baton resume: its exit codes and open question, for Codex
+//  pi (b). baton handoff --from-session claude-code --to pi, then baton resume: the brief written as
+//      .pi/APPEND_SYSTEM.md (appended to pi's system prompt when a session starts at the top of the repo, in a trusted project), kept out of git
 //  27. baton handoff --from-session codex ...  now published to the hub's space
 //  28. baton resume handoff/main               in a separate clone (another machine): rebuilt
 // Nothing touches your ~/.baton, ~/.claude, ~/.codex, ~/.cursor, ~/.gemini, ~/.local/share/opencode, ~/.copilot, Cline's
-// VS Code or ~/.cline folders, Roo Code's, Kilo Code's, Zed's, Goose's, Continue's, Qwen Code's, Crush's, Kimi CLI's, Codebuff's, Codewhale's, Freehand's, Forge's, OpenHands's, Mistral Vibe's, Open Interpreter's or Amazon Q Developer CLI's folders (~/.config/manicode, VS Code globalStorage, ~/.vscode-mock, ~/.local/share/kilo, Zed's data folder, ~/.local/share/goose, ~/.forge), ~/.aider.conf.yml or git config, and nothing listens beyond 127.0.0.1.
+// VS Code or ~/.cline folders, Roo Code's, Kilo Code's, Zed's, Goose's, Continue's, Qwen Code's, Crush's, Kimi CLI's, Codebuff's, Codewhale's, Freehand's, Forge's, OpenHands's, Mistral Vibe's, Open Interpreter's, Amazon Q Developer CLI's or pi's folders (~/.config/manicode, VS Code globalStorage, ~/.vscode-mock, ~/.local/share/kilo, Zed's data folder, ~/.local/share/goose, ~/.forge), ~/.aider.conf.yml or git config, and nothing listens beyond 127.0.0.1.
 //
 //   npm run build && npm run try          (add -- --keep to keep the sandbox and print its path)
 //   node infra/try-handoff.mjs --cli <cli.js>   the same with another build of `baton`, such as the one
@@ -127,7 +131,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeGooseSession, writeKiloSession, writeOpenCodeSession, writeRooTask, writeVscodeChat, writeZedThread, writeContinueSession, writeQwenSession, writeCrushSession, writeKimiSession, writeAmazonQSession, writeCodebuffSession, writeCodewhaleSession, writeFreehandSession, writeForgeSession, writeVibeSession, writeOpenInterpreterRollout, writeDeepCodeSession, writeMimoCodeSession, writeOmpSession, canZstd } from './synthetic-sessions.mjs';
+import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeGooseSession, writeKiloSession, writeOpenCodeSession, writeRooTask, writeVscodeChat, writeZedThread, writeContinueSession, writeQwenSession, writeCrushSession, writePiSession, writeKimiSession, writeAmazonQSession, writeCodebuffSession, writeCodewhaleSession, writeFreehandSession, writeForgeSession, writeVibeSession, writeOpenInterpreterRollout, writeDeepCodeSession, writeMimoCodeSession, writeOmpSession, writeOpenHandsSession, canZstd } from './synthetic-sessions.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cliAt = process.argv.indexOf('--cli');
@@ -190,6 +194,8 @@ const env = {
   BATON_MIMOCODE_DIR: path.join(sandbox, 'mimocode'),
   // oh-my-pi's agent folder (~/.omp/agent, PI_CONFIG_DIR / PI_CODING_AGENT_DIR / a profile): the sandbox's, via our own override.
   BATON_OMP_DIR: path.join(sandbox, 'omp'),
+  // pi's agent dir (~/.pi/agent, $PI_CODING_AGENT_DIR): the sandbox's, via our own override.
+  BATON_PI_DIR: path.join(sandbox, 'pi'),
   // Aider's home folder (its ~/.aider.conf.yml is looked at before Baton makes a config in the project): the sandbox's.
   BATON_AIDER_HOME: path.join(sandbox, 'aider-home'),
   // A scratch identity for the scratch project's commits; your own git config is not read or changed.
@@ -202,7 +208,7 @@ const env = {
 };
 // BATON_* would point at your own hub; CLAUDECODE / CODEX_* / GEMINI_CLI / OPENCODE / COPILOT_CLI say which agent runs the command
 // (when you run this inside one), and the try plays every agent itself.
-for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'FORGE_CONFIG', 'INTERPRETER_HOME', 'BATON_OI_DIR', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'OPENHANDS_CONVERSATIONS_DIR', 'OPENHANDS_PERSISTENCE_DIR', 'OH_CONVERSATIONS_PATH', 'OH_CANVAS_SAFE_STATE_DIR', 'VIBE_HOME', 'FREEBUFF_CONFIG_DIR', 'NEXT_PUBLIC_CB_ENVIRONMENT', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'MIMOCODE_HOME', 'MIMOCODE_DB', 'MIMOCODE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'OMP_PROFILE', 'PI_PROFILE']) delete env[name];
+for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'FORGE_CONFIG', 'BATON_OI_DIR', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'OPENHANDS_CONVERSATIONS_DIR', 'OPENHANDS_PERSISTENCE_DIR', 'OH_CONVERSATIONS_PATH', 'OH_CANVAS_SAFE_STATE_DIR', 'VIBE_HOME', 'FREEBUFF_CONFIG_DIR', 'NEXT_PUBLIC_CB_ENVIRONMENT', 'MIMOCODE_HOME', 'MIMOCODE_DB', 'MIMOCODE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'OMP_PROFILE', 'PI_PROFILE', 'PI_CODING_AGENT', 'PI_CODING_AGENT_SESSION_DIR']) delete env[name];
 
 let hub;
 async function cleanup() {
@@ -907,6 +913,98 @@ try {
     throw new Error('The Freehand brief is not in .baton/handoff.md, git sees it, or AGENTS.md changed.');
   }
 
+  // OpenHands: <conversations>/<id hex>/ with base_state.json and events/event-*.json under BATON_OPENHANDS_DIR.
+  await writeOpenHandsSession(path.join(sandbox, 'openhands'), project);
+  console.log(`\n   (OpenHands works on in ${path.basename(project)}/: its conversation is <id hex>/events/event-*.json in ~/.openhands/conversations, here under BATON_OPENHANDS_DIR.)`);
+  await baton(
+    'OpenHands (a). OpenHands stops. `--from-session openhands` names it (to Codex by default); its task_tracker list and each command\'s exit code travel:',
+    ['handoff', '--from-session', 'openhands', '--yes', '-m', 'Over to Codex: GREETING=" hi " still fails.'],
+    project,
+    /handoff\/main v\d+ .* by \S+\/openhands@\S+ .*\| to: codex/,
+    { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' },
+  );
+  await baton(
+    '    Codex, in the same folder:',
+    ['resume'],
+    project,
+    /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from an OpenHands session[\s\S]*\[in_progress\] make test\.js pass with spaces[\s\S]*`greet\.js` \(edited\)[\s\S]*- `GREETING=' hi ' node test\.js` \(exit 1\)[\s\S]*outcome not recorded by OpenHands[\s\S]*`npm run serve`[\s\S]*Should test\.js trim GREETING too\?/,
+  );
+  await baton('OpenHands (b). And to OpenHands: hand the Claude Code session over by name, to OpenHands:', ['handoff', '--from-session', 'claude-code', '--to', 'openhands', '--yes', '-m', 'Over to OpenHands.'], project, /handoff\/main v\d+ .* by \S+\/claude-code@\S+ .*\| to: openhands/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+  await baton(
+    '    OpenHands, in the same folder (or `baton resume --agent openhands`): the brief is .openhands/skills/baton-handoff.md, a project skill OpenHands loads with AGENTS.md when a conversation starts, beside the project\'s AGENTS.md, which stays as it is',
+    ['resume'],
+    project,
+    /as \S+\/openhands@[\s\S]*Brief written to \.openhands\/skills\/baton-handoff\.md for OpenHands[\s\S]*own AGENTS\.md is left as it is[\s\S]*# Handoff from a Claude Code session, for OpenHands/,
+    { headOnly: 12, then: 'the brief itself, as written to .openhands/skills/baton-handoff.md' },
+  );
+  const ohMd = await readFile(path.join(project, '.openhands', 'skills', 'baton-handoff.md'), 'utf8');
+  const ohSeen = await git(project, 'status', '--porcelain', '--untracked-files=all');
+  if (!ohMd.startsWith('<!-- baton-handoff:') || !ohMd.includes('# Handoff from a Claude Code session, for OpenHands') || /\.openhands/.test(ohSeen) || !(await readFile(path.join(project, 'AGENTS.md'), 'utf8')).startsWith('# How we work here')) {
+    throw new Error('The OpenHands brief is not in .openhands/skills/baton-handoff.md, git sees it, or AGENTS.md changed.');
+  }
+
+  // Mistral Vibe: logs/session/unified/<id>/ under BATON_VIBE_DIR (plain JSON: any Node reads it).
+  await writeVibeSession(path.join(sandbox, 'vibe'), project);
+  console.log(`\n   (Mistral Vibe works on in ${path.basename(project)}/: its session is logs/session/unified/<id>/ in ~/.vibe, here under BATON_VIBE_DIR.)`);
+  await baton(
+    'Vibe (a). Mistral Vibe stops. `--from-session vibe` names it (to Codex by default); its todo list and each command\'s exit code travel:',
+    ['handoff', '--from-session', 'vibe', '--yes', '-m', 'Over to Codex: GREETING=" hi " still fails.'],
+    project,
+    /handoff\/main v\d+ .* by \S+\/vibe@\S+ .*\| to: codex/,
+    { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' },
+  );
+  await baton(
+    '    Codex, in the same folder:',
+    ['resume'],
+    project,
+    /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from a Mistral Vibe session[\s\S]*\[in_progress\] make test\.js pass with spaces[\s\S]*`greet\.js` \(edited\)[\s\S]*- `GREETING=' hi ' node test\.js` \(exit 1\)[\s\S]*Should test\.js trim GREETING too\?/,
+  );
+  await baton('Vibe (b). And to Mistral Vibe: hand the Claude Code session over by name, to Mistral Vibe:', ['handoff', '--from-session', 'claude-code', '--to', 'vibe', '--yes', '-m', 'Over to Mistral Vibe.'], project, /handoff\/main v\d+ .* by \S+\/claude-code@\S+ .*\| to: vibe/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+  await baton(
+    '    Mistral Vibe, in the same folder (or `baton resume --agent vibe`): the project has an AGENTS.md of its own, so the brief goes to .baton/handoff.md, which Mistral Vibe is told to read',
+    ['resume'],
+    project,
+    /as \S+\/vibe@[\s\S]*Brief written to \.baton\/handoff\.md for Mistral Vibe[\s\S]*# Handoff from a Claude Code session, for Mistral Vibe/,
+    { headOnly: 12, then: 'the brief itself, as written to .baton/handoff.md' },
+  );
+  const vibeMd = await readFile(path.join(project, '.baton', 'handoff.md'), 'utf8');
+  const vibeSeen = await git(project, 'status', '--porcelain', '--untracked-files=all');
+  if (!vibeMd.startsWith('<!-- baton-handoff:') || !vibeMd.includes('# Handoff from a Claude Code session, for Mistral Vibe') || /\.baton/.test(vibeSeen) || !(await readFile(path.join(project, 'AGENTS.md'), 'utf8')).startsWith('# How we work here')) {
+    throw new Error('The Mistral Vibe brief is not in .baton/handoff.md, git sees it, or AGENTS.md changed.');
+  }
+
+  // Amazon Q Developer CLI: the conversations table of data.sqlite3 under BATON_AMAZONQ_DIR (SQLite: needs a SQLite writer).
+  const amazonq = await writeAmazonQSession(path.join(sandbox, 'amazonq'), project);
+  if (amazonq) {
+    console.log(`\n   (Amazon Q works on in ${path.basename(project)}/: its conversation is a row of data.sqlite3 in the amazon-q folder, here under BATON_AMAZONQ_DIR.)`);
+    await baton(
+      'Amazon Q (a). Amazon Q stops. `--from-session amazon-q` names it (to Codex by default); its todo_list plan and each command\'s exit code travel:',
+      ['handoff', '--from-session', 'amazon-q', '--yes', '-m', 'Over to Codex: GREETING=" hi " still fails.'],
+      project,
+      /handoff\/main v\d+ .* by \S+\/amazon-q@\S+ .*\| to: codex/,
+      { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' },
+    );
+    await baton(
+      '    Codex, in the same folder:',
+      ['resume'],
+      project,
+      /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from an Amazon Q Developer CLI session[\s\S]*\[completed\] make test\.js pass with spaces[\s\S]*`greet\.js` \(edited\)[\s\S]*- `GREETING=' hi ' node test\.js` \(exit 1\)[\s\S]*Should test\.js trim GREETING too\?/,
+    );
+    await baton('Amazon Q (b). And to Amazon Q Developer CLI: hand the Claude Code session over by name, to amazon-q:', ['handoff', '--from-session', 'claude-code', '--to', 'amazon-q', '--yes', '-m', 'Over to Amazon Q.'], project, /handoff\/main v\d+ .* by \S+\/claude-code@\S+ .*\| to: amazon-q/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+    await baton(
+      '    Amazon Q, in the same folder (or `baton resume --agent amazon-q`): the brief is .amazonq/rules/baton-handoff.md, read with the rules when an Amazon Q session starts, beside the project\'s own rules, which stay as they are',
+      ['resume'],
+      project,
+      /as \S+\/amazon-q@[\s\S]*Brief written to \.amazonq\/rules\/baton-handoff\.md for Amazon Q Developer CLI[\s\S]*# Handoff from a Claude Code session, for Amazon Q Developer CLI/,
+      { headOnly: 12, then: 'the brief itself, as written to .amazonq/rules/baton-handoff.md' },
+    );
+    const aqMd = await readFile(path.join(project, '.amazonq', 'rules', 'baton-handoff.md'), 'utf8');
+    const aqSeen = await git(project, 'status', '--porcelain', '--untracked-files=all');
+    if (!aqMd.startsWith('<!-- baton-handoff:') || !aqMd.includes('# Handoff from a Claude Code session, for Amazon Q Developer CLI') || /\.amazonq/.test(aqSeen) || !(await readFile(path.join(project, 'AGENTS.md'), 'utf8')).startsWith('# How we work here')) {
+      throw new Error('The Amazon Q brief is not in .amazonq/rules/baton-handoff.md, git sees it, or AGENTS.md changed.');
+    }
+  }
+
   // Deep Code CLI: projects/<project code>/<id>.jsonl under BATON_DEEPCODE_DIR (plain JSONL: any Node reads it).
   await writeDeepCodeSession(path.join(sandbox, 'deepcode'), project);
   console.log(`\n   (Deep Code CLI works on in ${path.basename(project)}/: its session is projects/<project code>/<id>.jsonl in ~/.deepcode, here under BATON_DEEPCODE_DIR.)`);
@@ -1002,6 +1100,36 @@ try {
     throw new Error('The oh-my-pi brief is not in .omp/AGENTS.md, git sees it, or AGENTS.md changed.');
   }
 
+  // pi: sessions/--<encoded cwd>--/<timestamp>_<id>.jsonl under BATON_PI_DIR (plain JSONL: any Node reads it).
+  await writePiSession(path.join(sandbox, 'pi'), project);
+  console.log(`\n   (pi works on in ${path.basename(project)}/: its session is sessions/--<encoded folder>--/<timestamp>_<id>.jsonl in ~/.pi/agent, here under BATON_PI_DIR.)`);
+  await baton(
+    'pi (a). pi stops. `--from-session pi` names it (to Codex by default); each command\'s exit code and its open question travel:',
+    ['handoff', '--from-session', 'pi', '--yes', '-m', 'Over to Codex: GREETING=" hi " still fails.'],
+    project,
+    /handoff\/main v\d+ .* by \S+\/pi@\S+ .*\| to: codex/,
+    { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' },
+  );
+  await baton(
+    '    Codex, in the same folder:',
+    ['resume'],
+    project,
+    /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from a pi session[\s\S]*`greet\.js` \(edited\)[\s\S]*- `GREETING=' hi ' node test\.js` \(exit 1\)[\s\S]*- `npm run build`[\s\S]*Should test\.js trim GREETING too\?/,
+  );
+  await baton('pi (b). And to pi: hand the Claude Code session over by name, to pi:', ['handoff', '--from-session', 'claude-code', '--to', 'pi', '--yes', '-m', 'Over to pi.'], project, /handoff\/main v\d+ .* by \S+\/claude-code@\S+ .*\| to: pi/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+  await baton(
+    '    pi, in the same folder (or `baton resume --agent pi`): the brief is .pi/APPEND_SYSTEM.md, appended to pi\'s system prompt when a session starts at the top of the repository in a trusted project, kept out of git',
+    ['resume'],
+    project,
+    /as \S+\/pi@[\s\S]*Brief written to \.pi\/APPEND_SYSTEM\.md for pi[\s\S]*# Handoff from a Claude Code session, for pi/,
+    { headOnly: 12, then: 'the brief itself, as written to .pi/APPEND_SYSTEM.md' },
+  );
+  const piMd = await readFile(path.join(project, '.pi', 'APPEND_SYSTEM.md'), 'utf8');
+  const piSeen = await git(project, 'status', '--porcelain', '--untracked-files=all');
+  if (!piMd.startsWith('<!-- baton-handoff:') || !piMd.includes('# Handoff from a Claude Code session, for pi') || /\.pi/.test(piSeen) || !(await readFile(path.join(project, 'AGENTS.md'), 'utf8')).startsWith('# How we work here')) {
+    throw new Error('The pi brief is not in .pi/APPEND_SYSTEM.md, git sees it, or AGENTS.md changed.');
+  }
+
   // A teammate's machine needs a hub. `baton up --local` (this machine only) stands in for `baton up`.
   console.log('\nFor a teammate or another machine you need a hub; you would leave this running in another terminal\n(`baton up` for the LAN; here `--local`, so nothing listens beyond 127.0.0.1):\n  $ baton up --local');
   hub = spawn(process.execPath, [cli, 'up', '--local', '--port', '0', '--mcp-port', '0', '--data', path.join(sandbox, 'hub'), '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -1033,7 +1161,7 @@ try {
   console.log(
     [
       '',
-      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor, Gemini CLI to Claude Code, Codex to Gemini CLI and Gemini CLI to Codex, OpenCode to Claude Code and Codex to OpenCode, Copilot CLI to Codex and Claude Code to Copilot CLI, Cline to Codex and Claude Code to Cline, Aider to Codex and Claude Code to Aider, Roo Code to Codex and Claude Code to Roo Code, Kilo Code to Codex and Claude Code to Kilo Code${zed ? ', Zed to Codex and Claude Code to Zed' : ' (Zed skipped: its threads need Node 22.15 or later to read)'}${goose ? ', Goose to Codex and Claude Code to Goose' : ' (Goose skipped: no SQLite reader here)'}, Continue to Codex and Claude Code to Continue, Qwen Code to Codex and Claude Code to Qwen Code${crush ? ', Crush to Codex and Claude Code to Crush' : ' (Crush skipped: no SQLite reader here)'}, Kimi CLI to Codex and Claude Code to Kimi CLI${amazonq ? ', Amazon Q to Codex and Claude Code to Amazon Q' : ' (Amazon Q skipped: no SQLite reader here)'}, Open Interpreter to Claude Code and Claude Code to Open Interpreter, Codebuff to Codex and Claude Code to Codebuff, Codewhale to Codex and Claude Code to Codewhale${mimo ? ', MiMo Code to Codex and Claude Code to MiMo Code' : ' (MiMo Code skipped: no SQLite reader here)'}, Freehand to Codex and Claude Code to Freehand, Forge to Codex and Claude Code to Forge, OpenHands to Codex and Claude Code to OpenHands, Mistral Vibe to Codex and Claude Code to Mistral Vibe, Deep Code CLI to Codex and Claude Code to Deep Code CLI, oh-my-pi to Codex and Claude Code to oh-my-pi with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
+      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor, Gemini CLI to Claude Code, Codex to Gemini CLI and Gemini CLI to Codex, OpenCode to Claude Code and Codex to OpenCode, Copilot CLI to Codex and Claude Code to Copilot CLI, Cline to Codex and Claude Code to Cline, Aider to Codex and Claude Code to Aider, Roo Code to Codex and Claude Code to Roo Code, Kilo Code to Codex and Claude Code to Kilo Code${zed ? ', Zed to Codex and Claude Code to Zed' : ' (Zed skipped: its threads need Node 22.15 or later to read)'}${goose ? ', Goose to Codex and Claude Code to Goose' : ' (Goose skipped: no SQLite reader here)'}, Continue to Codex and Claude Code to Continue, Qwen Code to Codex and Claude Code to Qwen Code${crush ? ', Crush to Codex and Claude Code to Crush' : ' (Crush skipped: no SQLite reader here)'}, Kimi CLI to Codex and Claude Code to Kimi CLI${amazonq ? ', Amazon Q to Codex and Claude Code to Amazon Q' : ' (Amazon Q skipped: no SQLite reader here)'}, Open Interpreter to Claude Code and Claude Code to Open Interpreter, Codebuff to Codex and Claude Code to Codebuff, Codewhale to Codex and Claude Code to Codewhale${mimo ? ', MiMo Code to Codex and Claude Code to MiMo Code' : ' (MiMo Code skipped: no SQLite reader here)'}, Freehand to Codex and Claude Code to Freehand, Forge to Codex and Claude Code to Forge, OpenHands to Codex and Claude Code to OpenHands, Mistral Vibe to Codex and Claude Code to Mistral Vibe, Deep Code CLI to Codex and Claude Code to Deep Code CLI, oh-my-pi to Codex and Claude Code to oh-my-pi, pi to Codex and Claude Code to pi with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
       '',
       'Your turn, with your own project (after `npm link -w code` puts baton and baton-mcp on your PATH;',
       `without it, run alias baton="node '${cli}'" in each terminal, or type that path;`,
@@ -1041,9 +1169,9 @@ try {
       '  in the folder Claude Code worked in:       baton handoff --from-session',
       '  Codex, in the same folder or a worktree:   baton resume',
       '  and back: the same two commands; the newest session (Claude Code, Codex, Open Interpreter, Cursor, Gemini CLI, OpenCode, Copilot CLI,',
-      '  Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter, Deep Code CLI, MiMo Code or oh-my-pi) is the one handed off, or name it: --from-session cursor (or claude-code, codex, open-interpreter, gemini, opencode,',
-      '  copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazon-q, deepcode, mimocode, omp; Open Interpreter with --from-session open-interpreter; Amazon Q with --from-session amazon-q). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter, Deep Code CLI, MiMo Code and oh-my-pi pick up with: baton resume --agent cursor',
-      '  (or --agent gemini, opencode, copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, deepcode, mimocode, omp; Open Interpreter with --agent open-interpreter; Amazon Q with --agent amazon-q)',
+      '  Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter, Deep Code CLI, MiMo Code, oh-my-pi or pi) is the one handed off, or name it: --from-session cursor (or claude-code, codex, open-interpreter, gemini, opencode,',
+      '  copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazon-q, deepcode, mimocode, omp, pi; Open Interpreter with --from-session open-interpreter; Amazon Q with --from-session amazon-q). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter, Deep Code CLI, MiMo Code, oh-my-pi and pi pick up with: baton resume --agent cursor',
+      '  (or --agent gemini, opencode, copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, deepcode, mimocode, omp, pi; Open Interpreter with --agent open-interpreter; Amazon Q with --agent amazon-q)',
       '  For a teammate\'s machine: `baton up --for <name>` once, then the same two commands.',
     ].join('\n'),
   );

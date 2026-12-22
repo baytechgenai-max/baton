@@ -315,6 +315,18 @@
  *   no MCP Apps views (only the app server serves `_meta.ui` apps, to clients declaring `mcpServerApps: true`): the
  *   tools answer in text and the gallery is a link. The agent label is `vibe`, the name a handoff `--to vibe` is
  *   addressed to (and `<user>/vibe` in the roster).
+ * - pi (earendil-works/pi), as read in github.com/earendil-works/pi at tag v1.11.0 (968e938); pi was not run here. Two
+ *   `mcp.json` files: the project's `.pi/mcp.json`, read only after project trust (`src/extensions/mcp/config.ts`
+ *   `loadMcpConfig`, `docs/mcp.md`), and the agent dir's `mcp.json`: `$PI_CODING_AGENT_DIR/mcp.json` (`~` expanded, a
+ *   relative one from where pi runs; `src/config.ts` `getAgentDir`), else `~/.pi/agent/mcp.json`, for every project. Both
+ *   hold top-level `mcpServers`, entries `{ command, args, env?, cwd? }` (pi's `pi mcp add baton -- node ...` writes
+ *   `{ command, args }`; `-l` picks the project file). pi reads them with `JSON.parse` (plain JSON, no comments or
+ *   trailing commas) and keeps other fields; the entry's `enabled`, `exposure`, `toolExposure`, `timeout`, `protocol`,
+ *   `description`, `env` and `cwd` are the user's (set by `pi mcp add` or `/mcp`), kept on update. A project entry
+ *   replaces a user-level one of the same name; `~` in `command`, an argument or `cwd` names the home folder, and `env`
+ *   values expand `${NAME}`. pi does not render MCP Apps views: it omits `ui://` and `text/html;profile=mcp-app`
+ *   resources (`docs/mcp.md`, `src/extensions/mcp/resources.ts`), so the tools answer in text and the gallery is a link.
+ *   The agent label is `pi`, the name a handoff `--to pi` is addressed to (and `<user>/pi` in the roster).
  *
  * - Amazon Q Developer CLI (AWS's terminal agent, `q`, github.com/aws/amazon-q-developer-cli), as read at tag v1.19.7
  *   (cf39ab6); Amazon Q was not run here. Its global MCP file: `~/.aws/amazonq/mcp.json` (`crates/chat-cli/src/util/paths.rs`
@@ -380,7 +392,7 @@ import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goo
 import { planVibeConfig, removeVibeConfig, VibeTomlError } from './vibe-toml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp', 'pi'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -411,9 +423,10 @@ export const CLIENT_NAMES: Record<Client, string> = {
   deepcode: 'Deep Code CLI',
   mimocode: 'MiMo Code',
   omp: 'oh-my-pi',
+  pi: 'pi',
 };
 /** Clients with a second, user-wide file (`--global`). */
-export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue', 'mimocode'];
+export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue', 'mimocode', 'pi'];
 /** Desktop apps that may start a server without the shell's PATH: they get an absolute Node (OpenCode as Cursor). */
 const GUI_CLIENTS: readonly Client[] = ['claude-desktop', 'vscode', 'cursor', 'opencode', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose'];
 /** Platforms Claude Desktop runs on (Linux as a beta). */
@@ -485,6 +498,8 @@ export const OPENHANDS_KEEP = ['enabled', 'transport'] as const;
 export { GOOSE_KEEP };
 /** Forge's `timeout` and `disable` on the entry are the user's (McpStdioServer). */
 export const FORGE_KEEP = ['timeout', 'disable'] as const;
+/** pi's entry keys that are the user's (its `/mcp` screen and `pi mcp add` write them): not a difference, kept on update. */
+export const PI_KEEP = ['enabled', 'exposure', 'toolExposure', 'timeout', 'protocol', 'description', 'env', 'cwd'] as const;
 
 /** The file VS Code's entry goes in: its own `.vscode/mcp.json` (its docs: deprecated, removed February 2027) or the project's `.mcp.json`. */
 export type VscodeFile = 'vscode' | 'root';
@@ -762,6 +777,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'omp':
       // One file for every project (oh-my-pi's user agent folder): --global is not taken.
       return p.join(ompAgentDir(p, home, input.project, env), 'mcp.json');
+    case 'pi':
+      // The project's .pi/mcp.json (read in a trusted project); with --global the agent dir's mcp.json, for every project.
+      return options.global ? p.join(piConfigDir(p, home, input.project, env), 'mcp.json') : p.join(input.project, '.pi', 'mcp.json');
   }
 }
 
@@ -924,6 +942,18 @@ export function mimocodeFile(p: path.PlatformPath, folder: string, global: boole
   return names.map((n) => p.join(folder, ...n.split('/'))).find((file) => exists(file)) ?? p.join(folder, names[0]!);
 }
 
+/**
+ * pi's agent dir (`getAgentDir`): `$PI_CODING_AGENT_DIR` (a leading `~` is the home folder; a relative one is from the
+ * folder pi starts in, here the project), else `~/.pi/agent`. Its `mcp.json` is the user-level file for every project.
+ */
+export function piConfigDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
+  const value = env.PI_CODING_AGENT_DIR;
+  if (!value) return p.join(home, '.pi', 'agent');
+  let out = value;
+  if (out === '~' || out.startsWith('~/') || out.startsWith('~\\')) out = p.join(home, ...out.slice(2).split(/[/\\]+/).filter(Boolean));
+  return p.isAbsolute(out) ? out : p.resolve(project, out);
+}
+
 /** A config file that does not parse, or holds the entry in a form this does not edit. */
 export class ConfigError extends Error {}
 
@@ -954,7 +984,7 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
     comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'mimocode' || client === 'copilot' || client === 'zed',
     trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed' || client === 'mimocode',
     entry: entryFor(client, input),
-    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : client === 'forge' ? { keep: FORGE_KEEP } : client === 'openhands' ? { keep: OPENHANDS_KEEP } : {}),
+    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : client === 'forge' ? { keep: FORGE_KEEP } : client === 'openhands' ? { keep: OPENHANDS_KEEP } : client === 'pi' ? { keep: PI_KEEP } : {}),
   };
 }
 
@@ -2018,6 +2048,14 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `Open Interpreter reads it when a session starts: start interpreter (any folder: the server starts in the folder it runs in); /mcp lists ${SERVER_NAME}.`,
         "Open Interpreter is a fork of Codex and keeps its app-server, which handles MCP Apps (ui://) resources: Baton's gallery may draw there as it should in Codex (not tried with Baton).",
       ].join('\n');
+    case 'pi':
+      return [
+        global
+          ? "That is pi's user-level mcp.json in its agent dir: it applies to every project (Baton is not tied to one). A .pi/mcp.json of a project with a baton entry replaces it there."
+          : `That is the project's .pi/mcp.json: pi reads it only after you trust the project (start pi in ${input.project} and trust it when pi asks).`,
+        `pi reads mcp.json when it starts: start pi in ${global ? 'any folder' : 'this folder'} and trust the project; \`pi mcp list\` lists ${SERVER_NAME}, /mcp shows it in a session, and /reload after an outside change.`,
+        "pi does not render MCP Apps views (it omits ui:// resources), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
+      ].join('\n');
     case 'kimi':
       return [
         "That is Kimi CLI's MCP file: it applies to every project (Baton is not tied to one).",
@@ -2093,7 +2131,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' || client === 'omp' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json), continue (~/.continue/mcpServers/) and pi (~/.pi/agent/mcp.json) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' || client === 'omp' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {

@@ -2,8 +2,9 @@ import { execFile } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
+import { freehandHomeDir } from './freehand-session.js';
 
 /**
  * Resumable handoffs: the code state that travels with a handoff note.
@@ -330,11 +331,13 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * (v1.19.7 `cli/chat/tools/mod.rs` `env_vars_with_user_agent`): `baton resume --agent amazon-q` names it.
  * MiMo Code sets `MIMOCODE=1` (and `AGENT=1`) in its own process (v0.1.18 `packages/cli/src/index.ts`), and its bash
  * tool's children inherit it.
+ * pi sets `PI_CODING_AGENT=true` (and `AI_AGENT=pi`) for its whole process and every command it
+ * runs (v1.11.0 `cli/setup.ts`, `rpc-entry.ts`, `docs/environment-variables.md`); `PI_CODING_AGENT` is pi's own.
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
-export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | undefined {
-  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode')[] = [];
+export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | undefined {
+  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi')[] = [];
   if (env.CLAUDECODE === '1') found.push('claude-code');
   if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED) found.push('codex');
   if (env.GEMINI_CLI === '1') found.push('gemini');
@@ -349,6 +352,7 @@ export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code
   if (env.CODEWHALE_AGENT_PROJECT || env.CODEWHALE_AGENT_THREAD_ID) found.push('codewhale');
   if (env.FREEHAND_SESSION) found.push('freehand');
   if (env.MIMOCODE === '1') found.push('mimocode');
+  if (env.PI_CODING_AGENT === 'true') found.push('pi');
   return found.length === 1 ? found[0] : undefined;
 }
 
@@ -378,6 +382,11 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // Kimi CLI reads its AGENTS.md files into the system prompt when a session starts; one resumed (--continue,
     // --session) keeps the system prompt it began with (1.52.0 `app.py`), and Kimi CLI sets nothing that tells it ran this.
     return `Next: start a new Kimi CLI session (kimi) in this repository (a session resumed with --continue or --session keeps the system prompt it began with): when the line above says ${KIMI_CONTEXT}, the new session has the brief with its AGENTS.md files. Otherwise tell Kimi CLI "read ${KIMI_FALLBACK}" in your first message. Inside a Kimi CLI session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
+  }
+  if (format === 'pi') {
+    // pi reads .pi/APPEND_SYSTEM.md into its system prompt when a session starts in a trusted project (v1.11.0 `resource-loader.ts`); /reload reads it again.
+    if (callingAgent(env) === 'pi') return `The brief is in pi's system prompt file now (${PI_APPEND}, or the file named above): run /reload to load it into this session, or read the file now.`;
+    return `Next: start pi at the top of this repository and trust the project when pi asks (pi reads ${PI_APPEND} only in a trusted project): when the line above says ${PI_APPEND}, the session has the brief appended to its system prompt. Otherwise tell pi "read ${PI_FALLBACK}" in your first message, or run pi --append-system-prompt ${PI_FALLBACK}. Delete the file once the work is picked up.`;
   }
   if (format === 'codebuff') {
     // Codebuff reads the root AGENTS.md (or CLAUDE.md) into the system prompt when a chat starts; a chat resumed from
@@ -1711,6 +1720,58 @@ export async function writeOmpContext(repoDir: string, text: string): Promise<Om
     return { file, via: 'file', excluded: await excludeFromGit(repo, OMP_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${OMP_CONTEXT} that Baton did not write (or git tracks it) and a ${OMP_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
+}
+
+export interface PiContextResult {
+  /** The file the brief is in ({@link PI_APPEND}, or {@link PI_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** `append`: `.pi/APPEND_SYSTEM.md`, appended to the system prompt when a session starts in a trusted project; `file`: a plain file pi is told to read. */
+  via: 'append' | 'file';
+}
+
+/**
+ * Write the brief, in the pi format, where pi reads project instructions, and keep it out of git (`info/exclude`, as for
+ * the other agents). pi (v1.11.0 `core/resource-loader.ts` `discoverAppendSystemPromptFile`) appends the project's
+ * `.pi/APPEND_SYSTEM.md` to its system prompt when a session starts, in a trusted project:
+ * - no `.pi/APPEND_SYSTEM.md` of the person's (none, or one Baton wrote: {@link HANDOFF_MARK} in its first lines): the
+ *   brief is that file, read beside the repository's AGENTS.md and CLAUDE.md, which stay as they are;
+ * - the person's own (any letter case of the folder or the file, as a case-insensitive disk would read it):
+ *   {@link PI_FALLBACK}, a plain file; the caller says how to have pi read it.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the
+ * brief is printed).
+ */
+export async function writePiContext(repoDir: string, text: string): Promise<PiContextResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for pi (never committed)';
+  const names = await readdir(repo).catch(() => [] as string[]);
+  // `.pi/APPEND_SYSTEM.md` in any letter case: on a case-insensitive disk pi reads any of them as the same file.
+  const locals: string[] = [];
+  for (const d of names.filter((n) => n.toLowerCase() === '.pi')) {
+    for (const f of await readdir(path.join(repo, d)).catch(() => [] as string[])) if (f.toLowerCase() === 'append_system.md') locals.push(`${d}/${f}`);
+  }
+  let free = !(await tracked(repo, PI_APPEND));
+  for (const rel of locals) {
+    const existing = await readFile(path.join(repo, ...rel.split('/')), 'utf8').catch(() => undefined);
+    if ((existing !== undefined && !ours(existing)) || (await tracked(repo, rel))) free = false;
+  }
+  if (free) {
+    const file = path.join(repo, ...PI_APPEND.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'append', excluded: await excludeFromGit(repo, PI_APPEND, why) };
+  }
+  const existing = await readFile(path.join(repo, ...PI_FALLBACK.split('/')), 'utf8').catch(() => undefined);
+  if ((existing === undefined || ours(existing)) && !(await tracked(repo, PI_FALLBACK))) {
+    const file = path.join(repo, ...PI_FALLBACK.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'file', excluded: await excludeFromGit(repo, PI_FALLBACK, why) };
+  }
+  throw new Error(`This repository has a ${PI_APPEND} that Baton did not write (or git tracks it) and a ${PI_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface AiderHandoffResult {

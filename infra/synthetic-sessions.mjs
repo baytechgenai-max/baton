@@ -1,6 +1,6 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter, Deep Code CLI, MiMo Code and oh-my-pi ones further down), written where those agents keep them (under a
+// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter, Deep Code CLI, MiMo Code, oh-my-pi and pi ones further down), written where those agents keep them (under a
 // sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
 // BATON_CLINE_DIR, BATON_ROO_DIR and BATON_KILO_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
 // opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts, aider-fixtures.ts and roo-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
@@ -1353,5 +1353,45 @@ export async function writeOmpSession(ompDir, cwd) {
   const file = path.join(dir, `2026-12-20T10-00-00-000Z_${id}.jsonl`);
   const header = { type: 'session', version: 3, id, timestamp: new Date(start).toISOString(), cwd };
   await writeFile(file, [slot, JSON.stringify(header), ...lines.map((l) => JSON.stringify(l))].join('\n') + '\n');
+  return file;
+}
+
+/**
+ * A short pi session for `cwd` under `piDir` (BATON_PI_DIR here, standing in for ~/.pi/agent; pi keeps
+ * `sessions/--<encoded cwd>--/<timestamp>_<id>.jsonl`), as pi v1.11.0 writes it (see code/test/pi-fixtures.ts): a header
+ * line, then `message` entries linked by id / parentId. An edit of greet.js, three bash runs (one fails with exit 1,
+ * one times out), and a question in the last message.
+ */
+export async function writePiSession(piDir, cwd) {
+  const id = '7c5e2a91-5c3d-4e8f-9a06-3d2c1b0e9f85';
+  const start = Date.UTC(2026, 11, 20, 10, 0, 0);
+  const iso = (n) => new Date(start + n * 1000).toISOString();
+  const lines = [{ type: 'session', version: 3, id, timestamp: iso(0), cwd }];
+  let n = 0;
+  let prev = null;
+  const add = (type, extra) => {
+    const e = { type, id: (0x20000000 + ++n).toString(16), parentId: prev, timestamp: iso(n * 5), ...extra };
+    prev = e.id;
+    lines.push(e);
+    return e;
+  };
+  const user = (text) => add('message', { message: { role: 'user', content: text, timestamp: start + n * 5000 } });
+  const assistant = (content) => add('message', { message: { role: 'assistant', content, api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-5', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: 'toolUse', timestamp: start + n * 5000 } });
+  const result = (toolCallId, toolName, text, isError = false) => add('message', { message: { role: 'toolResult', toolCallId, toolName, content: [{ type: 'text', text }], isError, timestamp: start + n * 5000 } });
+  user('Make greet() ignore spaces around GREETING.');
+  assistant([{ type: 'toolCall', id: 'c1', name: 'edit', arguments: { path: path.join(cwd, 'greet.js'), edits: [{ oldText: 'process.env.GREETING', newText: 'process.env.GREETING.trim()' }] } }]);
+  result('c1', 'edit', 'Successfully replaced 1 block(s) in greet.js.');
+  assistant([{ type: 'toolCall', id: 'c2', name: 'bash', arguments: { command: 'GREETING=hi node test.js', timeout: 60 } }]);
+  result('c2', 'bash', 'ok');
+  assistant([{ type: 'toolCall', id: 'c3', name: 'bash', arguments: { command: "GREETING=' hi ' node test.js", timeout: 60 } }]);
+  result('c3', 'bash', 'fail\n\nCommand exited with code 1', true);
+  assistant([{ type: 'toolCall', id: 'c4', name: 'bash', arguments: { command: 'npm run build', timeout: 30 } }]);
+  result('c4', 'bash', 'slow\n\nCommand timed out after 30 seconds', true);
+  assistant([{ type: 'text', text: 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?' }]);
+  const folder = `--${path.resolve(cwd).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`;
+  const dir = path.join(piDir, 'sessions', folder);
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, `${iso(0).replace(/[:.]/g, '-')}_${id}.jsonl`);
+  await writeFile(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
   return file;
 }

@@ -239,6 +239,12 @@ function fixture(client: Client, stale: boolean): { text: string; keep: string[]
         text: `{\n  "$schema": "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json",\n  "mcpServers": {\n    "other": { "type": "stdio", "command": "other-server", "args": ["--flag"] }${stale ? `,\n    "baton": { "type": "stdio", "command": "node", "args": [${old}] }` : ''}\n  }\n}\n`,
         keep: ['  "$schema": "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json",', '    "other": { "type": "stdio", "command": "other-server", "args": ["--flag"] }'],
       };
+    case 'pi':
+      // pi's mcp.json is plain JSON (read with JSON.parse): a $schema, another server with env.
+      return {
+        text: `{\n  "$schema": "https://pi.dev/schemas/mcp.schema.json",\n  "mcpServers": {\n    "other": {\n      "command": "other-server",\n      "args": ["--flag"],\n      "env": {\n        "NAME": "café"\n      }\n    }${stale ? `,\n    "baton": { "command": "node", "args": [${old}] }` : ''}\n  }\n}\n`,
+        keep: ['  "$schema": "https://pi.dev/schemas/mcp.schema.json",', '      "command": "other-server",', '        "NAME": "café"'],
+      };
     case 'vscode':
     case 'cursor':
     case 'copilot':
@@ -533,6 +539,16 @@ test('the files are where each client reads them, inside the temporary HOME, APP
   assert.equal(configFile('omp', mac, { home: '/h', env: {}, global: true }), path.posix.join('/h', '.omp', 'agent', 'mcp.json'), 'one file for every project');
   assert.equal(configFile('omp', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.omp', 'agent', 'mcp.json'));
   assert.equal(configFile('omp', win, { home: 'C:\\Users\\u', env: { PI_CONFIG_DIR: '.omp-alt', OMP_PROFILE: 'p' } }), path.win32.join('C:\\Users\\u', '.omp-alt', 'profiles', 'p', 'agent', 'mcp.json'));
+  // pi: the project's .pi/mcp.json by default; --global the agent dir's mcp.json ($PI_CODING_AGENT_DIR, ~ expanded, a relative one from the project), else ~/.pi/agent.
+  assert.equal(configFile('pi', mac, opts), path.posix.join('/p', '.pi', 'mcp.json'));
+  assert.equal(configFile('pi', mac, { ...opts, global: true }), path.posix.join('/h', '.pi', 'agent', 'mcp.json'));
+  assert.equal(configFile('pi', linux, { ...opts, global: true, env: { PI_CODING_AGENT_DIR: '/pd' } }), path.posix.join('/pd', 'mcp.json'));
+  assert.equal(configFile('pi', mac, { ...opts, global: true, env: { PI_CODING_AGENT_DIR: '~/pd' } }), path.posix.join('/h', 'pd', 'mcp.json'));
+  assert.equal(configFile('pi', mac, { ...opts, global: true, env: { PI_CODING_AGENT_DIR: 'rel/pd' } }), path.posix.join('/p', 'rel', 'pd', 'mcp.json'));
+  assert.equal(configFile('pi', win, opts), path.win32.join('C:\\p', '.pi', 'mcp.json'));
+  assert.equal(configFile('pi', win, { home: 'C:\\Users\\u', env: {}, global: true }), path.win32.join('C:\\Users\\u', '.pi', 'agent', 'mcp.json'));
+  assert.equal(configFile('pi', win, { home: 'C:\\Users\\u', env: { PI_CODING_AGENT_DIR: '~\\pd' }, global: true }), path.win32.join('C:\\Users\\u', 'pd', 'mcp.json'));
+  assert.equal(configFile('pi', win, { ...opts, global: true, env: { PI_CODING_AGENT_DIR: 'D:\\pd' } }), path.win32.join('D:\\pd', 'mcp.json'));
   // Qwen Code: ~/.qwen/settings.json; QWEN_HOME replaces ~/.qwen itself (~ is the home folder, a relative one is from the project).
   assert.equal(configFile('qwen', mac, opts), path.posix.join('/h', '.qwen', 'settings.json'));
   assert.equal(configFile('qwen', linux, { ...opts, env: { QWEN_HOME: '/q' } }), path.posix.join('/q', 'settings.json'));
@@ -612,6 +628,8 @@ test('the entries: the printed server and agent; an absolute Node for the deskto
   assert.deepEqual(entryFor('mimocode', input), { type: 'local', command: ['node', ...args], enabled: true });
   // oh-my-pi: typed stdio entry under "mcpServers"; a terminal agent, so `node`.
   assert.deepEqual(entryFor('omp', input), { type: 'stdio', command: 'node', args });
+  // pi: { command, args } as `pi mcp add` writes them; a terminal agent, so `node`.
+  assert.deepEqual(entryFor('pi', input), { command: 'node', args });
   assert.deepEqual(entryFor('crush', { ...input, mcp: '/c/$HOME/co`de/mcp.js' }), { type: 'stdio', command: 'node', args: ['/c/\\$HOME/co\\`de/mcp.js', '--agent', 'x'] });
   assert.deepEqual(entryFor('opencode', input), { type: 'local', command: ['/n/bin/node', ...args], enabled: true });
   // Copilot CLI: its own type word, all tools, a terminal agent so `node` (its token is never in it).
@@ -1290,6 +1308,50 @@ test("zed: a file with no context_servers gets one, the rest untouched; the keys
   assert.deepEqual(JSON.parse(blankJsonComments(after)), { theme: 'One Light', mcpServers: { not: "zed's" }, context_servers: { baton: entryFor('zed', s.input) } });
 });
 
+test("pi: the project's .pi/mcp.json by default, the agent dir's mcp.json with --global; plain JSON, the user's fields on the entry kept; no gallery", async () => {
+  const s = sandbox('pi');
+  const proj = fileOf(s, 'pi');
+  assert.equal(proj, path.join(s.project, '.pi', 'mcp.json'));
+  assert.equal(fileOf(s, 'pi', true), path.join(s.home, '.pi', 'agent', 'mcp.json'));
+  put(proj, fixture('pi', true).text);
+  const r = await run(s, 'pi', 'write');
+  assert.equal(r.code, 0, r.out);
+  const text = readFileSync(proj, 'utf8');
+  for (const k of fixture('pi', false).keep) assert.ok(text.includes(k), k);
+  assert.deepEqual(servers('pi', text).baton, entryFor('pi', s.input));
+  assert.match(r.out, /reads it only after you trust the project/);
+  assert.match(r.out, /does not render MCP Apps views/);
+  assert.match(r.out, /pi mcp list/);
+  // Plain JSON: a comment is refused and the file left alone.
+  put(proj, '{\n  // mine\n  "mcpServers": {}\n}\n');
+  const bad = await run(s, 'pi', 'write');
+  assert.equal(bad.code, 1);
+  assert.equal(readFileSync(proj, 'utf8'), '{\n  // mine\n  "mcpServers": {}\n}\n');
+  // The user's fields on the entry (set by pi mcp add or /mcp) are kept on update and are not a difference.
+  const flat = entryFor('pi', s.input);
+  put(proj, JSON.stringify({ mcpServers: { baton: { ...flat, enabled: false, exposure: 'deferred', timeout: 120, env: { A: '1' } } } }));
+  const same = await run(s, 'pi', 'write');
+  assert.equal(same.code, 0, same.out);
+  assert.match(same.out, /nothing to change/);
+  put(proj, JSON.stringify({ mcpServers: { baton: { enabled: false, timeout: 120, command: 'node', args: ['/old/mcp.js'] } } }));
+  const upd = await run(s, 'pi', 'write');
+  assert.equal(upd.code, 0, upd.out);
+  assert.deepEqual(servers('pi', readFileSync(proj, 'utf8')).baton, { ...flat, enabled: false, timeout: 120 });
+  // --global: the agent dir's mcp.json ($PI_CODING_AGENT_DIR), the project file not made.
+  const g = sandbox('pi');
+  const e = { ...g.env, PI_CODING_AGENT_DIR: path.join(g.home, 'pi-agent') };
+  const user = configFile('pi', g.input, { home: g.home, env: e, global: true });
+  assert.equal(user, path.join(g.home, 'pi-agent', 'mcp.json'));
+  const w = await run(g, 'pi', 'write', { global: true, env: e });
+  assert.equal(w.code, 0, w.out);
+  assert.deepEqual(JSON.parse(readFileSync(user, 'utf8')), { mcpServers: { baton: entryFor('pi', g.input) } });
+  assert.ok(!existsSync(path.join(g.project, '.pi')));
+  assert.match(w.out, /applies to every project/);
+  const rm = await run(g, 'pi', 'remove', { global: true, env: e });
+  assert.equal(rm.code, 0, rm.out);
+  assert.deepEqual(JSON.parse(readFileSync(user, 'utf8')), { mcpServers: {} });
+});
+
 // ---------------------------------------------------------------------------------------------
 // Continue: a block file of Baton's own (.continue/mcpServers/baton.yaml), written whole.
 
@@ -1805,6 +1867,8 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['mimocode', []],
     ['mimocode', ['--global']],
     ['omp', []],
+    ['pi', []],
+    ['pi', ['--global']],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // Goose's config.yaml must exist (its own first run makes it): a minimal one, as `goose configure` leaves it.
   const goose = configFile('goose', { platform: process.platform, project: c.project }, { home: c.home, env: c.env });
@@ -1904,6 +1968,15 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
   assert.deepEqual(Object.keys(ompEntry).sort(), ['args', 'command', 'type']);
   assert.equal(ompEntry.type, 'stdio');
   assert.deepEqual((ompEntry.args as string[]).slice(1), ['--agent', 'omp'], 'the label matches the handoff label <user>/omp');
+  // pi: the project's .pi/mcp.json (plain JSON), and with --global the agent dir's mcp.json: { command, args }.
+  const piText = readFileSync(path.join(c.project, '.pi', 'mcp.json'), 'utf8');
+  assert.ok(!/\/\/|\/\*|,\s*[}\]]/.test(piText), 'no comments, no trailing commas');
+  const piEntry = (JSON.parse(piText) as { mcpServers: { baton: Record<string, unknown> } }).mcpServers.baton;
+  assert.deepEqual(Object.keys(piEntry).sort(), ['args', 'command']);
+  assert.deepEqual((piEntry.args as string[]).slice(1), ['--agent', 'pi'], 'the label matches the handoff label <user>/pi');
+  const piGlobal = (JSON.parse(readFileSync(path.join(c.home, '.pi', 'agent', 'mcp.json'), 'utf8')) as { mcpServers: { baton: { command: string; args: string[] } } }).mcpServers.baton;
+  assert.equal(piGlobal.command, process.execPath, 'pi global gets this Node (the sandbox PATH has no node)');
+  assert.deepEqual(piGlobal.args.slice(1), ['--agent', 'pi']);
   const copilot = (JSON.parse(readFileSync(path.join(c.home, '.copilot', 'mcp-config.json'), 'utf8')) as { mcpServers: { baton: { type: string; command: string; args: string[]; tools: string[] } } }).mcpServers.baton;
   assert.equal(copilot.type, 'local');
   assert.deepEqual(copilot.tools, ['*']);
@@ -1979,7 +2052,7 @@ test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --
 
 test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
   const c = cliSandbox();
-  const [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazonq, deepcode, mimocode, omp] = await Promise.all(['claude-code', 'codex', 'open-interpreter', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazonq, deepcode, mimocode, omp, pi] = await Promise.all(['claude-code', 'codex', 'open-interpreter', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp', 'pi'].map((client) => baton(c, ['mcp-config', '--client', client])));
   const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
   const args = (agent: string) => [mcp, '--agent', agent];
   // Byte for byte what mcp-config printed before --write existed.
@@ -2056,7 +2129,10 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.equal(omp.code, 0, omp.stderr);
   assert.deepEqual(JSON.parse(omp.stdout), { mcpServers: { baton: { type: 'stdio', command: 'node', args: args('omp') } } });
   assert.match(omp.stderr, /Merge this into "mcpServers" in .*\.omp[\\/]agent[\\/]mcp\.json .*plain JSON.*run this again with --write\. oh-my-pi answers in text: the gallery is a link\./);
-  for (const r of [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazonq, deepcode, mimocode, omp]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  assert.equal(pi.code, 0, pi.stderr);
+  assert.deepEqual(JSON.parse(pi.stdout), { mcpServers: { baton: { command: 'node', args: args('pi') } } });
+  assert.match(pi.stderr, /Merge this into "mcpServers" in .*\.pi[\\/]mcp\.json .*read only in a project you trust.*--write --global.*pi mcp add baton -- node .* --agent pi .*--write\. pi does not draw MCP Apps views: the tools answer in text, and the gallery is a link\./);
+  for (const r of [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazonq, deepcode, mimocode, omp, pi]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.deepEqual(readdirSync(c.project), []);
 });
 
