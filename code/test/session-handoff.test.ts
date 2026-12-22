@@ -25,6 +25,7 @@ import { crushRows, writeCrushDb } from './crush-fixtures.js';
 import { KIMI_ID, kimiStory, writeKimiSession } from './kimi-fixtures.js';
 import { CODEWHALE_ID, codewhaleDoc, codewhaleStory, writeCodewhaleSession } from './codewhale-fixtures.js';
 import { FREEHAND_ID, freehandStory, writeFreehandSession } from './freehand-fixtures.js';
+import { forgeRows, writeForgeDb } from './forge-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -50,7 +51,7 @@ const clients: Client[] = [];
 function homeEnv(home: string, user: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION'].includes(k)) env[k] = v;
+    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'FORGE_CONFIG', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION'].includes(k)) env[k] = v;
   }
   return {
     ...env,
@@ -1232,4 +1233,47 @@ test('Freehand on one machine, no hub: its session handed to Codex as freehand/f
   assert.equal(next.code, 0, next.stderr);
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f === 'AGENTS.md' || f.includes('.baton')), next.stdout);
 
+});
+
+test('Forge on one machine, no hub: its session handed to Codex as fay/forge with its plan and exit codes, and a Claude Code session handed to Forge as AGENTS.md kept out of git', { skip: sqliteWriter() === undefined ? 'no SQLite writer here' : false }, async () => {
+  const fay = path.join(dir, 'home-fay');
+  await mkdir(fay, { recursive: true });
+  const repo = await clone(fay, 'fay', 'app');
+  // Forge's one database for every workspace: ~/.forge/.forge.db (FORGE_CONFIG, or ~/forge if that folder exists); this person's HOME is the temp folder.
+  await writeForgeDb(path.join(fay, '.forge'), forgeRows(repo));
+
+  const sent = await baton(fay, 'fay', ['--user', 'fay', '--machine', 'f1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Forge session 2f4c5e6a \(2026-12-20 10:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /- `GREETING=' hi ' node test\.js` \(exit 1\)/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Forge\):\*\*\n\n- `node slow\.js`\n- `npm run dev`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by fay\/forge@f1 .*\| to: codex/);
+  for (const leak of [...LEAKS, 'LEAK-RENDERED', 'LEAK-PIPED', 'LEAK-TASK', 'LEAK-OTHER']) assert.ok(!sent.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked into the handoff`);
+  const codex = await baton(fay, 'fay', ['--user', 'fay', '--machine', 'f1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as fay\/codex@f1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Forge session/);
+  assert.match(codex.stdout, /\[in_progress\] run the linter/);
+  assert.match(codex.stdout, /- Should test\.js trim GREETING too\?/);
+  for (const leak of [...LEAKS, 'LEAK-RENDERED', 'LEAK-PIPED', 'LEAK-TASK', 'LEAK-OTHER']) assert.ok(!codex.stdout.includes(leak), `"${leak}" leaked into the brief`);
+
+  // And to Forge: a Claude Code session, as AGENTS.md at the top of the repository (Forge reads it with the git root's when a session starts).
+  await writeClaude(path.join(fay, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  const toForge = await baton(fay, 'fay', ['--user', 'fay', '--machine', 'f1', 'handoff', '--from-session', 'claude-code', '--to', 'forge', '--yes', '-m', 'Over to Forge.'], repo);
+  assert.equal(toForge.code, 0, toForge.stderr);
+  assert.match(toForge.stdout, /handoff\/main v2 .* by fay\/claude-code@f1 .*\| to: forge/);
+  const before = git(fay, 'fay', repo, 'status', '--porcelain');
+  const picked = await baton(fay, 'fay', ['--user', 'fay', '--machine', 'f1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as fay\/forge@f1/);
+  assert.match(picked.stdout, /Brief written to AGENTS\.md for Forge \([^)]*; listed in \.git\/info\/exclude, so never committed or handed on\)\./);
+  assert.match(picked.stdout, /Next: start a new Forge session \(forge\) in this repository/);
+  const md = await readFile(path.join(repo, 'AGENTS.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Forge\n/);
+  assert.match(md, /Handoff note from fay\/claude-code@f1:\n\n> Over to Forge\./);
+  assert.equal(git(fay, 'fay', repo, 'status', '--porcelain'), before, 'the brief is not a change git sees');
+  // The brief never travels: the next handoff's code state does not carry it.
+  const next = await baton(fay, 'fay', ['--user', 'fay', '--machine', 'f1', 'handoff', '--from-session', 'forge', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f === 'AGENTS.md'), next.stdout);
 });

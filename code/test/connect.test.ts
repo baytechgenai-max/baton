@@ -156,6 +156,12 @@ function fixture(client: Client, stale: boolean): { text: string; keep: string[]
         text: `{\n  "$schema": "https://charm.land/crush.json",\n  "options": { "debug": false },\n  "mcp": {\n    "other": { "type": "stdio", "command": "other-server", "args": ["--flag"], "timeout": 30 }${stale ? `,\n    "baton": { "type": "stdio", "command": "node", "args": [${old}] }` : ''}\n  }\n}\n`,
         keep: ['  "$schema": "https://charm.land/crush.json",', '  "options": { "debug": false },', '    "other": { "type": "stdio", "command": "other-server", "args": ["--flag"], "timeout": 30 }'],
       };
+    case 'forge':
+      // Forge's .mcp.json: plain JSON (serde_json; McpConfig denies other top-level fields), "mcpServers", stdio { command, args, timeout?, disable? }.
+      return {
+        text: `{\n  "mcpServers": {\n    "other": {\n      "command": "other-server",\n      "args": ["--flag"],\n      "timeout": 60,\n      "disable": false\n    }${stale ? `,\n    "baton": {\n      "command": "node",\n      "args": [${old}]\n    }` : ''}\n  }\n}\n`,
+        keep: ['      "command": "other-server",', '      "args": ["--flag"],', '      "timeout": 60,', '      "disable": false'],
+      };
     case 'kimi':
       // Kimi CLI's mcp.json as `kimi mcp add` writes it (json.dumps, indent 2, non-ASCII kept, no newline at the end): plain JSON.
       return {
@@ -386,6 +392,15 @@ test('the files are where each client reads them, inside the temporary HOME, APP
   assert.equal(configFile('freehand', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.freehand', 'config.json'));
   assert.equal(configFile('freehand', win, { home: 'C:\\Users\\u', env: { FREEHAND_HOME: 'D:\\f' } }), path.win32.join('D:\\f', 'config.json'));
   assert.equal(configFile('freehand', win, { home: 'C:\\Users\\u', env: { FREEHAND_HOME: 'f' } }), path.win32.join('C:\\p', 'f', 'config.json'));
+  // Forge: <base>/.mcp.json (its user scope): $FORGE_CONFIG (a path, relative from the project), else legacy ~/forge if it exists, else ~/.forge; one file for every project.
+  assert.equal(configFile('forge', mac, { home: '/h', env: {} }), path.posix.join('/h', '.forge', '.mcp.json'));
+  assert.equal(configFile('forge', linux, { home: '/h', env: { FORGE_CONFIG: '/fc' } }), path.posix.join('/fc', '.mcp.json'));
+  assert.equal(configFile('forge', linux, { home: '/h', env: { FORGE_CONFIG: 'rel/forge' } }), path.posix.join('/p', 'rel', 'forge', '.mcp.json'));
+  assert.equal(configFile('forge', mac, { home: '/h', env: { FORGE_CONFIG: '/fc', BATON_FORGE_DIR: '/bf' } }), path.posix.join('/bf', '.mcp.json'), 'Baton\'s own override wins');
+  assert.equal(configFile('forge', mac, { home: '/h', env: {}, global: true }), path.posix.join('/h', '.forge', '.mcp.json'), 'one file for every project');
+  assert.equal(configFile('forge', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.forge', '.mcp.json'));
+  assert.equal(configFile('forge', win, { home: 'C:\\Users\\u', env: { FORGE_CONFIG: 'D:\\forge' } }), path.win32.join('D:\\forge', '.mcp.json'));
+  assert.equal(configFile('forge', win, { home: 'C:\\Users\\u', env: { FORGE_CONFIG: 'rel' } }), path.win32.join('C:\\p', 'rel', '.mcp.json'));
   // Qwen Code: ~/.qwen/settings.json; QWEN_HOME replaces ~/.qwen itself (~ is the home folder, a relative one is from the project).
   assert.equal(configFile('qwen', mac, opts), path.posix.join('/h', '.qwen', 'settings.json'));
   assert.equal(configFile('qwen', linux, { ...opts, env: { QWEN_HOME: '/q' } }), path.posix.join('/q', 'settings.json'));
@@ -447,6 +462,8 @@ test('the entries: the printed server and agent; an absolute Node for the deskto
   assert.deepEqual(entryFor('codewhale', input), { command: 'node', args });
   // Freehand: { command, args } as `freehand mcp add` writes it; a terminal/web/desktop agent whose bash reaches servers, so `node`.
   assert.deepEqual(entryFor('freehand', input), { command: 'node', args });
+  // Forge: { command, args } (McpStdioServer's fields); a terminal agent, so `node`.
+  assert.deepEqual(entryFor('forge', input), { command: 'node', args });
   assert.deepEqual(entryFor('crush', { ...input, mcp: '/c/$HOME/co`de/mcp.js' }), { type: 'stdio', command: 'node', args: ['/c/\\$HOME/co\\`de/mcp.js', '--agent', 'x'] });
   assert.deepEqual(entryFor('opencode', input), { type: 'local', command: ['/n/bin/node', ...args], enabled: true });
   // Copilot CLI: its own type word, all tools, a terminal agent so `node` (its token is never in it).
@@ -1603,6 +1620,7 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['kimi', []],
     ['codewhale', []],
     ['freehand', []],
+    ['forge', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // Goose's config.yaml must exist (its own first run makes it): a minimal one, as `goose configure` leaves it.
   const goose = configFile('goose', { platform: process.platform, project: c.project }, { home: c.home, env: c.env });
@@ -1646,6 +1664,14 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
   const freehandEntry = (JSON.parse(freehandText) as { mcp_servers: { baton: Record<string, unknown> } }).mcp_servers.baton;
   assert.deepEqual(Object.keys(freehandEntry).sort(), ['args', 'command']);
   assert.deepEqual((freehandEntry.args as string[]).slice(1), ['--agent', 'freehand'], 'the label matches the handoff label <user>/freehand');
+  // Forge's one file, <home>/.forge/.mcp.json: plain JSON, { command, args }, nothing else at the top (McpConfig denies unknown fields).
+  const forgeText = readFileSync(path.join(c.home, '.forge', '.mcp.json'), 'utf8');
+  assert.ok(!/\/\/|\/\*|,\s*[}\]]/.test(forgeText), 'no comments, no trailing commas');
+  const forgeParsed = JSON.parse(forgeText) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(forgeParsed), ['mcpServers']);
+  const forgeEntry = (forgeParsed.mcpServers as { baton: Record<string, unknown> }).baton;
+  assert.deepEqual(Object.keys(forgeEntry).sort(), ['args', 'command']);
+  assert.deepEqual((forgeEntry.args as string[]).slice(1), ['--agent', 'forge'], 'the label matches the handoff label <user>/forge');
   const copilot = (JSON.parse(readFileSync(path.join(c.home, '.copilot', 'mcp-config.json'), 'utf8')) as { mcpServers: { baton: { type: string; command: string; args: string[]; tools: string[] } } }).mcpServers.baton;
   assert.equal(copilot.type, 'local');
   assert.deepEqual(copilot.tools, ['*']);
@@ -1721,7 +1747,7 @@ test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --
 
 test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
   const c = cliSandbox();
-  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale, freehand] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale, freehand, forge] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge'].map((client) => baton(c, ['mcp-config', '--client', client])));
   const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
   const args = (agent: string) => [mcp, '--agent', agent];
   // Byte for byte what mcp-config printed before --write existed.
@@ -1768,11 +1794,13 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.equal(codewhale.code, 0, codewhale.stderr);
   assert.deepEqual(JSON.parse(codewhale.stdout), { servers: { baton: { command: 'node', args: args('codewhale') } } });
   assert.match(codewhale.stderr, /Merge this into "servers" in .*\.codewhale[\\/]mcp\.json .*"mcpServers" is also read, use only one of the two keys\), or run this again with --write\. Codewhale Desktop and codewhale web render MCP Apps views/);
-  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.equal(freehand.code, 0, freehand.stderr);
   assert.deepEqual(JSON.parse(freehand.stdout), { mcp_servers: { baton: { command: 'node', args: args('freehand') } } });
   assert.match(freehand.stderr, /Merge this into "mcp_servers" in .*\.freehand[\\/]config\.json .*plain JSON.*freehand mcp add baton -- node .* --agent freehand; or run this again with --write\. Freehand answers in text: the gallery is a link\./);
-  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, freehand]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  assert.equal(forge.code, 0, forge.stderr);
+  assert.deepEqual(JSON.parse(forge.stdout), { mcpServers: { baton: { command: 'node', args: args('forge') } } });
+  assert.match(forge.stderr, /Merge this into "mcpServers" in .*\.forge[\\/]\.mcp\.json .*plain JSON.*forge mcp import .*--scope user; or run this again with --write\. Forge answers in text: the gallery is a link\./);
+  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale, freehand, forge]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.deepEqual(readdirSync(c.project), []);
 });
 
@@ -1886,4 +1914,30 @@ test('the CLI: claude-code --global runs the claude on PATH (a fake script here)
   const removed = await baton(c, ['mcp-config', '--client', 'claude-code', '--global', '--remove', '--yes']);
   assert.equal(removed.code, 0, removed.stdout + removed.stderr);
   assert.deepEqual(JSON.parse(readFileSync(path.join(c.home, '.claude.json'), 'utf8')), { mcpServers: {} });
+});
+
+test('forge: the user\'s timeout and disable on the baton entry are kept when the entry is updated, and the file stays as Forge reads it', async () => {
+  const s = sandbox('forge');
+  const file = fileOf(s, 'forge');
+  assert.equal(file, path.join(s.home, '.forge', '.mcp.json'));
+  put(
+    file,
+    `{\n  "mcpServers": {\n    "baton": {\n      "command": "node",\n      "args": [\n        "/old/place/code/dist/mcp.js",\n        "--agent",\n        "old"\n      ],\n      "timeout": 120,\n      "disable": true\n    },\n    "other": {\n      "url": "https://example.invalid/mcp"\n    }\n  }\n}\n`,
+  );
+  const { code, out } = await run(s, 'forge', 'write');
+  assert.equal(code, 0, out);
+  assert.match(out, /^Update the baton entry/m);
+  const written = JSON.parse(readFileSync(file, 'utf8')) as { mcpServers: Record<string, Record<string, unknown>> };
+  assert.deepEqual(Object.keys(written.mcpServers).sort(), ['baton', 'other']);
+  assert.deepEqual(written.mcpServers.other, { url: 'https://example.invalid/mcp' });
+  const baton = written.mcpServers.baton!;
+  assert.equal(baton.timeout, 120, 'the user\'s timeout kept');
+  assert.equal(baton.disable, true, 'the user\'s disable kept');
+  assert.deepEqual(baton.args, entryFor('forge', s.input).args);
+  // Rewritten: the same entry now (timeout and disable are the user's, not a difference).
+  assert.match((await run(s, 'forge', 'write')).out, /already has this baton entry .*nothing to change/m);
+  // --global: one file for every project.
+  const g = await run(s, 'forge', 'write', { global: true });
+  assert.equal(g.code, 1);
+  assert.match(g.out, /--global is for .*Forge has one config file for every project\. Nothing changed\./);
 });

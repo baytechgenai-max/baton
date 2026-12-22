@@ -914,3 +914,62 @@ export async function writeFreehandSession(freehandHome, cwd) {
   await writeFile(path.join(dir, 'log', 'journal.jsonl'), JSON.stringify({ ts: Date.now() / 1000, turn: 1, kind: 'assistant' }) + '\n');
   return file;
 }
+
+/**
+ * A short Forge session for `cwd` under `baseDir` (BATON_FORGE_DIR here, standing in for ~/.forge; Forge keeps one
+ * `.forge.db` for every workspace, each conversation a row with a hash of the folder it ran in), as Forge v2.14.0
+ * writes it (see code/test/forge-fixtures.ts): `context` JSON whose messages are `{ text }` or `{ tool }`, tool
+ * results Forge's element text. A to-do list (todo_write, sent as changes), a write of NOTES.md, a patch of greet.js,
+ * two runs of test.js (one fails with exit 1), and a question in the last message.
+ */
+export async function writeForgeSession(baseDir, cwd) {
+  const write = sqliteWriter();
+  if (!write) return undefined;
+  const { forgeWorkspaceId } = await import(new URL('../code/dist/forge-session.js', import.meta.url).href);
+  const id = '2f4c5e6a-1b2d-4c3e-8f9a-0b1c2d3e4f5a';
+  const el = (name, attrs, body = '') => {
+    const keys = Object.keys(attrs);
+    if (keys.length === 0) return `<${name}>${body}</${name}>`;
+    return `<${name}\n${keys.map((k) => `  ${k}="${attrs[k]}"`).join('\n')}\n>${body ? `\n${body}` : ''}\n</${name}>`;
+  };
+  const cd = (t) => `<![CDATA[${t}]]>`;
+  const shellOut = (command, exit, out = 'ok') => el('shell_output', { command, shell: '/bin/sh', exit_code: exit }, el('stdout', { total_lines: 1 }, cd(out)));
+  const todo = (content, status) => ({ content, status });
+  let n = 0;
+  const call = (name, args) => { n += 1; return { name, call_id: `c${n}`, arguments: args }; };
+  const text = (role, content, extra = {}) => ({ message: { text: { role, content, ...extra } } });
+  const tool = (name, call_id, content, isError = false) => ({ message: { tool: { name, call_id, output: { is_error: isError, values: [{ text: content }] } } } });
+  const t1 = call('todo_write', { todos: [todo('trim GREETING in greet.js', 'in_progress'), todo('make test.js pass with spaces', 'pending')] });
+  const t2 = call('write', { file_path: path.join(cwd, 'NOTES.md'), content: 'notes\n', overwrite: false });
+  const t3 = call('patch', { file_path: path.join(cwd, 'greet.js'), old_string: 'process.env.GREETING', new_string: 'process.env.GREETING?.trim()' });
+  const t4 = call('shell', { command: 'GREETING=hi node test.js' });
+  const t5 = call('shell', { command: "GREETING=' hi ' node test.js" });
+  const t6 = call('todo_write', { todos: [todo('trim GREETING in greet.js', 'completed'), todo('make test.js pass with spaces', 'in_progress')] });
+  const messages = [
+    text('User', 'Make greet() ignore spaces around GREETING.', { raw_content: { Text: 'Make greet() ignore spaces around GREETING.' } }),
+    text('Assistant', 'I will set the list and edit greet.js.', { tool_calls: [t1, t2, t3] }),
+    tool('todo_write', t1.call_id, el('todos_updated', { changes: 2 })),
+    tool('write', t2.call_id, el('file_created', { path: path.join(cwd, 'NOTES.md'), total_lines: 1 })),
+    tool('patch', t3.call_id, el('file_diff', { path: path.join(cwd, 'greet.js'), total_lines: 2 }, cd('@@ -1 +1 @@\n-process.env.GREETING\n+process.env.GREETING?.trim()'))),
+    text('Assistant', '', { tool_calls: [t4, t5] }),
+    tool('shell', t4.call_id, shellOut('GREETING=hi node test.js', 0)),
+    tool('shell', t5.call_id, shellOut("GREETING=' hi ' node test.js", 1, 'expected hi')),
+    text('Assistant', '', { tool_calls: [t6] }),
+    tool('todo_write', t6.call_id, el('todos_updated', { changes: 1 })),
+    text('Assistant', 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?'),
+  ];
+  const ctx = JSON.stringify({ conversation_id: id, messages });
+  const ws = BigInt.asIntN(64, forgeWorkspaceId(cwd, process.platform)).toString();
+  const q = (v) => `'${String(v).replaceAll("'", "''")}'`;
+  const ts = new Date().toISOString().replace('T', ' ').replace('Z', '').slice(0, 23);
+  await mkdir(baseDir, { recursive: true });
+  const db = path.join(baseDir, '.forge.db');
+  write(
+    db,
+    [
+      'CREATE TABLE conversations (conversation_id TEXT PRIMARY KEY NOT NULL, title TEXT, workspace_id BIGINT NOT NULL, context TEXT, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP, metrics TEXT);',
+      `INSERT INTO conversations (conversation_id, title, workspace_id, context, created_at, updated_at) VALUES (${q(id)}, ${q('GREETING in greet.js')}, ${ws}, ${q(ctx)}, ${q(ts)}, ${q(ts)});`,
+    ].join('\n'),
+  );
+  return db;
+}

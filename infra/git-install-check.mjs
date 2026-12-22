@@ -72,6 +72,7 @@ const env = {
   BATON_KIMI_DIR: path.join(scratch, 'kimi'),
   BATON_CODEWHALE_DIR: path.join(scratch, 'codewhale'),
   BATON_FREEHAND_DIR: path.join(scratch, 'freehand'),
+  BATON_FORGE_DIR: path.join(scratch, 'forge'),
   GIT_CONFIG_GLOBAL: path.join(scratch, 'gitconfig'),
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'You',

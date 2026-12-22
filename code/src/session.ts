@@ -18,6 +18,7 @@ import { crushDatabaseFile, findCrushSessions, newestCrushInDb, readCrushSession
 import { findKimiSessions, kimiSessionAt, kimiWireFile, parseKimiSession, readKimiSession } from './kimi-session.js';
 import { codewhaleSessionFile, findCodewhaleSessions, parseCodewhaleSession, readCodewhaleSession } from './codewhale-session.js';
 import { findFreehandSessions, freehandTranscriptFile, parseFreehandSession, readFreehandSession } from './freehand-session.js';
+import { findForgeSessions, forgeDatabaseFile, newestForgeInDb, readForgeSession } from './forge-session.js';
 
 /**
  * Reading a coding agent's own session record, for a handoff brief.
@@ -77,11 +78,11 @@ import { findFreehandSessions, freehandTranscriptFile, parseFreehandSession, rea
  * and its older one-object `.json` files (as listed at {@link GeminiSession}).
  */
 
-export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'cline' | 'aider' | 'roo' | 'kilo' | 'zed' | 'vscode' | 'goose' | 'continue' | 'qwen' | 'crush' | 'kimi' | 'codewhale' | 'freehand';
+export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'cline' | 'aider' | 'roo' | 'kilo' | 'zed' | 'vscode' | 'goose' | 'continue' | 'qwen' | 'crush' | 'kimi' | 'codewhale' | 'freehand' | 'forge';
 
-export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini', 'opencode', 'copilot', 'cline', 'aider', 'roo', 'kilo', 'zed', 'vscode', 'goose', 'continue', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand'];
+export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini', 'opencode', 'copilot', 'cline', 'aider', 'roo', 'kilo', 'zed', 'vscode', 'goose', 'continue', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge'];
 
-export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI', cline: 'Cline', aider: 'Aider', roo: 'Roo Code', kilo: 'Kilo Code', zed: 'Zed', vscode: 'Copilot Chat in VS Code', goose: 'Goose', continue: 'Continue', qwen: 'Qwen Code', crush: 'Crush', kimi: 'Kimi CLI', codewhale: 'Codewhale', freehand: 'Freehand' };
+export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI', cline: 'Cline', aider: 'Aider', roo: 'Roo Code', kilo: 'Kilo Code', zed: 'Zed', vscode: 'Copilot Chat in VS Code', goose: 'Goose', continue: 'Continue', qwen: 'Qwen Code', crush: 'Crush', kimi: 'Kimi CLI', codewhale: 'Codewhale', freehand: 'Freehand', forge: 'Forge' };
 
 export type StepStatus = 'pending' | 'in_progress' | 'completed';
 
@@ -1151,6 +1152,7 @@ export function parseSession(agent: SessionAgent, text: string, cwd?: string): S
   if (agent === 'codewhale') return parseCodewhaleSession(text, cwd);
   // Freehand: the text is one session's transcript.json.
   if (agent === 'freehand') return parseFreehandSession(text, cwd);
+  if (agent === 'forge') throw new Error('A Forge session is rows of its .forge.db, not one file of text: read it with readSession.');
   if (agent === 'copilot') return parseCopilotSession(text, cwd);
   // Cline: the text is the task's api_conversation_history.json (its ui_messages.json, with times, is read by readSession).
   if (agent === 'cline') return parseClineSession(text, cwd);
@@ -1514,8 +1516,11 @@ export async function findSessions(root: string | string[], env: NodeJS.ProcessE
   found.push(...(await findCodewhaleSessions(roots, env)));
   // Freehand: <home>/sessions/<id>/transcript.json (~/.freehand, FREEHAND_HOME), each session.json naming its folder.
   found.push(...(await findFreehandSessions(roots, env)));
+  // Forge: <base>/.forge.db (~/.forge, FORGE_CONFIG or legacy ~/forge), conversations of the folders whose Forge workspace hash is this checkout's.
+  const forge = await findForgeSessions(roots, env);
+  found.push(...forge.sessions);
   const list: SessionList = found.sort((a, b) => b.modified - a.modified);
-  const why = { opencode: opencode.unreadable, cline: cline.unreadable, kilo: kilo.unreadable, zed: zed.unreadable, goose: goose.unreadable, crush: crush.unreadable };
+  const why = { opencode: opencode.unreadable, cline: cline.unreadable, kilo: kilo.unreadable, zed: zed.unreadable, goose: goose.unreadable, crush: crush.unreadable, forge: forge.unreadable };
   const by = Object.entries(why).filter((e): e is [SessionAgent, string] => !!e[1]);
   if (by.length > 0) {
     list.unreadable = by.map(([, text]) => text).join(' ');
@@ -1550,6 +1555,16 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
     if (!(await crushDatabaseFile(file))) throw new Error(`${file} is not Crush's database (a SQLite file named crush.db).`);
     const newest = await newestCrushInDb(file, root).catch(() => undefined);
     if (!newest) throw new Error(`${file} has no Crush session with messages.`);
+    return newest;
+  }
+  if (path.basename(w) === '.forge.db') {
+    // Forge's database (one for every workspace): its newest session for this folder is read.
+    const file = path.resolve(w);
+    const info = await fs.stat(file).catch(() => null);
+    if (!info?.isFile()) throw new Error(`Session file not found: ${file}`);
+    if (!(await forgeDatabaseFile(file))) throw new Error(`${file} is not Forge's database (a SQLite file named .forge.db).`);
+    const newest = await newestForgeInDb(file, root).catch(() => undefined);
+    if (!newest) throw new Error(`${file} has no Forge session with messages.`);
     return newest;
   }
   if (path.basename(w) === 'threads.db') {
@@ -1624,8 +1639,8 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
     const why = agent ? sessions.unreadableBy?.[agent] : sessions.unreadable;
     const unreadable = why ? ` ${why}` : '';
     throw new Error(
-      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale or Freehand'} session found for ${path.basename(root)}.${unreadable} ` +
-        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode, the Cline task folders (VS Code globalStorage/saoudrizwan.claude-dev, ~/.cline/data), the Roo Code and Kilo Code ones (globalStorage/rooveterinaryinc.roo-cline, kilocode.kilo-code), Kilo 7 in ~/.local/share/kilo, the threads/threads.db of Zed, the chatSessions folders in the workspaceStorage of VS Code (Code, Insiders, VSCodium), the sessions/sessions.db of Goose (~/.local/share/goose), ~/.continue/sessions, ~/.qwen/projects (Qwen Code), the .crush/crush.db of Crush (or the data dir its projects.json lists), ~/.kimi/sessions (Kimi CLI), ~/.codewhale/sessions (Codewhale), ~/.freehand/sessions (Freehand) and the repository .aider.chat.history.md (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME / BATON_CLINE_DIR / BATON_ROO_DIR / BATON_KILO_DIR / BATON_ZED_DIR / BATON_VSCODE_DIR / BATON_GOOSE_DIR / GOOSE_PATH_ROOT / CONTINUE_GLOBAL_DIR / QWEN_HOME / QWEN_RUNTIME_DIR / BATON_QWEN_DIR / CRUSH_DATA_DIR / CRUSH_GLOBAL_DATA / BATON_CRUSH_DIR / KIMI_SHARE_DIR / BATON_KIMI_DIR / CODEWHALE_HOME / BATON_CODEWHALE_DIR / FREEHAND_HOME / BATON_FREEHAND_DIR / AIDER_CHAT_HISTORY_FILE); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, a Gemini CLI .json one, a Cline, Roo Code or Kilo Code task api_conversation_history.json, an Aider .aider.chat.history.md, the threads.db of Zed, a VS Code chatSessions .jsonl or .json file, the sessions.db of Goose, a Continue ~/.continue/sessions/<id>.json, a Qwen Code ~/.qwen/projects/<folder>/chats/<id>.jsonl, the crush.db of Crush, a Kimi CLI ~/.kimi/sessions/<folder>/<id>/wire.jsonl, a Codewhale ~/.codewhale/sessions/<id>.json, or a Freehand ~/.freehand/sessions/<id>/transcript.json.',
+      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand or Forge'} session found for ${path.basename(root)}.${unreadable} ` +
+        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode, the Cline task folders (VS Code globalStorage/saoudrizwan.claude-dev, ~/.cline/data), the Roo Code and Kilo Code ones (globalStorage/rooveterinaryinc.roo-cline, kilocode.kilo-code), Kilo 7 in ~/.local/share/kilo, the threads/threads.db of Zed, the chatSessions folders in the workspaceStorage of VS Code (Code, Insiders, VSCodium), the sessions/sessions.db of Goose (~/.local/share/goose), ~/.continue/sessions, ~/.qwen/projects (Qwen Code), the .crush/crush.db of Crush (or the data dir its projects.json lists), ~/.kimi/sessions (Kimi CLI), ~/.codewhale/sessions (Codewhale), ~/.freehand/sessions (Freehand), ~/.forge/.forge.db (Forge; FORGE_CONFIG or the legacy ~/forge moves it) and the repository .aider.chat.history.md (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME / BATON_CLINE_DIR / BATON_ROO_DIR / BATON_KILO_DIR / BATON_ZED_DIR / BATON_VSCODE_DIR / BATON_GOOSE_DIR / GOOSE_PATH_ROOT / CONTINUE_GLOBAL_DIR / QWEN_HOME / QWEN_RUNTIME_DIR / BATON_QWEN_DIR / CRUSH_DATA_DIR / CRUSH_GLOBAL_DATA / BATON_CRUSH_DIR / KIMI_SHARE_DIR / BATON_KIMI_DIR / CODEWHALE_HOME / BATON_CODEWHALE_DIR / FREEHAND_HOME / BATON_FREEHAND_DIR / FORGE_CONFIG / BATON_FORGE_DIR / AIDER_CHAT_HISTORY_FILE); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, a Gemini CLI .json one, a Cline, Roo Code or Kilo Code task api_conversation_history.json, an Aider .aider.chat.history.md, the threads.db of Zed, a VS Code chatSessions .jsonl or .json file, the sessions.db of Goose, a Continue ~/.continue/sessions/<id>.json, a Qwen Code ~/.qwen/projects/<folder>/chats/<id>.jsonl, the crush.db of Crush, a Kimi CLI ~/.kimi/sessions/<folder>/<id>/wire.jsonl, a Codewhale ~/.codewhale/sessions/<id>.json, a Freehand ~/.freehand/sessions/<id>/transcript.json, or the .forge.db of Forge.',
     );
   }
   if (w === 'latest' || agent) return pool[0]!;
@@ -1650,6 +1665,7 @@ export async function readSession(session: SessionFile, env: NodeJS.ProcessEnv =
   if (session.agent === 'kimi') return readKimiSession(session);
   if (session.agent === 'codewhale') return readCodewhaleSession(session);
   if (session.agent === 'freehand') return readFreehandSession(session);
+  if (session.agent === 'forge') return readForgeSession(session, env);
   if (session.agent === 'copilot') return readCopilotSession(session, env);
   if (session.agent === 'cline') return readClineSession(session);
   if (session.agent === 'aider') return readAiderSession(session);

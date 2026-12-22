@@ -98,6 +98,7 @@ try {
   BATON_KIMI_DIR: path.join(sandbox, 'kimi'),
   BATON_CODEWHALE_DIR: path.join(sandbox, 'codewhale'),
   BATON_FREEHAND_DIR: path.join(sandbox, 'freehand'),
+  BATON_FORGE_DIR: path.join(sandbox, 'forge'),
     GIT_CONFIG_GLOBAL: path.join(sandbox, 'gitconfig'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'alice',

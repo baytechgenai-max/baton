@@ -276,6 +276,16 @@
  *   env? }` for stdio. Codewhale Desktop and `codewhale web` render SEP-1865 MCP Apps views (`ui://`, `_meta.ui`) in a
  *   sandboxed host; the terminal TUI does not (docs/MCP.md, v0.10.5). The agent label is `codewhale`, the name a handoff
  *   `--to codewhale` is addressed to (and `<user>/codewhale` in the roster).
+ * - Forge (Tailcall's `forge`; tailcallhq/forgecode, once antinomyhq/forge), as read in its source at tag v2.14.0 (6ab58df);
+ *   Forge was not run here. Its one MCP file is `<base>/.mcp.json` (`Environment::mcp_user_config`, user scope;
+ *   `Environment::mcp_local_config` is a project's `.mcp.json`, left alone): `<base>` is `$FORGE_CONFIG` (a path),
+ *   else `~/forge` when that folder exists (legacy), else `~/.forge` (`ConfigReader::resolve_base_path`). Top-level
+ *   `mcpServers` (`McpConfig`), entries stdio `{ command, args, env?, timeout?, disable? }` or remote `{ url, headers? }`
+ *   (`McpStdioServer` / `McpHttpServer`; `forge mcp import <json> --scope user` writes the same file). The file is read
+ *   with `serde_json` and `McpConfig` denies unknown fields: plain JSON, no comments, nothing else at the top. A
+ *   user's `timeout` and `disable` on the entry are kept. Forge's terminal draws no MCP Apps views (its MCP client
+ *   never reads a `ui://` resource): the tools answer in text and the gallery is a link. Its MCP client is `forge`;
+ *   the agent label is `forge`, the name a handoff `--to forge` is addressed to (and `<user>/forge` in the roster).
  *
  * The desktop apps (Claude Desktop, VS Code, Cursor) get this Node by its absolute path, since an
  * app started from the Dock or Start menu may not see the shell's PATH; the terminal agents get
@@ -286,7 +296,7 @@ import path from 'node:path';
 import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goose-yaml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -308,6 +318,7 @@ export const CLIENT_NAMES: Record<Client, string> = {
   kimi: 'Kimi CLI',
   codewhale: 'Codewhale',
   freehand: 'Freehand',
+  forge: 'Forge',
 };
 /** Clients with a second, user-wide file (`--global`). */
 export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue'];
@@ -378,6 +389,8 @@ export const KILO_KEEP = ['timeout'] as const;
 export const ZED_KEEP = ['enabled', 'remote', 'timeout'] as const;
 /** Goose's entry keys that are the user's (goose-yaml.ts). */
 export { GOOSE_KEEP };
+/** Forge's `timeout` and `disable` on the entry are the user's (McpStdioServer). */
+export const FORGE_KEEP = ['timeout', 'disable'] as const;
 
 /** The file VS Code's entry goes in: its own `.vscode/mcp.json` (its docs: deprecated, removed February 2027) or the project's `.mcp.json`. */
 export type VscodeFile = 'vscode' | 'root';
@@ -628,6 +641,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'freehand':
       // One file for every project (Freehand's home): --global is not taken.
       return p.join(freehandConfigDir(p, home, input.project, env), 'config.json');
+    case 'forge':
+      // One file for every project (Forge's user scope, <base>/.mcp.json): --global is not taken.
+      return p.join(forgeConfigDir(p, home, input.project, env), '.mcp.json');
   }
 }
 
@@ -703,6 +719,27 @@ export function freehandConfigDir(p: path.PlatformPath, home: string, project: s
   return env.FREEHAND_HOME ? p.resolve(project, env.FREEHAND_HOME) : p.join(home, '.freehand');
 }
 
+/**
+ * Forge's base folder (`ConfigReader::resolve_base_path`, crates/forge_config/src/reader.rs): `$FORGE_CONFIG` as given (a
+ * relative path from where Forge starts, here the project), else `~/forge` when that folder exists (Forge's legacy
+ * location), else `~/.forge`. `.mcp.json` there is Forge's user-scope MCP file; `BATON_FORGE_DIR` (Baton's own, for
+ * tests) replaces it.
+ */
+export function forgeConfigDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>, exists: (folder: string) => boolean = isDir): string {
+  if (env.BATON_FORGE_DIR) return p.resolve(project, env.BATON_FORGE_DIR);
+  if (env.FORGE_CONFIG && env.FORGE_CONFIG.trim() !== '') return p.resolve(project, env.FORGE_CONFIG);
+  const legacy = p.join(home, 'forge');
+  return exists(legacy) ? legacy : p.join(home, '.forge');
+}
+
+function isDir(folder: string): boolean {
+  try {
+    return fs.statSync(folder).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /** A config file that does not parse, or holds the entry in a form this does not edit. */
 export class ConfigError extends Error {}
 
@@ -733,7 +770,7 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
     comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'copilot' || client === 'zed',
     trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed',
     entry: entryFor(client, input),
-    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : {}),
+    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : client === 'forge' ? { keep: FORGE_KEEP } : {}),
   };
 }
 
@@ -1785,6 +1822,12 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `Freehand reads it when it starts: start a new Freehand session (freehand, or its desktop app: a session already running keeps its tools); \`freehand mcp\` lists ${SERVER_NAME}. Its bash tool reaches an MCP server through \`freehand mcp tools ${SERVER_NAME}\` and \`freehand mcp call ${SERVER_NAME} <tool> '<json>'\`.`,
         "Freehand draws no MCP Apps views (its terminal, web and desktop interfaces, ACP), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
       ].join('\n');
+    case 'forge':
+      return [
+        "That is Forge's user MCP file: it applies to every project (Baton is not tied to one). A project's own .mcp.json, if it names baton, wins over it there.",
+        `Forge reads it when it starts: start forge again (any folder: the server starts in the folder Forge runs in); \`forge mcp list\` lists ${SERVER_NAME}, /mcp shows it in a session.`,
+        "Forge draws no MCP Apps views, so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
+      ].join('\n');
     case 'kimi':
       return [
         "That is Kimi CLI's MCP file: it applies to every project (Baton is not tied to one).",
@@ -1816,7 +1859,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codewhale' || client === 'freehand' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codewhale' || client === 'freehand' || client === 'forge' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {

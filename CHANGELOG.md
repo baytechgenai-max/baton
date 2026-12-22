@@ -81,6 +81,20 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   a folder you trust), else `.baton/handoff.md`, kept out of git. `baton mcp-config --client freehand [--write|--remove]` edits
   `~/.freehand/config.json` (`$FREEHAND_HOME/config.json`), `"mcp_servers"` `{ command, args }`, plain JSON, other settings kept.
   Freehand draws no MCP Apps views.
+- Forge, both ways: `baton handoff --from-session` also reads Forge's sessions (one SQLite database for every workspace,
+  `~/.forge/.forge.db`; `$FORGE_CONFIG` moves its folder, or the legacy `~/forge` when that folder exists, `BATON_FORGE_DIR`
+  replacing them; a conversation is a row whose `context` JSON holds the messages and whose `workspace_id` is Rust's hash
+  (`Hash for Path` under `DefaultHasher`) of the folder it ran in, so Baton reads the conversations of this checkout's
+  folder, as given and its real path; conversations the `task` tool started are not listed; source tailcallhq/forgecode
+  v2.14.0, 6ab58df, Forge not run): prompts from `raw_content` (a `:command` kept as `:name args`, not Forge's summary,
+  reminders or piped input), the `todo_write` changes applied by content as the plan, files from `write` / `patch` /
+  `multi_patch` / `remove` / `undo` / `plan` once not an error, commands with `shell`'s `exit_code` from its
+  `<shell_output>` (a result without one, or no result, "outcome not recorded by Forge"; a `<permission_denied>` or an
+  error result left out), unanswered `followup` calls and a last question. Published as `<user>/forge`. `baton resume
+  --agent forge` writes the brief to `AGENTS.md` at the top of the repository, read with the git root's when a Forge
+  session starts (`.baton/handoff.md` when the repository has its own), kept out of git. `baton mcp-config --client forge
+  [--write|--remove]` edits `~/.forge/.mcp.json` (`$FORGE_CONFIG/.mcp.json`), `"mcpServers"` `{ command, args }`, plain
+  JSON. Forge draws no MCP Apps views.
 - Briefs after a stranger's QA: files a session's successful shell commands wrote (`sed -i`, `perl -i`, `> file`, `tee`, `touch`, `cp` / `mv` targets, `rm`; read from the command line) are listed as "changed by a command", and other uncommitted files in the working tree apart as not traced to the session (`files_untraced`); the preview's heading states the session's own times, as the brief does (not when its file was last written); without `--yes` and without a terminal, the brief is also kept in `.git/baton/review.md` to read; `baton resume` run by a person adds one line saying how to give the AGENTS.md / CLAUDE.md block to the agent.
 - An Agent Skill (`skills/baton/SKILL.md`).
 

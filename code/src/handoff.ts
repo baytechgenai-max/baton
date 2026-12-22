@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, FREEHAND_CONTEXT, FREEHAND_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, FORGE_CONTEXT, FORGE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import { freehandHomeDir } from './freehand-session.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
@@ -318,7 +318,8 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * --agent kimi` names it. Codewhale sets `CODEWHALE_AGENT_PROJECT` (the workspace) in every shell its shell tool starts, and
  * `CODEWHALE_AGENT_POSTURE`, `CODEWHALE_AGENT_THREAD_ID`, `CODEWHALE_AGENT_TURN_ID`, `CODEWHALE_AGENT_TOOL_CALL_ID`
  * with it (v0.10.5 `tools/shell.rs` `insert_agent_mark_env`). Freehand sets `FREEHAND_SESSION` (the session folder) for the
- * commands its bash tool runs (commit e8dfbed `runtime/agent.py` `tool_bash`): that names it.
+ * commands its bash tool runs (commit e8dfbed `runtime/agent.py` `tool_bash`): that names it. Forge sets nothing of its own in its shells either
+ * (v2.14.0 `crates/forge_infra/src/executor.rs` adds only colour variables): `baton resume --agent forge` names it.
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
@@ -378,6 +379,11 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // one resumed with -c or --resume keeps the first message it began with (e8dfbed `session.py` `context_block`, `control.py` `fresh`).
     if (callingAgent(env) === 'freehand') return `The brief is in Freehand's context files now (${FREEHAND_CONTEXT}, or the file named above): Freehand reads them into the first message of a new session, so read the file now, or start a new session in this folder.`;
     return `Next: start a new Freehand session (freehand) in this repository, in a folder you trust (Freehand loads project AGENTS.md files only there; a session resumed with -c or --resume keeps the first message it began with): when the line above says ${FREEHAND_CONTEXT}, the new session has the brief with its AGENTS.md files. Otherwise tell Freehand "read ${FREEHAND_FALLBACK}" in your first message. Inside a Freehand session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
+  }
+  if (format === 'forge') {
+    // Forge reads the AGENTS.md files once, when its custom-instructions service is first asked (v2.14.0 instructions.rs,
+    // a OnceCell): a session already running keeps what it began with. Forge sets no variable that tells it ran this.
+    return `Next: start a new Forge session (forge) in this repository (its AGENTS.md files are read once, when the session first asks for them, so start a new session): when the line above says ${FORGE_CONTEXT}, the new session has the brief with its AGENTS.md files. Otherwise tell Forge "read ${FORGE_FALLBACK}" in your first message. Inside a Forge session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
   }
   if (format === 'opencode') {
     if (callingAgent(env) === 'opencode') return 'The brief is in OpenCode\'s instructions now: AGENTS.md is read again with your next message; a file named in opencode.json is read once OpenCode starts again.';
@@ -1271,6 +1277,43 @@ export async function writeFreehandContext(repoDir: string, text: string, env: N
     return { file, via: 'file', excluded: await excludeFromGit(repo, FREEHAND_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${FREEHAND_CONTEXT} (or a fallback instruction file) that Baton did not write (or git tracks it) and a ${FREEHAND_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
+}
+
+export interface ForgeContextResult {
+  /** The file the brief is in ({@link FORGE_CONTEXT}, or {@link FORGE_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** `agents`: `AGENTS.md` at the top of the repository, read into the system prompt when a session starts; `file`: a plain file Forge is told to read. */
+  via: 'agents' | 'file';
+}
+
+/**
+ * Write the brief, in the Forge format, where Forge reads project instructions, and keep it out of git (`info/exclude`,
+ * as for the other agents). Forge (v2.14.0 `crates/forge_services/src/instructions.rs`, `ForgeCustomInstructionsService`)
+ * puts the contents of the AGENTS.md it finds — its global one in its base folder (`~/.forge/AGENTS.md`), the git
+ * root's `AGENTS.md` and `AGENTS.md` in the folder it starts in — in the system prompt, read once when first asked:
+ * - no `AGENTS.md` at the top of the checkout (none, or one Baton wrote: {@link HANDOFF_MARK} in its first lines): the
+ *   brief is that file, read by every Forge session started in the repository or a folder inside it;
+ * - the repository's own: {@link FORGE_FALLBACK}, a plain file; the caller says how to have Forge read it.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the
+ * brief is printed).
+ */
+export async function writeForgeContext(repoDir: string, text: string): Promise<ForgeContextResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for Forge (never committed)';
+  for (const [rel, via] of [[FORGE_CONTEXT, 'agents'], [FORGE_FALLBACK, 'file']] as const) {
+    const existing = await readFile(path.join(repo, ...rel.split('/')), 'utf8').catch(() => undefined);
+    if (existing !== undefined && !ours(existing)) continue;
+    if (await tracked(repo, rel)) continue;
+    const file = path.join(repo, ...rel.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via, excluded: await excludeFromGit(repo, rel, why) };
+  }
+  throw new Error(`This repository has an ${FORGE_CONTEXT} that Baton did not write (or git tracks it) and a ${FORGE_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface AiderHandoffResult {
