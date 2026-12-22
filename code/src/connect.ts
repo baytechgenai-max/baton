@@ -1029,15 +1029,24 @@ export function janusConfigDir(p: path.PlatformPath, home: string, project: stri
   return p.join(home, '.janus', 'agent');
 }
 
+/** Reasonix's `ExpandVars` (`internal/contract/config/expand.go`): `${VAR}` and `${VAR:-default}`; unset with no default is ''. */
+function expandReasonixVars(value: string, env: Record<string, string | undefined>): string {
+  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g, (_all, name: string, def: string | undefined) => {
+    const v = env[name];
+    return v !== undefined && v !== '' ? v : (def ?? '');
+  });
+}
+
 /**
  * Reasonix's home (`internal/contract/config/storage_roots.go` `defaultHomeDir`, `REASONIX_HOME`): `$BATON_REASONIX_DIR`
- * (Baton's own), else `$REASONIX_HOME` (`~` expanded; a relative one from the project), else `~/.reasonix` on macOS and
- * Linux, `%APPDATA%\reasonix` on Windows (`%USERPROFILE%\AppData\Roaming\reasonix` without APPDATA). Its
- * `config.toml` is the user-level MCP file; `REASONIX_STATE_HOME` moves sessions only, never this file.
+ * (Baton's own), else `$REASONIX_HOME` (`~` expanded; a relative one from the project; `${VAR}` expanded), else
+ * `~/.reasonix` on macOS and Linux, `%APPDATA%\reasonix` on Windows (`%USERPROFILE%\AppData\Roaming\reasonix` without
+ * APPDATA). Its `config.toml` is the user-level MCP file; `REASONIX_STATE_HOME` and `[storage] state` move sessions
+ * only, never this file.
  */
 export function reasonixHomeDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
   const expand = (value: string): string => {
-    let out = value.trim();
+    let out = expandReasonixVars(value, env).trim();
     if (out === '~' || out.startsWith('~/') || out.startsWith('~\\')) out = p.join(home, ...out.slice(2).split(/[/\\]+/).filter(Boolean));
     return p.isAbsolute(out) ? out : p.resolve(project, out);
   };
@@ -1874,20 +1883,30 @@ interface ReasonixPluginBlock {
   name: string;
 }
 
-/** The `[[plugins]]` blocks of a Reasonix config.toml, each with its `name`. Refuses inline `plugins = [...]`. */
+/** The `[[plugins]]` blocks of a Reasonix config.toml, each with its `name`. Refuses inline `plugins = [...]` and a `[plugins]` table. */
 function reasonixPluginBlocks(text: string): ReasonixPluginBlock[] {
   const statements = scanToml(text);
   const blocks: ReasonixPluginBlock[] = [];
   for (let i = 0; i < statements.length; i++) {
     const st = statements[i]!;
+    const line = text.slice(0, st.start).split('\n').length;
     if (st.kind === 'kv' && st.path.length === 1 && st.path[0] === 'plugins') {
-      throw new ConfigError(`plugins is written as an inline value (line ${text.slice(0, st.start).split('\n').length}): add or remove the baton [[plugins]] entry by hand.`);
+      throw new ConfigError(`plugins is written as an inline value (line ${line}): add or remove the baton [[plugins]] entry by hand.`);
+    }
+    if (st.kind === 'table' && st.path.length === 1 && st.path[0] === 'plugins') {
+      throw new ConfigError(`plugins is a table (line ${line}), not the [[plugins]] list Reasonix reads: fix it by hand, then run this again.`);
     }
     if (st.kind !== 'array' || st.path.length !== 1 || st.path[0] !== 'plugins') continue;
+    // The block runs to the next [[plugins]] or any other table: its own keys, then its sub-tables ([plugins.env], ...).
     let last = i;
-    for (let j = i + 1; j < statements.length && statements[j]!.kind === 'kv'; j++) last = j;
+    for (let j = i + 1; j < statements.length; j++) {
+      const next = statements[j]!;
+      if (next.path[0] !== 'plugins') break;
+      if (next.kind !== 'kv' && next.path.length === 1) break;
+      last = j;
+    }
     const kvs = statements.slice(i + 1, last + 1);
-    const nameKv = kvs.find((k) => k.path.length === 2 && k.path[0] === 'plugins' && k.path[1] === 'name');
+    const nameKv = kvs.find((k) => k.kind === 'kv' && k.path.length === 2 && k.path[0] === 'plugins' && k.path[1] === 'name');
     const name = nameKv?.value !== undefined ? tomlString(nameKv.value.trim()) ?? '' : '';
     blocks.push({ start: st.start, end: statements[last]!.end, from: i, to: last, statements: statements.slice(i, last + 1), name });
     i = last;
@@ -1903,10 +1922,17 @@ function reasonixPluginTable(entry: StdioEntry, name: string, nl: string): strin
   return ['[[plugins]]', `name = ${tomlQuote(name)}`, `command = ${tomlQuote(entry.command)}`, `args = [${entry.args.map(tomlQuote).join(', ')}]`, ''].join(nl);
 }
 
+/** The block's lines other than name/command/args (env, auto_start, sub-tables...): the person's own, kept on update. */
+function reasonixPluginExtras(text: string, block: ReasonixPluginBlock): string {
+  return block.statements
+    .filter((st, i) => i > 0 && !(st.kind === 'kv' && st.path.length === 2 && (st.path[1] === 'name' || st.path[1] === 'command' || st.path[1] === 'args')))
+    .map((st) => text.slice(st.start, st.end))
+    .join('');
+}
+
 function sameReasonixEntry(block: ReasonixPluginBlock, entry: StdioEntry): boolean {
-  const kvs = block.statements.filter((st) => st.kind === 'kv');
-  if (block.statements.length !== kvs.length + 1 || kvs.length !== 3) return false;
-  const get = (k: string) => kvs.find((st) => st.path.length === 2 && st.path[0] === 'plugins' && st.path[1] === k)?.value;
+  const kvs = block.statements.filter((st) => st.kind === 'kv' && st.path.length === 2 && st.path[0] === 'plugins');
+  const get = (k: string) => kvs.find((st) => st.path[1] === k)?.value;
   const name = get('name');
   const command = get('command');
   const args = get('args');
@@ -1942,7 +1968,7 @@ export function planReasonixConfig(text: string | null, entry: StdioEntry, name 
   let status: EditStatus;
   if (block) {
     if (sameReasonixEntry(block, entry)) return { status: 'same', text: old };
-    next = old.slice(0, block.start) + table + old.slice(block.end);
+    next = old.slice(0, block.start) + table + reasonixPluginExtras(old, block) + old.slice(block.end);
     status = 'update';
   } else {
     let base = old;

@@ -1556,7 +1556,7 @@ async function main(): Promise<void> {
         const e = entryFor('reasonix', { mcp: entry, agent, node: 'node', nodeAbsolute: process.execPath, project: process.cwd(), platform: process.platform });
         const file = configFile('reasonix', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env });
         if (values.global) {
-          console.log(['[[plugins]]', 'name = "baton"', 'command = "node"', `args = ${JSON.stringify(e.args)}`].join('\n'));
+          console.log(['[[plugins]]', 'name = "baton"', `command = ${JSON.stringify(e.command)}`, `args = ${JSON.stringify(e.args)}`].join('\n'));
           console.error(`Add this [[plugins]] entry to ${file} (Reasonix's home config.toml, $REASONIX_HOME/config.toml when set; a server declared there starts by default), or run this again with --write --global.`);
         } else {
           console.log(JSON.stringify({ mcpServers: { baton: e } }, null, 2));
