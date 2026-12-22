@@ -99,6 +99,8 @@ function homeEnv(home: string, user: string): Record<string, string> {
     BATON_PI_DIR: path.join(home, 'pi-agent'),
     // jcode's home (sessions, mcp.json): never the real ~/.jcode.
     BATON_JCODE_DIR: path.join(home, 'jcode-home'),
+    // Janus's agent dir (sessions, mcp.json): never the real ~/.janus.
+    BATON_JANUS_DIR: path.join(home, 'janus-agent'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: user,
     GIT_AUTHOR_EMAIL: `${user}@example.invalid`,

@@ -227,6 +227,21 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   so no `--global`; the dsh home must exist. dsh scrubs `*TOKEN*`/`*KEY*`/`*SECRET*`/`*PASSWORD*` and `DSH_*` from a stdio
   server's environment; Baton's server reads its token from `~/.baton/config.json`. Core dsh draws no MCP Apps views (the
   community `dsh-mcp-apps` plugin does); the tools appear as `mcp__baton__baton_*`. dsh was not run with `--write`.
+- Janus, both ways: `baton handoff --from-session` also reads Janus's sessions. Janus (janus-sh/Janus v0.3.2, commit
+  acf2763, MIT; source read, Janus not run) runs the pi engine (`@earendil-works/pi-coding-agent` 1.6.1) with a front
+  package naming it `janus` with config folder `.janus`, so its session files are pi's JSONL under Janus's own agent dir:
+  `<JANUS_HOME>/agent/sessions/--<encoded folder>--/<timestamp>_<id>.jsonl` (`$JANUS_HOME`, else `~/.janus`; the old
+  `$ANUS_HOME` is adopted while `$JANUS_HOME` is unset; `$JANUS_CODING_AGENT_DIR` overrides the agent dir;
+  `BATON_JANUS_DIR` replaces it; `$JANUS_CODING_AGENT_SESSION_DIR` and the `sessionDir` setting of the project's
+  `.janus/settings.json` or the agent dir's `settings.json` name another folder). Prompts, `edit`/`write` files and
+  `bash`/`powershell` runs read as for pi (Janus adds no tool of its own; a `/fork` or `/clone` copy's parent entries are
+  left out). Published as `<user>/janus`. `baton resume --agent janus` (or `--to janus`; Janus sets `JANUS_ROOT` and
+  `JANUS_CODING_AGENT_DIR`, which `baton resume` run by Janus knows beside the engine's `PI_CODING_AGENT=true`) writes the
+  brief to `.janus/APPEND_SYSTEM.md`, appended to Janus's system prompt when a session starts at the top of the
+  repository in a trusted project (`.baton/handoff.md` when you have your own), kept out of git. `baton mcp-config
+  --client janus [--write|--remove]` edits the project's `.janus/mcp.json` or, with `--global`, the agent dir's
+  `mcp.json` (`$JANUS_HOME/agent/mcp.json`, `$JANUS_CODING_AGENT_DIR/mcp.json`): `"mcpServers"` `{ command, args }`,
+  plain JSON, the user's fields on the entry kept. Janus draws no MCP Apps views.
 - Briefs after a stranger's QA: files a session's successful shell commands wrote (`sed -i`, `perl -i`, `> file`, `tee`, `touch`, `cp` / `mv` targets, `rm`; read from the command line) are listed as "changed by a command", and other uncommitted files in the working tree apart as not traced to the session (`files_untraced`); the preview's heading states the session's own times, as the brief does (not when its file was last written); without `--yes` and without a terminal, the brief is also kept in `.git/baton/review.md` to read; `baton resume` run by a person adds one line saying how to give the AGENTS.md / CLAUDE.md block to the agent.
 - An Agent Skill (`skills/baton/SKILL.md`).
 
