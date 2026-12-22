@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 import { freehandHomeDir } from './freehand-session.js';
 
@@ -333,11 +333,13 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * tool's children inherit it.
  * pi sets `PI_CODING_AGENT=true` (and `AI_AGENT=pi`) for its whole process and every command it
  * runs (v1.11.0 `cli/setup.ts`, `rpc-entry.ts`, `docs/environment-variables.md`); `PI_CODING_AGENT` is pi's own.
+ * jcode sets `JCODE_SESSION_ID` in every command its bash tool runs (v1.11.7 `crates/jcode-app-core/src/tool/bash.rs`,
+ * foreground and background); it is the session id, set by jcode for its own tools, so any value names jcode.
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
-export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | undefined {
-  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi')[] = [];
+export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode' | undefined {
+  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode')[] = [];
   if (env.CLAUDECODE === '1') found.push('claude-code');
   if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED) found.push('codex');
   if (env.GEMINI_CLI === '1') found.push('gemini');
@@ -353,6 +355,7 @@ export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code
   if (env.FREEHAND_SESSION) found.push('freehand');
   if (env.MIMOCODE === '1') found.push('mimocode');
   if (env.PI_CODING_AGENT === 'true') found.push('pi');
+  if (env.JCODE_SESSION_ID) found.push('jcode');
   return found.length === 1 ? found[0] : undefined;
 }
 
@@ -382,6 +385,12 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // Kimi CLI reads its AGENTS.md files into the system prompt when a session starts; one resumed (--continue,
     // --session) keeps the system prompt it began with (1.52.0 `app.py`), and Kimi CLI sets nothing that tells it ran this.
     return `Next: start a new Kimi CLI session (kimi) in this repository (a session resumed with --continue or --session keeps the system prompt it began with): when the line above says ${KIMI_CONTEXT}, the new session has the brief with its AGENTS.md files. Otherwise tell Kimi CLI "read ${KIMI_FALLBACK}" in your first message. Inside a Kimi CLI session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
+  }
+  if (format === 'jcode') {
+    // jcode builds its system prompt with <working dir>/.jcode/prompt-overlay.md and AGENTS.md when a session starts
+    // (v1.11.7 prompt.rs load_prompt_overlay_files_from_dir); a running session keeps the prompt it began with.
+    if (callingAgent(env) === 'jcode') return `The brief is in jcode's project prompt overlay now (${JCODE_CONTEXT}, or the file named above): jcode reads it when a session starts, so read the file now or start a new session at the top of this repository.`;
+    return `Next: start a new jcode session (jcode) at the top of this repository (jcode reads ${JCODE_CONTEXT} and AGENTS.md of its working folder into its system prompt when a session starts): when the line above says ${JCODE_CONTEXT}, the new session has the brief. Otherwise tell jcode "read ${JCODE_FALLBACK}" in your first message. Inside a jcode session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
   }
   if (format === 'pi') {
     // pi reads .pi/APPEND_SYSTEM.md into its system prompt when a session starts in a trusted project (v1.11.0 `resource-loader.ts`); /reload reads it again.
@@ -1720,6 +1729,61 @@ export async function writeOmpContext(repoDir: string, text: string): Promise<Om
     return { file, via: 'file', excluded: await excludeFromGit(repo, OMP_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${OMP_CONTEXT} that Baton did not write (or git tracks it) and a ${OMP_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
+}
+
+export interface JcodeContextResult {
+  /** The file the brief is in ({@link JCODE_CONTEXT}, or {@link JCODE_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** `overlay`: `.jcode/prompt-overlay.md`, read into jcode's system prompt when a session starts in this folder; `file`: a plain file jcode is told to read. */
+  via: 'overlay' | 'file';
+}
+
+/**
+ * Write the brief, in the jcode format, where jcode reads its project prompt overlay, and keep it out of git
+ * (`info/exclude`, as for the other agents). jcode (v1.11.7 `crates/jcode-base/src/prompt.rs`
+ * `load_prompt_overlay_files_from_dir`, called by `build_system_prompt_full_with_capabilities`) reads
+ * `<working dir>/.jcode/prompt-overlay.md` into its system prompt when a session starts, beside the working folder's
+ * AGENTS.md and the global `~/.jcode/prompt-overlay.md`:
+ * - no `.jcode/prompt-overlay.md` of the person's (none, or one Baton wrote: {@link HANDOFF_MARK} in its first lines):
+ *   the brief is that file, read beside the repository's AGENTS.md, which stays as it is;
+ * - the person's own (any letter case of the folder or the file, as a case-insensitive disk would read it):
+ *   {@link JCODE_FALLBACK}, a plain file; the caller says how to have jcode read it.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the
+ * brief is printed).
+ */
+export async function writeJcodeContext(repoDir: string, text: string): Promise<JcodeContextResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for jcode (never committed)';
+  const names = await readdir(repo).catch(() => [] as string[]);
+  // `.jcode/prompt-overlay.md` in any letter case: on a case-insensitive disk jcode reads any of them as the same file.
+  const locals: string[] = [];
+  for (const d of names.filter((n) => n.toLowerCase() === '.jcode')) {
+    for (const f of await readdir(path.join(repo, d)).catch(() => [] as string[])) if (f.toLowerCase() === 'prompt-overlay.md') locals.push(`${d}/${f}`);
+  }
+  let free = !(await tracked(repo, JCODE_CONTEXT));
+  for (const rel of locals) {
+    const existing = await readFile(path.join(repo, ...rel.split('/')), 'utf8').catch(() => undefined);
+    if ((existing !== undefined && !ours(existing)) || (await tracked(repo, rel))) free = false;
+  }
+  if (free) {
+    const rel = locals[0] ?? JCODE_CONTEXT;
+    const file = path.join(repo, ...rel.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'overlay', excluded: await excludeFromGit(repo, rel, why) };
+  }
+  const existing = await readFile(path.join(repo, ...JCODE_FALLBACK.split('/')), 'utf8').catch(() => undefined);
+  if ((existing === undefined || ours(existing)) && !(await tracked(repo, JCODE_FALLBACK))) {
+    const file = path.join(repo, ...JCODE_FALLBACK.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'file', excluded: await excludeFromGit(repo, JCODE_FALLBACK, why) };
+  }
+  throw new Error(`This repository has a ${JCODE_CONTEXT} that Baton did not write (or git tracks it) and a ${JCODE_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface PiContextResult {

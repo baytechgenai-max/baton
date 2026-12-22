@@ -34,6 +34,7 @@ import { DEEPCODE_ID, deepCodeStory, writeDeepCodeSession } from './deepcode-fix
 import { MIMOCODE_ID, mimoSql, mimoStory, writeMimoDb } from './mimocode-fixtures.js';
 import { OMP_ID, ompStory, writeOmpSession } from './omp-fixtures.js';
 import { PI_ID, piStory, writePiSession } from './pi-fixtures.js';
+import { JCODE_ID, jcodeStory, writeJcodeSession } from './jcode-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -96,6 +97,8 @@ function homeEnv(home: string, user: string): Record<string, string> {
     BATON_MIMOCODE_DIR: path.join(home, 'mimocode-data'),
     // pi's agent dir (sessions, mcp.json): never the real ~/.pi.
     BATON_PI_DIR: path.join(home, 'pi-agent'),
+    // jcode's home (sessions, mcp.json): never the real ~/.jcode.
+    BATON_JCODE_DIR: path.join(home, 'jcode-home'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: user,
     GIT_AUTHOR_EMAIL: `${user}@example.invalid`,
@@ -1678,4 +1681,49 @@ test('pi on one machine, no hub: its session handed to Codex as pat/pi with its 
   const next = await baton(pat, 'pat', ['--user', 'pat', '--machine', 'p1', 'handoff', '--from-session', 'pi', '--yes', '--json'], repo);
   assert.equal(next.code, 0, next.stderr);
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('.pi')), next.stdout);
+});
+
+test('jcode on one machine, no hub: its session handed to Codex as quinn/jcode with its exit codes and open question, and a Claude Code session handed to jcode as .jcode/prompt-overlay.md kept out of git, beside the repository\'s own AGENTS.md', async () => {
+  const quinn = path.join(dir, 'home-quinn');
+  await mkdir(quinn, { recursive: true });
+  const repo = await clone(quinn, 'quinn', 'app');
+  // jcode's session where it keeps it: <jcode home>/sessions/<id>.json (BATON_JCODE_DIR is this person's temp home: homeEnv sets it to jcode-home).
+  await writeJcodeSession(path.join(quinn, 'jcode-home'), JCODE_ID, jcodeStory(repo));
+
+  const sent = await baton(quinn, 'quinn', ['--user', 'quinn', '--machine', 'q1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your jcode session session_ \(2026-12-20 10:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /- `GREETING=' hi ' node test\.js` \(exit 1\)/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by jcode\):\*\*\n\n- `npm run build`\n- `npm run serve`\n- `npm run e2e`/);
+  assert.match(sent.stderr, /- Should test\.js trim GREETING too\?/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by quinn\/jcode@q1 .*\| to: codex/);
+  const codex = await baton(quinn, 'quinn', ['--user', 'quinn', '--machine', 'q1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as quinn\/codex@q1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a jcode session/);
+  assert.match(codex.stdout, /- Should test\.js trim GREETING too\?/);
+  for (const leak of [...LEAKS]) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to jcode: a Claude Code session, beside the repository's own AGENTS.md (which jcode reads too).
+  await writeClaude(path.join(quinn, '.claude'), repo, SESSION, claudeSession(repo));
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  const toJcode = await baton(quinn, 'quinn', ['--user', 'quinn', '--machine', 'q1', 'handoff', '--from-session', 'claude-code', '--to', 'jcode', '--yes', '-m', 'Over to jcode.'], repo);
+  assert.equal(toJcode.code, 0, toJcode.stderr);
+  assert.match(toJcode.stdout, /handoff\/main v2 .* by quinn\/claude-code@q1 .*\| to: jcode/);
+  const before = git(quinn, 'quinn', repo, 'status', '--porcelain');
+  const picked = await baton(quinn, 'quinn', ['--user', 'quinn', '--machine', 'q1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as quinn\/jcode@q1/);
+  assert.match(picked.stdout, /Brief written to \.jcode\/prompt-overlay\.md for jcode \(read into its system prompt when a session starts at the top of this repository; listed in \.git\/info\/exclude, so never committed or handed on\)\./);
+  assert.match(picked.stdout, /Next: start a new jcode session \(jcode\) at the top of this repository/);
+  const md = await readFile(path.join(repo, '.jcode', 'prompt-overlay.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for jcode\n/);
+  assert.match(md, /Handoff note from quinn\/claude-code@q1:\n\n> Over to jcode\./);
+  assert.match(md, /## To-dos\n\nRecreate them with todo \(add items with name, status pending, in_progress or completed, priority and confidence\)/);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  assert.equal(git(quinn, 'quinn', repo, 'status', '--porcelain'), before, 'the brief is not a change git sees');
+  // The brief never travels: the next handoff's code state does not carry it.
+  const next = await baton(quinn, 'quinn', ['--user', 'quinn', '--machine', 'q1', 'handoff', '--from-session', 'jcode', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('.jcode')), next.stdout);
 });

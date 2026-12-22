@@ -1,6 +1,6 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter, Deep Code CLI, MiMo Code, oh-my-pi and pi ones further down), written where those agents keep them (under a
+// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter, Deep Code CLI, MiMo Code, oh-my-pi, pi and jcode ones further down), written where those agents keep them (under a
 // sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
 // BATON_CLINE_DIR, BATON_ROO_DIR and BATON_KILO_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
 // opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts, aider-fixtures.ts and roo-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
@@ -1396,5 +1396,41 @@ export async function writePiSession(piDir, cwd) {
   await mkdir(dir, { recursive: true });
   const file = path.join(dir, `${iso(0).replace(/[:.]/g, '-')}_${id}.jsonl`);
   await writeFile(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  return file;
+}
+
+/**
+ * A short jcode session for `cwd` under `jcodeDir` (BATON_JCODE_DIR here, standing in for ~/.jcode; jcode keeps
+ * `sessions/<id>.json`, the JSON snapshot of its Session), as jcode v1.11.7 writes it (see code/test/jcode-fixtures.ts):
+ * stored messages with text / tool_use / tool_result blocks. An edit of greet.js, three bash runs (one fails with
+ * exit 1, one is promoted to a background task after its timeout), and a user_response ending with a question.
+ */
+export async function writeJcodeSession(jcodeDir, cwd) {
+  const id = 'session_fox_1797926460000';
+  const start = Date.UTC(2026, 11, 20, 10, 0, 0);
+  const iso = (n) => new Date(start + n * 1000).toISOString();
+  let n = 0;
+  const text = (t) => ({ type: 'text', text: t });
+  const message = (role, content) => ({ id: `jm-${++n}`, role, content, timestamp: iso(n * 5) });
+  const use = (cid, name, input) => ({ type: 'tool_use', id: cid, name, input });
+  const result = (cid, content, isError = false) => ({ type: 'tool_result', tool_use_id: cid, content, ...(isError ? { is_error: true } : {}) });
+  const messages = [
+    message('user', [text('Make greet() ignore spaces around GREETING.')]),
+    message('assistant', [use('c1', 'edit', { file_path: path.join(cwd, 'greet.js'), old_string: 'process.env.GREETING', new_string: 'process.env.GREETING.trim()' })]),
+    message('user', [result('c1', 'Edited greet.js: replaced 1 occurrence(s)')]),
+    message('assistant', [use('c2', 'bash', { command: 'GREETING=hi node test.js', timeout: 60000 })]),
+    message('user', [result('c2', 'ok')]),
+    message('assistant', [use('c3', 'bash', { command: "GREETING=' hi ' node test.js", timeout: 60000 })]),
+    message('user', [result('c3', 'fail\n\nExit code: 1')]),
+    message('assistant', [use('c4', 'bash', { command: 'npm run build', timeout: 30000 })]),
+    message('user', [result('c4', 'slow\n\nCommand exceeded the foreground timeout after 30.0s and is continuing in background (not killed).\n\nTask ID: bg-1')]),
+    message('assistant', [use('c5', 'user_response', { content: 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?' })]),
+    message('user', [result('c5', 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?')]),
+  ];
+  const snapshot = { id, parent_id: null, title: 'Make greet() ignore spaces around GREETING', custom_title: null, created_at: iso(0), updated_at: iso(n * 5), messages, working_dir: cwd, original_working_dir: cwd, short_name: 'fox', status: 'Closed', saved: false };
+  const dir = path.join(jcodeDir, 'sessions');
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, `${id}.json`);
+  await writeFile(file, JSON.stringify(snapshot, null, 2));
   return file;
 }

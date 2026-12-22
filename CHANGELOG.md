@@ -200,6 +200,21 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   have your own), kept out of git. `baton mcp-config --client pi [--write|--remove]` edits the project's `.pi/mcp.json`
   or, with `--global`, the agent dir's `mcp.json` (`$PI_CODING_AGENT_DIR/mcp.json`): `"mcpServers"` `{ command, args }`,
   plain JSON, the user's fields on the entry kept. pi draws no MCP Apps views.
+- jcode, both ways: `baton handoff --from-session` also reads jcode's sessions (the JSON snapshot of its Session at
+  `<jcode home>/sessions/<id>.json` and the journal `<id>.journal.jsonl` beside it, replayed over the snapshot as jcode
+  does; the home is `$JCODE_HOME` or `~/.jcode`, `BATON_JCODE_DIR` replaces it; source 1jehuang/jcode v1.11.7, 632b29e,
+  jcode not run): prompts from user text blocks (a `display_role` notice, a `<system-reminder>` message and a
+  `[Scheduled task]` are not), files from `edit`, `write` ("Created" or "Updated" in its result), `apply_patch` and
+  `patch` (their `✓ <path>: created | deleted | modified` lines; `✗` changed nothing), `bash` with the exit code from a
+  trailing `Exit code: N`, a foreground timeout promoted to a background task, a background start, or no result as
+  "outcome not recorded by jcode" (a tool error never ran), the plan from the last `todo` result (cancelled items
+  dropped), and questions from the agent's last message or its Jcode Desktop `user_response` reply. Published as
+  `<user>/jcode`; a snapshot `.json` path is accepted. `baton resume --agent jcode` writes the brief to
+  `.jcode/prompt-overlay.md`, read into jcode's system prompt when a session starts at the top of the repository
+  (`.baton/handoff.md` when you have your own), with to-dos for its `todo` tool, kept out of git. `baton mcp-config
+  --client jcode [--write|--remove]` edits the project's `.jcode/mcp.json` or, with `--global`, the home's `mcp.json`
+  (`$JCODE_HOME/mcp.json`): `"mcpServers"` `{ command, args }`, plain JSON, the user's fields on the entry kept. jcode
+  draws no MCP Apps views.
 - Briefs after a stranger's QA: files a session's successful shell commands wrote (`sed -i`, `perl -i`, `> file`, `tee`, `touch`, `cp` / `mv` targets, `rm`; read from the command line) are listed as "changed by a command", and other uncommitted files in the working tree apart as not traced to the session (`files_untraced`); the preview's heading states the session's own times, as the brief does (not when its file was last written); without `--yes` and without a terminal, the brief is also kept in `.git/baton/review.md` to read; `baton resume` run by a person adds one line saying how to give the AGENTS.md / CLAUDE.md block to the agent.
 - An Agent Skill (`skills/baton/SKILL.md`).
 

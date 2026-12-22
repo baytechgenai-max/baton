@@ -245,6 +245,12 @@ function fixture(client: Client, stale: boolean): { text: string; keep: string[]
         text: `{\n  "$schema": "https://pi.dev/schemas/mcp.schema.json",\n  "mcpServers": {\n    "other": {\n      "command": "other-server",\n      "args": ["--flag"],\n      "env": {\n        "NAME": "café"\n      }\n    }${stale ? `,\n    "baton": { "command": "node", "args": [${old}] }` : ''}\n  }\n}\n`,
         keep: ['  "$schema": "https://pi.dev/schemas/mcp.schema.json",', '      "command": "other-server",', '        "NAME": "café"'],
       };
+    case 'jcode':
+      // jcode's mcp.json is plain JSON (McpConfig::load_for_dir): another server with env beside baton.
+      return {
+        text: `{\n  "mcpServers": {\n    "other": {\n      "command": "other-server",\n      "args": ["--flag"],\n      "env": { "NAME": "café" }\n    }${stale ? `,\n    "baton": { "command": "node", "args": [${old}] }` : ''}\n  }\n}\n`,
+        keep: ['      "command": "other-server",', '      "args": ["--flag"],', '      "env": { "NAME": "café" }'],
+      };
     case 'vscode':
     case 'cursor':
     case 'copilot':
@@ -549,6 +555,15 @@ test('the files are where each client reads them, inside the temporary HOME, APP
   assert.equal(configFile('pi', win, { home: 'C:\\Users\\u', env: {}, global: true }), path.win32.join('C:\\Users\\u', '.pi', 'agent', 'mcp.json'));
   assert.equal(configFile('pi', win, { home: 'C:\\Users\\u', env: { PI_CODING_AGENT_DIR: '~\\pd' }, global: true }), path.win32.join('C:\\Users\\u', 'pd', 'mcp.json'));
   assert.equal(configFile('pi', win, { ...opts, global: true, env: { PI_CODING_AGENT_DIR: 'D:\\pd' } }), path.win32.join('D:\\pd', 'mcp.json'));
+  // jcode: the project's .jcode/mcp.json by default; --global the home's mcp.json ($JCODE_HOME, else ~/.jcode; BATON_JCODE_DIR replaces it).
+  assert.equal(configFile('jcode', mac, opts), path.posix.join('/p', '.jcode', 'mcp.json'));
+  assert.equal(configFile('jcode', mac, { ...opts, global: true }), path.posix.join('/h', '.jcode', 'mcp.json'));
+  assert.equal(configFile('jcode', linux, { ...opts, global: true, env: { JCODE_HOME: '/jh' } }), path.posix.join('/jh', 'mcp.json'));
+  assert.equal(configFile('jcode', linux, { ...opts, global: true, env: { JCODE_HOME: 'rel/jh' } }), path.posix.join('/p', 'rel', 'jh', 'mcp.json'));
+  assert.equal(configFile('jcode', mac, { ...opts, global: true, env: { JCODE_HOME: '/jh', BATON_JCODE_DIR: '/b' } }), path.posix.join('/b', 'mcp.json'));
+  assert.equal(configFile('jcode', win, opts), path.win32.join('C:\\p', '.jcode', 'mcp.json'));
+  assert.equal(configFile('jcode', win, { home: 'C:\\Users\\u', env: {}, global: true }), path.win32.join('C:\\Users\\u', '.jcode', 'mcp.json'));
+  assert.equal(configFile('jcode', win, { ...opts, global: true, env: { JCODE_HOME: 'D:\\jh' } }), path.win32.join('D:\\jh', 'mcp.json'));
   // Qwen Code: ~/.qwen/settings.json; QWEN_HOME replaces ~/.qwen itself (~ is the home folder, a relative one is from the project).
   assert.equal(configFile('qwen', mac, opts), path.posix.join('/h', '.qwen', 'settings.json'));
   assert.equal(configFile('qwen', linux, { ...opts, env: { QWEN_HOME: '/q' } }), path.posix.join('/q', 'settings.json'));
@@ -630,6 +645,8 @@ test('the entries: the printed server and agent; an absolute Node for the deskto
   assert.deepEqual(entryFor('omp', input), { type: 'stdio', command: 'node', args });
   // pi: { command, args } as `pi mcp add` writes them; a terminal agent, so `node`.
   assert.deepEqual(entryFor('pi', input), { command: 'node', args });
+  // jcode: { command, args }, plain JSON under "mcpServers" (type defaults to stdio); a terminal agent, so `node`.
+  assert.deepEqual(entryFor('jcode', input), { command: 'node', args });
   assert.deepEqual(entryFor('crush', { ...input, mcp: '/c/$HOME/co`de/mcp.js' }), { type: 'stdio', command: 'node', args: ['/c/\\$HOME/co\\`de/mcp.js', '--agent', 'x'] });
   assert.deepEqual(entryFor('opencode', input), { type: 'local', command: ['/n/bin/node', ...args], enabled: true });
   // Copilot CLI: its own type word, all tools, a terminal agent so `node` (its token is never in it).
@@ -1348,6 +1365,49 @@ test("pi: the project's .pi/mcp.json by default, the agent dir's mcp.json with -
   assert.ok(!existsSync(path.join(g.project, '.pi')));
   assert.match(w.out, /applies to every project/);
   const rm = await run(g, 'pi', 'remove', { global: true, env: e });
+  assert.equal(rm.code, 0, rm.out);
+  assert.deepEqual(JSON.parse(readFileSync(user, 'utf8')), { mcpServers: {} });
+});
+
+test("jcode: the project's .jcode/mcp.json by default, the home's mcp.json with --global; plain JSON, the user's fields on the entry kept; no gallery", async () => {
+  const s = sandbox('jcode');
+  const proj = fileOf(s, 'jcode');
+  assert.equal(proj, path.join(s.project, '.jcode', 'mcp.json'));
+  assert.equal(fileOf(s, 'jcode', true), path.join(s.home, '.jcode', 'mcp.json'));
+  put(proj, fixture('jcode', true).text);
+  const r = await run(s, 'jcode', 'write');
+  assert.equal(r.code, 0, r.out);
+  const text = readFileSync(proj, 'utf8');
+  for (const k of fixture('jcode', false).keep) assert.ok(text.includes(k), k);
+  assert.deepEqual(servers('jcode', text).baton, entryFor('jcode', s.input));
+  assert.match(r.out, /reads mcp\.json when it starts/);
+  assert.match(r.out, /draws no MCP Apps views/);
+  // Plain JSON: a comment is refused and the file left alone.
+  put(proj, '{\n  // mine\n  "mcpServers": {}\n}\n');
+  const bad = await run(s, 'jcode', 'write');
+  assert.equal(bad.code, 1);
+  assert.equal(readFileSync(proj, 'utf8'), '{\n  // mine\n  "mcpServers": {}\n}\n');
+  // The user's fields on the entry (timeout_secs, shared, enabled) are kept on update and are not a difference.
+  const flat = entryFor('jcode', s.input);
+  put(proj, JSON.stringify({ mcpServers: { baton: { ...flat, timeout_secs: 120, shared: false, enabled: false } } }));
+  const same = await run(s, 'jcode', 'write');
+  assert.equal(same.code, 0, same.out);
+  assert.match(same.out, /nothing to change/);
+  put(proj, JSON.stringify({ mcpServers: { baton: { shared: false, timeout_secs: 120, command: 'node', args: ['/old/mcp.js'] } } }));
+  const upd = await run(s, 'jcode', 'write');
+  assert.equal(upd.code, 0, upd.out);
+  assert.deepEqual(servers('jcode', readFileSync(proj, 'utf8')).baton, { ...flat, shared: false, timeout_secs: 120 });
+  // --global: the home's mcp.json ($JCODE_HOME), the project file not made.
+  const g = sandbox('jcode');
+  const e = { ...g.env, JCODE_HOME: path.join(g.home, 'jh') };
+  const user = configFile('jcode', g.input, { home: g.home, env: e, global: true });
+  assert.equal(user, path.join(g.home, 'jh', 'mcp.json'));
+  const w = await run(g, 'jcode', 'write', { global: true, env: e });
+  assert.equal(w.code, 0, w.out);
+  assert.deepEqual(JSON.parse(readFileSync(user, 'utf8')), { mcpServers: { baton: entryFor('jcode', g.input) } });
+  assert.ok(!existsSync(path.join(g.project, '.jcode')));
+  assert.match(w.out, /applies to every project/);
+  const rm = await run(g, 'jcode', 'remove', { global: true, env: e });
   assert.equal(rm.code, 0, rm.out);
   assert.deepEqual(JSON.parse(readFileSync(user, 'utf8')), { mcpServers: {} });
 });

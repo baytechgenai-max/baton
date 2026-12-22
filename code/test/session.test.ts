@@ -392,6 +392,7 @@ test('receiving formats: an AGENTS.md block with update_plan for Codex, a CLAUDE
   assert.equal(formatFor('Deep Code CLI'), 'deepcode');
   assert.equal(formatFor('mimocode'), 'mimocode');
   assert.equal(formatFor('pi'), 'pi');
+  assert.equal(formatFor('jcode'), 'jcode');
   assert.equal(formatFor('windsurf'), 'codex');
   assert.equal(formatFor(undefined), 'codex');
   noLeaks(codex + claude);

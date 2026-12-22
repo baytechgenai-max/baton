@@ -392,7 +392,7 @@ import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goo
 import { planVibeConfig, removeVibeConfig, VibeTomlError } from './vibe-toml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp', 'pi'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp', 'pi', 'jcode'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -424,9 +424,10 @@ export const CLIENT_NAMES: Record<Client, string> = {
   mimocode: 'MiMo Code',
   omp: 'oh-my-pi',
   pi: 'pi',
+  jcode: 'jcode',
 };
 /** Clients with a second, user-wide file (`--global`). */
-export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue', 'mimocode', 'pi'];
+export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue', 'mimocode', 'pi', 'jcode'];
 /** Desktop apps that may start a server without the shell's PATH: they get an absolute Node (OpenCode as Cursor). */
 const GUI_CLIENTS: readonly Client[] = ['claude-desktop', 'vscode', 'cursor', 'opencode', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose'];
 /** Platforms Claude Desktop runs on (Linux as a beta). */
@@ -500,6 +501,8 @@ export { GOOSE_KEEP };
 export const FORGE_KEEP = ['timeout', 'disable'] as const;
 /** pi's entry keys that are the user's (its `/mcp` screen and `pi mcp add` write them): not a difference, kept on update. */
 export const PI_KEEP = ['enabled', 'exposure', 'toolExposure', 'timeout', 'protocol', 'description', 'env', 'cwd'] as const;
+/** jcode's entry keys that are the user's (McpServerConfig): not a difference, kept on update. */
+export const JCODE_KEEP = ['env', 'shared', 'type', 'headers', 'enabled', 'disabled', 'timeout_secs'] as const;
 
 /** The file VS Code's entry goes in: its own `.vscode/mcp.json` (its docs: deprecated, removed February 2027) or the project's `.mcp.json`. */
 export type VscodeFile = 'vscode' | 'root';
@@ -780,6 +783,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'pi':
       // The project's .pi/mcp.json (read in a trusted project); with --global the agent dir's mcp.json, for every project.
       return options.global ? p.join(piConfigDir(p, home, input.project, env), 'mcp.json') : p.join(input.project, '.pi', 'mcp.json');
+    case 'jcode':
+      // The project's .jcode/mcp.json (McpConfig::load_for_dir, before .mcp.json and .claude/mcp.json); with --global the jcode home's mcp.json ($JCODE_HOME/mcp.json), for every project.
+      return options.global ? p.join(jcodeConfigDir(p, home, input.project, env), 'mcp.json') : p.join(input.project, '.jcode', 'mcp.json');
   }
 }
 
@@ -954,6 +960,17 @@ export function piConfigDir(p: path.PlatformPath, home: string, project: string,
   return p.isAbsolute(out) ? out : p.resolve(project, out);
 }
 
+/**
+ * jcode's home (`storage::jcode_dir`): `$BATON_JCODE_DIR` (Baton's own, for tests and unusual installs), else `$JCODE_HOME`
+ * as given (a relative path from where jcode runs, here the project), else `~/.jcode`. Its `mcp.json` is the global MCP
+ * file for every project.
+ */
+export function jcodeConfigDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
+  if (env.BATON_JCODE_DIR) return p.resolve(project, env.BATON_JCODE_DIR);
+  if (env.JCODE_HOME) return p.resolve(project, env.JCODE_HOME);
+  return p.join(home, '.jcode');
+}
+
 /** A config file that does not parse, or holds the entry in a form this does not edit. */
 export class ConfigError extends Error {}
 
@@ -984,7 +1001,7 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
     comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'mimocode' || client === 'copilot' || client === 'zed',
     trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed' || client === 'mimocode',
     entry: entryFor(client, input),
-    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : client === 'forge' ? { keep: FORGE_KEEP } : client === 'openhands' ? { keep: OPENHANDS_KEEP } : client === 'pi' ? { keep: PI_KEEP } : {}),
+    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : client === 'forge' ? { keep: FORGE_KEEP } : client === 'openhands' ? { keep: OPENHANDS_KEEP } : client === 'pi' ? { keep: PI_KEEP } : client === 'jcode' ? { keep: JCODE_KEEP } : {}),
   };
 }
 
@@ -2048,6 +2065,14 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `Open Interpreter reads it when a session starts: start interpreter (any folder: the server starts in the folder it runs in); /mcp lists ${SERVER_NAME}.`,
         "Open Interpreter is a fork of Codex and keeps its app-server, which handles MCP Apps (ui://) resources: Baton's gallery may draw there as it should in Codex (not tried with Baton).",
       ].join('\n');
+    case 'jcode':
+      return [
+        global
+          ? "That is jcode's global mcp.json in its home folder ($JCODE_HOME/mcp.json when set, else ~/.jcode/mcp.json): it applies to every project (Baton is not tied to one). A project's .jcode/mcp.json with a baton entry replaces it there."
+          : `That is the project's .jcode/mcp.json, read when jcode runs in ${input.project} (jcode also reads .mcp.json and .claude/mcp.json of the folder, after its own file).`,
+        `jcode reads mcp.json when it starts: start jcode in ${global ? 'any folder' : 'this folder'}; jcode's mcp tool with action "reload" (or a new session) picks up a change, and \`jcode mcp list\` lists ${SERVER_NAME}.`,
+        "jcode draws no MCP Apps views, so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
+      ].join('\n');
     case 'pi':
       return [
         global
@@ -2131,7 +2156,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json), continue (~/.continue/mcpServers/) and pi (~/.pi/agent/mcp.json) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' || client === 'omp' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json), continue (~/.continue/mcpServers/), pi (~/.pi/agent/mcp.json), jcode (~/.jcode/mcp.json, $JCODE_HOME/mcp.json) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' || client === 'omp' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {
