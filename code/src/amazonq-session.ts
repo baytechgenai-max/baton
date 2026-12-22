@@ -68,8 +68,8 @@ const homeOf = (env: NodeJS.ProcessEnv): string => env.HOME || env.USERPROFILE |
  * `~/.local/share` on Linux, `%LOCALAPPDATA%` on Windows.
  */
 export function amazonqDataDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
-  if (env.BATON_AMAZONQ_DIR) return path.resolve(env.BATON_AMAZONQ_DIR);
   const p = platform === 'win32' ? path.win32 : path.posix;
+  if (env.BATON_AMAZONQ_DIR) return p.resolve(env.BATON_AMAZONQ_DIR);
   const home = homeOf(env);
   if (platform === 'darwin') return p.join(home, 'Library', 'Application Support', 'amazon-q');
   if (platform === 'win32') return p.join(env.LOCALAPPDATA || p.join(home, 'AppData', 'Local'), 'amazon-q');

@@ -152,8 +152,9 @@ test('where pi keeps its sessions: <agent dir>/sessions/--<encoded folder>--/<ti
   assert.equal(piAgentDir({ USERPROFILE: 'C:\\Users\\a' }, 'win32', 'C:\\p'), path.win32.join('C:\\Users\\a', '.pi', 'agent'));
   assert.equal(piAgentDir({ USERPROFILE: 'C:\\Users\\a', PI_CODING_AGENT_DIR: '~\\pd' }, 'win32', 'C:\\p'), path.win32.join('C:\\Users\\a', 'pd'));
   assert.equal(piAgentDir({ HOME: '/h', PI_CODING_AGENT_DIR: '/d', BATON_PI_DIR: '/b' }, 'linux', '/p'), '/b');
-  // An environment that names no home folder of its own takes this process's BATON_PI_DIR.
-  if (process.env.BATON_PI_DIR) assert.equal(piAgentDir({}, 'linux', '/p'), process.env.BATON_PI_DIR);
+  // An environment that names no home folder of its own takes this process's BATON_PI_DIR (a path of this host's
+  // shape, so ask for the host platform).
+  if (process.env.BATON_PI_DIR) assert.equal(piAgentDir({}, process.platform, process.platform === 'win32' ? 'C:\\p' : '/p'), process.env.BATON_PI_DIR);
 
   // The session folder: the agent dir's sessions/, or the one PI_CODING_AGENT_SESSION_DIR / the sessionDir setting names.
   const { env, h, repo, agent } = await home('where');

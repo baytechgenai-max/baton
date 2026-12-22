@@ -223,8 +223,10 @@ test('where oh-my-pi keeps its sessions: ~/<PI_CONFIG_DIR or .omp>/agent, PI_COD
   assert.equal(ompAgentDir({ HOME: '/h', BATON_OMP_DIR: '/b' }, 'linux'), '/b');
 
   // Sessions: <agent dir>/sessions; on Linux and macOS the default profile with $XDG_DATA_HOME/omp present uses XDG.
+  // `h` and `env.XDG_DATA_HOME` are this host's temp folders, so the expectations for linux / darwin are joined the
+  // way those platforms do (a Windows temp path gets forward slashes there).
   const { env, h, repo } = await home('where');
-  assert.equal(ompSessionsDir(env, 'linux'), path.join(h, '.omp', 'agent', 'sessions'));
+  assert.equal(ompSessionsDir(env, 'linux'), path.posix.join(h, '.omp', 'agent', 'sessions'));
   assert.equal(ompSessionsDir({ HOME: '/h', PI_CONFIG_DIR: '.omp-alt' }, 'darwin'), path.posix.join('/h', '.omp-alt', 'agent', 'sessions'));
   assert.equal(ompSessionsDir({ HOME: '/h', OMP_PROFILE: 'work' }, 'linux'), path.posix.join('/h', '.omp', 'profiles', 'work', 'agent', 'sessions'));
   assert.equal(ompSessionsDir({ HOME: '/h', PI_CODING_AGENT_DIR: '/c' }, 'linux'), path.posix.join('/c', 'sessions'));
@@ -232,10 +234,10 @@ test('where oh-my-pi keeps its sessions: ~/<PI_CONFIG_DIR or .omp>/agent, PI_COD
   assert.equal(ompSessionsDir({ USERPROFILE: 'C:\\u', PI_CONFIG_DIR: '.omp' }, 'win32'), path.win32.join('C:\\u', '.omp', 'agent', 'sessions'));
   // $XDG_DATA_HOME/omp exists (after `omp config init-xdg`): sessions there, but not for a profile or an override.
   await mkdir(path.join(env.XDG_DATA_HOME!, 'omp'), { recursive: true });
-  assert.equal(ompSessionsDir(env, 'linux'), path.join(env.XDG_DATA_HOME!, 'omp', 'sessions'));
-  assert.equal(ompSessionsDir(env, 'darwin'), path.join(env.XDG_DATA_HOME!, 'omp', 'sessions'));
+  assert.equal(ompSessionsDir(env, 'linux'), path.posix.join(env.XDG_DATA_HOME!, 'omp', 'sessions'));
+  assert.equal(ompSessionsDir(env, 'darwin'), path.posix.join(env.XDG_DATA_HOME!, 'omp', 'sessions'));
   assert.equal(ompSessionsDir(env, 'win32'), path.win32.join(h, '.omp', 'agent', 'sessions'));
-  assert.equal(ompSessionsDir({ ...env, OMP_PROFILE: 'work' }, 'linux'), path.join(h, '.omp', 'profiles', 'work', 'agent', 'sessions'));
+  assert.equal(ompSessionsDir({ ...env, OMP_PROFILE: 'work' }, 'linux'), path.posix.join(h, '.omp', 'profiles', 'work', 'agent', 'sessions'));
   assert.equal(ompSessionsDir({ ...env, PI_CODING_AGENT_DIR: '/c' }, 'linux'), path.posix.join('/c', 'sessions'));
   assert.equal(ompSessionsDir({ ...env, BATON_OMP_DIR: '/b' }, 'linux'), path.posix.join('/b', 'sessions'));
   void repo;

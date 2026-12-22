@@ -74,6 +74,9 @@ function importsOf(source) {
   for (const m of source.matchAll(re)) {
     const spec = m[1];
     if (spec.startsWith('.') || spec.startsWith('node:') || spec.startsWith('/')) continue;
+    // `import '...'` also matches text inside a string that says e.g. `mcp import '{"mcpServers":...}`: a module
+    // specifier is a package name, never JSON or a sentence.
+    if (!/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*(?:\/[\w.-]+)*$/i.test(spec)) continue;
     const parts = spec.split('/');
     out.add(spec.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]);
   }
