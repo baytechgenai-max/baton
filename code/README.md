@@ -12,7 +12,7 @@ Requires Node.js 20 or later, and a running hub (`npx baton-hub` after the npm r
 # After the npm release (not runnable yet). From a checkout, replace `baton` with `node code/dist/cli.js`.
 npm install -g baton-agent
 baton init 'my team'                 # create a space on the hub at BATON_HUB (default http://127.0.0.1:8787)
-baton mcp-config --client claude-code   # print the MCP config snippet (also: claude-desktop, codex, open-interpreter, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazon-q, deepcode, mimocode, omp, pi, jcode, janus, reasonix, reasonix, reasonix, dsh)
+baton mcp-config --client claude-code   # print the MCP config snippet (also: claude-desktop, codex, open-interpreter, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazon-q, deepcode, mimocode, omp, pi, jcode, janus, reasonix, dsh)
 baton mcp-config --client claude-desktop --write   # or add it to that client's own config file: shows the change, asks, keeps a backup
 ```
 
@@ -32,12 +32,12 @@ baton up [name]          # hub + MCP gateway on the LAN, with links another mach
                          # --tls: HTTPS with the hub's own certificate; the printed join line pins it (--pin sha256:...)
 baton handoff -m NOTE    # hand off with this checkout's code state (unpushed commits, uncommitted changes)
 baton handoff --from-session --to codex [--to-user bob] [--prompts] [--yes]
-                         # ... plus a brief from your Claude Code, Codex, Open Interpreter, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Open Interpreter, Amazon Q Developer CLI, Deep Code CLI, MiMo Code, oh-my-pi, pi, jcode, Janus, Reasonix, Reasonix or Reasonix session, shown to you first
+                         # ... plus a brief from your Claude Code, Codex, Open Interpreter, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Open Interpreter, Amazon Q Developer CLI, Deep Code CLI, MiMo Code, oh-my-pi, pi, jcode, Janus or Reasonix session, shown to you first
                          # (--from-session cursor | gemini | opencode | copilot | cline | aider | roo | kilo | zed | vscode | goose | continue | qwen | crush | kimi | codebuff | codewhale | freehand | forge | openhands | vibe | amazon-q | deepcode | mimocode | omp | pi | jcode | janus | claude-code | codex picks that agent's newest)
                          # no hub set up (or --local): kept in the repository, .git/baton/, no daemon
 baton resume [name]      # rebuild that code state here on a new branch, check it matches, acknowledge
                          # no name: the newest handoff waiting in this repository; --list: all of them
-                         # [--format codex|open-interpreter|claude-code|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed|vscode|goose|continue|qwen|crush|kimi|codebuff|codewhale|freehand|forge|openhands|vibe|amazon-q|deepcode|mimocode|omp|pi|jcode|janus|reasonix|reasonix]: how to write the session brief, if any;
+                         # [--format codex|open-interpreter|claude-code|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed|vscode|goose|continue|qwen|crush|kimi|codebuff|codewhale|freehand|forge|openhands|vibe|amazon-q|deepcode|mimocode|omp|pi|jcode|janus|reasonix]: how to write the session brief, if any;
                          # as Cursor (--agent cursor) it also goes to .cursor/rules/baton-handoff.mdc,
                          # as Gemini CLI (--agent gemini) to GEMINI.md (never over your own: then BATON-HANDOFF.md),
                          # as OpenCode (--agent opencode) to AGENTS.md (beside your own AGENTS.md or CLAUDE.md:
