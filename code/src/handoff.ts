@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, REASONIX_CONTEXT, REASONIX_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 import { freehandHomeDir } from './freehand-session.js';
 
@@ -338,11 +338,13 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * Janus runs the pi engine 1.6.1, which sets `PI_CODING_AGENT=true` and `AI_AGENT=pi` itself (same literals as pi), and
  * its `lib/main.mjs` sets `JANUS_ROOT` and `JANUS_CODING_AGENT_DIR` in its own process and every command it runs; those
  * two name Janus, not pi.
+ * Reasonix sets `REASONIX_AGENT_CHILD=1` in every shell and tool subprocess its host starts (studio v2.61.0
+ * `internal/base/secrets/redact.go` `AgentChildEnv`), so it names Reasonix and nothing else.
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
-export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode' | 'janus' | undefined {
-  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode' | 'janus')[] = [];
+export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode' | 'janus' | 'reasonix' | undefined {
+  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode' | 'janus' | 'reasonix')[] = [];
   if (env.CLAUDECODE === '1') found.push('claude-code');
   if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED) found.push('codex');
   if (env.GEMINI_CLI === '1') found.push('gemini');
@@ -361,6 +363,7 @@ export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code
   if (env.JANUS_ROOT || env.JANUS_CODING_AGENT_DIR) found.push('janus');
   else if (env.PI_CODING_AGENT === 'true') found.push('pi');
   if (env.JCODE_SESSION_ID) found.push('jcode');
+  if (env.REASONIX_AGENT_CHILD === '1') found.push('reasonix');
   return found.length === 1 ? found[0] : undefined;
 }
 
@@ -406,6 +409,13 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // Janus runs the pi engine with config folder .janus (v0.3.2 `lib/engine.mjs`; pi 1.6.1 `resource-loader.ts` `discoverAppendSystemPromptFile`): it reads .janus/APPEND_SYSTEM.md when a session starts in a trusted project; /reload reads it again.
     if (callingAgent(env) === 'janus') return `The brief is in Janus's system prompt file now (${JANUS_APPEND}, or the file named above): run /reload to load it into this session, or read the file now.`;
     return `Next: start janus at the top of this repository and trust the project when Janus asks (Janus reads ${JANUS_APPEND} only in a trusted project): when the line above says ${JANUS_APPEND}, the session has the brief appended to its system prompt. Otherwise tell Janus "read ${JANUS_FALLBACK}" in your first message. Delete the file once the work is picked up.`;
+  }
+  if (format === 'reasonix') {
+    // Reasonix loads the workspace's instruction documents (REASONIX.md, AGENTS.md, CLAUDE.md and their .local
+    // variants) when a session starts (studio v2.61.0 `internal/state/instruction/resolver.go`); a running session
+    // keeps the context it began with.
+    if (callingAgent(env) === 'reasonix') return `The brief is in Reasonix's project instructions now (${REASONIX_CONTEXT}, or the file named above): Reasonix reads it when a session starts, so read the file now or start a new session in this folder.`;
+    return `Next: start a new Reasonix session (reasonix) at the top of this repository (Reasonix loads ${REASONIX_CONTEXT} with AGENTS.md and CLAUDE.md when a session starts): when the line above says ${REASONIX_CONTEXT}, the session has the brief. Otherwise tell Reasonix "read ${REASONIX_FALLBACK}" in your first message. Delete the file once the work is picked up.`;
   }
   if (format === 'codebuff') {
     // Codebuff reads the root AGENTS.md (or CLAUDE.md) into the system prompt when a chat starts; a chat resumed from
@@ -1899,6 +1909,55 @@ export async function writeJanusContext(repoDir: string, text: string): Promise<
     return { file, via: 'file', excluded: await excludeFromGit(repo, JANUS_FALLBACK, why) };
   }
   throw new Error(`This repository has a ${JANUS_APPEND} that Baton did not write (or git tracks it) and a ${JANUS_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
+}
+
+export interface ReasonixContextResult {
+  /** The file the brief is in ({@link REASONIX_CONTEXT}, or {@link REASONIX_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** `instructions`: `REASONIX.md` at the top of the repository, loaded with AGENTS.md and CLAUDE.md when a session starts; `file`: a plain file Reasonix is told to read. */
+  via: 'instructions' | 'file';
+}
+
+/**
+ * Write the brief, in the Reasonix format, where Reasonix reads project instructions, and keep it out of git
+ * (`info/exclude`, as for the other agents). Reasonix (studio v2.61.0 `internal/state/instruction/resolver.go`)
+ * loads the instruction documents of the workspace root — REASONIX.md, AGENTS.md, CLAUDE.md, then REASONIX.local.md,
+ * AGENTS.local.md, CLAUDE.local.md — and keeps every distinct one, so REASONIX.md sits beside the repository's
+ * AGENTS.md and CLAUDE.md:
+ * - no REASONIX.md of the person's at the top (none, or one Baton wrote: {@link HANDOFF_MARK} in its first lines): the
+ *   brief is `REASONIX.md`;
+ * - the person's own (any letter case of the name, as a case-insensitive disk would read it): {@link REASONIX_FALLBACK},
+ *   a plain file; the caller says how to have Reasonix read it.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the
+ * brief is printed).
+ */
+export async function writeReasonixContext(repoDir: string, text: string): Promise<ReasonixContextResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for Reasonix (never committed)';
+  const names = await readdir(repo).catch(() => [] as string[]);
+  // REASONIX.md in any letter case: on a case-insensitive disk Reasonix reads any of them as the same file.
+  let free = !(await tracked(repo, REASONIX_CONTEXT));
+  for (const name of names.filter((n) => n.toLowerCase() === REASONIX_CONTEXT.toLowerCase())) {
+    const existing = await readFile(path.join(repo, name), 'utf8').catch(() => undefined);
+    if ((existing !== undefined && !ours(existing)) || (await tracked(repo, name))) free = false;
+  }
+  if (free) {
+    const file = path.join(repo, REASONIX_CONTEXT);
+    await writeFile(file, body);
+    return { file, via: 'instructions', excluded: await excludeFromGit(repo, REASONIX_CONTEXT, why) };
+  }
+  const existing = await readFile(path.join(repo, ...REASONIX_FALLBACK.split('/')), 'utf8').catch(() => undefined);
+  if ((existing === undefined || ours(existing)) && !(await tracked(repo, REASONIX_FALLBACK))) {
+    const file = path.join(repo, ...REASONIX_FALLBACK.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'file', excluded: await excludeFromGit(repo, REASONIX_FALLBACK, why) };
+  }
+  throw new Error(`This repository has a ${REASONIX_CONTEXT} that Baton did not write (or git tracks it) and a ${REASONIX_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface AiderHandoffResult {

@@ -338,6 +338,20 @@
  *   tools answer in text and the gallery is a link. The agent label is `janus`, the name a handoff `--to janus` is
  *   addressed to (and `<user>/janus` in the roster).
  *
+ * - Reasonix (esengine/DeepSeek-Reasonix, the coding agent `reasonix`, studio v2.61.0, commit cd20bb5, MIT), as read
+ *   in its source; Reasonix was not run here. Its project MCP file is Claude Code's `.mcp.json` at the repository root
+ *   (`internal/contract/config/mcpjson.go` `mcpJSONFile`, `loadMCPJSON`: top-level `mcpServers`, entries `{ command,
+ *   args, env?, ... }`, plain JSON; also read by Claude Code), merged over the user's own servers. A server declared by
+ *   the repository does not start until the person approves it: `reasonix mcp enable baton` (an undecided
+ *   repository-declared server stays off, `internal/contract/config/activation_mcp.go`). The user-wide file is
+ *   Reasonix's home `config.toml` (`$REASONIX_HOME/config.toml`, else `~/.reasonix/config.toml`; `%APPDATA%\reasonix\
+ *   config.toml` on Windows), where an MCP server is a `[[plugins]]` array-of-tables entry with `name`, `command`,
+ *   `args` (and `env`, `auto_start`, `load`, timeouts, ...; `internal/contract/config/plugin_entry.go`); such a server
+ *   starts by default. The home is `$BATON_REASONIX_DIR` (Baton's own, for tests), else `$REASONIX_HOME`, else
+ *   `~/.reasonix`; `config.toml` stays in the home even when `$REASONIX_STATE_HOME` moves sessions. Reasonix draws no
+ *   MCP Apps views (its terminal and desktop answer in text): the tools answer in text and the gallery is a link. The
+ *   agent label is `reasonix`, the name a handoff `--to reasonix` is addressed to (and `<user>/reasonix` in the roster).
+ *
  * - Amazon Q Developer CLI (AWS's terminal agent, `q`, github.com/aws/amazon-q-developer-cli), as read at tag v1.19.7
  *   (cf39ab6); Amazon Q was not run here. Its global MCP file: `~/.aws/amazonq/mcp.json` (`crates/chat-cli/src/util/paths.rs`
  *   `global::MCP_CONFIG`, `src/cli/mcp.rs` default scope); a project `.amazonq/mcp.json`
@@ -403,7 +417,7 @@ import { planVibeConfig, removeVibeConfig, VibeTomlError } from './vibe-toml.js'
 import { DshYamlError, planDshPatch, removeDshPatch } from './dsh-yaml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp', 'pi', 'jcode', 'janus', 'dsh'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp', 'pi', 'jcode', 'janus', 'reasonix', 'dsh'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -438,9 +452,10 @@ export const CLIENT_NAMES: Record<Client, string> = {
   jcode: 'jcode',
   dsh: 'DeepSeek Harness',
   janus: 'Janus',
+  reasonix: 'Reasonix',
 };
 /** Clients with a second, user-wide file (`--global`). */
-export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue', 'mimocode', 'pi', 'jcode', 'janus'];
+export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue', 'mimocode', 'pi', 'jcode', 'janus', 'reasonix'];
 /** Desktop apps that may start a server without the shell's PATH: they get an absolute Node (OpenCode as Cursor). */
 const GUI_CLIENTS: readonly Client[] = ['claude-desktop', 'vscode', 'cursor', 'opencode', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'dsh'];
 /** Platforms Claude Desktop runs on (Linux as a beta). */
@@ -516,6 +531,8 @@ export const FORGE_KEEP = ['timeout', 'disable'] as const;
 export const PI_KEEP = ['enabled', 'exposure', 'toolExposure', 'timeout', 'protocol', 'description', 'env', 'cwd'] as const;
 /** jcode's entry keys that are the user's (McpServerConfig): not a difference, kept on update. */
 export const JCODE_KEEP = ['env', 'shared', 'type', 'headers', 'enabled', 'disabled', 'timeout_secs'] as const;
+/** Reasonix's entry keys that are the user's (PluginEntry / mcpServerSpec): not a difference, kept on update. */
+export const REASONIX_KEEP = ['env', 'type', 'auto_start', 'load', 'startup_timeout_seconds', 'call_timeout_seconds', 'tool_timeout_seconds', 'disabled_tools', 'alwaysLoad', 'always_load', 'concurrency', 'headers', 'url'] as const;
 
 /** The file VS Code's entry goes in: its own `.vscode/mcp.json` (its docs: deprecated, removed February 2027) or the project's `.mcp.json`. */
 export type VscodeFile = 'vscode' | 'root';
@@ -805,6 +822,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'janus':
       // The project's .janus/mcp.json (the pi engine read in a trusted project); with --global the agent dir's mcp.json, for every project.
       return options.global ? p.join(janusConfigDir(p, home, input.project, env), 'mcp.json') : p.join(input.project, '.janus', 'mcp.json');
+    case 'reasonix':
+      // The project's .mcp.json (Claude Code's file, read at the workspace root); with --global the Reasonix home's config.toml ([[plugins]]).
+      return options.global ? p.join(reasonixHomeDir(p, home, input.project, env), 'config.toml') : p.join(input.project, '.mcp.json');
   }
 }
 
@@ -1009,6 +1029,28 @@ export function janusConfigDir(p: path.PlatformPath, home: string, project: stri
   return p.join(home, '.janus', 'agent');
 }
 
+/**
+ * Reasonix's home (`internal/contract/config/storage_roots.go` `defaultHomeDir`, `REASONIX_HOME`): `$BATON_REASONIX_DIR`
+ * (Baton's own), else `$REASONIX_HOME` (`~` expanded; a relative one from the project), else `~/.reasonix` on macOS and
+ * Linux, `%APPDATA%\reasonix` on Windows (`%USERPROFILE%\AppData\Roaming\reasonix` without APPDATA). Its
+ * `config.toml` is the user-level MCP file; `REASONIX_STATE_HOME` moves sessions only, never this file.
+ */
+export function reasonixHomeDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
+  const expand = (value: string): string => {
+    let out = value.trim();
+    if (out === '~' || out.startsWith('~/') || out.startsWith('~\\')) out = p.join(home, ...out.slice(2).split(/[/\\]+/).filter(Boolean));
+    return p.isAbsolute(out) ? out : p.resolve(project, out);
+  };
+  if (env.BATON_REASONIX_DIR) return expand(env.BATON_REASONIX_DIR);
+  if (env.REASONIX_HOME) return expand(env.REASONIX_HOME);
+  if (p.sep === '\\') {
+    const appdata = env.APPDATA?.trim();
+    if (appdata) return p.join(appdata, 'reasonix');
+    return p.join(home, 'AppData', 'Roaming', 'reasonix');
+  }
+  return p.join(home, '.reasonix');
+}
+
 /** A config file that does not parse, or holds the entry in a form this does not edit. */
 /** DeepSeek Harness home: $DSH_HOME (blank is unset, ~ expanded, a relative one from the project), else ~/.dsh (resolveDshHome). */
 export function dshHomeDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
@@ -1025,7 +1067,7 @@ export interface Target {
   client: Client;
   file: string;
   /** `yaml` is Continue's block file (Baton's own, written whole), `goose-yaml` Goose's config.yaml (goose-yaml.ts), `vibe-toml` Mistral Vibe's config.toml (vibe-toml.ts). */
-  format: 'json' | 'toml' | 'yaml' | 'goose-yaml' | 'vibe-toml' | 'dsh-yaml';
+  format: 'json' | 'toml' | 'yaml' | 'goose-yaml' | 'vibe-toml' | 'dsh-yaml' | 'reasonix-toml';
   /** The object that holds the servers: `servers` for VS Code's own file, `mcp` for OpenCode, `extensions` for Goose, `mcp_servers` for Freehand and Mistral Vibe, `mcpServers` for the other files (the project's `.mcp.json` too). */
   key: string;
   /** JSON with `//` and `/* *\/` comments allowed (VS Code's own file, Cursor, Gemini CLI, Qwen Code, OpenCode, Copilot CLI, Kilo Code, Zed read them). */
@@ -1042,13 +1084,13 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
   return {
     client,
     file: configFile(client, input, options),
-    format: client === 'codex' || client === 'open-interpreter' ? 'toml' : client === 'vibe' ? 'vibe-toml' : client === 'continue' ? 'yaml' : client === 'goose' ? 'goose-yaml' : client === 'dsh' ? 'dsh-yaml' : 'json',
+    format: client === 'codex' || client === 'open-interpreter' ? 'toml' : client === 'vibe' ? 'vibe-toml' : client === 'continue' ? 'yaml' : client === 'goose' ? 'goose-yaml' : client === 'dsh' ? 'dsh-yaml' : client === 'reasonix' && options.global ? 'reasonix-toml' : 'json',
     key: ownVscodeFile || client === 'codewhale' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' || client === 'mimocode' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'goose' ? 'extensions' : client === 'freehand' || client === 'vibe' ? 'mcp_servers' : 'mcpServers',
     // The project's .mcp.json is shared with Claude Code, which reads plain JSON: no comments there.
     comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'mimocode' || client === 'copilot' || client === 'zed',
     trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed' || client === 'mimocode',
     entry: entryFor(client, input),
-    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : client === 'forge' ? { keep: FORGE_KEEP } : client === 'openhands' ? { keep: OPENHANDS_KEEP } : client === 'pi' ? { keep: PI_KEEP } : client === 'jcode' ? { keep: JCODE_KEEP } : {}),
+    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : client === 'forge' ? { keep: FORGE_KEEP } : client === 'openhands' ? { keep: OPENHANDS_KEEP } : client === 'pi' ? { keep: PI_KEEP } : client === 'jcode' ? { keep: JCODE_KEEP } : client === 'reasonix' ? { keep: REASONIX_KEEP } : {}),
   };
 }
 
@@ -1820,6 +1862,114 @@ export function removeToml(text: string | null, name = SERVER_NAME): Edit {
   return { status: 'remove', text: next };
 }
 
+// Reasonix's user config.toml: MCP servers are `[[plugins]]` array-of-tables entries with `name`, `command`, `args`
+// (internal/contract/config/plugin_entry.go). One splice: the baton block is replaced, appended or cut.
+
+interface ReasonixPluginBlock {
+  start: number;
+  end: number;
+  statements: TomlStatement[];
+  name: string;
+}
+
+/** The `[[plugins]]` blocks of a Reasonix config.toml, each with its `name`. Refuses inline `plugins = [...]`. */
+function reasonixPluginBlocks(text: string): ReasonixPluginBlock[] {
+  const statements = scanToml(text);
+  const blocks: ReasonixPluginBlock[] = [];
+  for (let i = 0; i < statements.length; i++) {
+    const st = statements[i]!;
+    if (st.kind === 'kv' && st.path.length === 1 && st.path[0] === 'plugins') {
+      throw new ConfigError(`plugins is written as an inline value (line ${text.slice(0, st.start).split('\n').length}): add or remove the baton [[plugins]] entry by hand.`);
+    }
+    if (st.kind !== 'array' || st.path.length !== 1 || st.path[0] !== 'plugins') continue;
+    let last = i;
+    for (let j = i + 1; j < statements.length && statements[j]!.kind === 'kv'; j++) last = j;
+    const kvs = statements.slice(i + 1, last + 1);
+    const nameKv = kvs.find((k) => k.path.length === 2 && k.path[0] === 'plugins' && k.path[1] === 'name');
+    const name = nameKv?.value !== undefined ? tomlString(nameKv.value.trim()) ?? '' : '';
+    blocks.push({ start: st.start, end: statements[last]!.end, statements: statements.slice(i, last + 1), name });
+    i = last;
+  }
+  return blocks;
+}
+
+function reasonixPluginBlock(text: string, name: string): ReasonixPluginBlock | null {
+  return reasonixPluginBlocks(text).find((b) => b.name === name) ?? null;
+}
+
+function reasonixPluginTable(entry: StdioEntry, name: string, nl: string): string {
+  return ['[[plugins]]', `name = ${tomlQuote(name)}`, `command = ${tomlQuote(entry.command)}`, `args = [${entry.args.map(tomlQuote).join(', ')}]`, ''].join(nl);
+}
+
+function sameReasonixEntry(block: ReasonixPluginBlock, entry: StdioEntry): boolean {
+  const kvs = block.statements.filter((st) => st.kind === 'kv');
+  if (block.statements.length !== kvs.length + 1 || kvs.length !== 3) return false;
+  const get = (k: string) => kvs.find((st) => st.path.length === 2 && st.path[0] === 'plugins' && st.path[1] === k)?.value;
+  const name = get('name');
+  const command = get('command');
+  const args = get('args');
+  if (name === undefined || command === undefined || args === undefined) return false;
+  const parsedArgs = tomlStringArray(args);
+  return tomlString(command.trim()) === entry.command && parsedArgs !== undefined && parsedArgs.length === entry.args.length && parsedArgs.every((a, i) => a === entry.args[i]);
+}
+
+function checkReasonixToml(oldText: string, newText: string, name: string, wanted: StdioEntry | null): void {
+  const outside = (text: string) => {
+    const block = reasonixPluginBlock(text, name);
+    const skip = new Set(block?.statements ?? []);
+    return scanToml(text)
+      .filter((st) => !skip.has(st))
+      .map((st) => `${st.kind} ${JSON.stringify(st.path)} ${text.slice(st.start, st.end).trimEnd()}`);
+  };
+  const before = outside(oldText);
+  const after = outside(newText);
+  const block = reasonixPluginBlock(newText, name);
+  const ok = wanted ? block !== null && sameReasonixEntry(block, wanted) : block === null;
+  if (!ok || before.length !== after.length || before.some((line, i) => line !== after[i])) {
+    throw new Error(`internal check failed: the edited file would differ in more than the ${name} entry. Nothing was written.`);
+  }
+}
+
+/** Adds or replaces the `[[plugins]]` entry named `name` in Reasonix's config.toml, changing nothing else. */
+export function planReasonixConfig(text: string | null, entry: StdioEntry, name = SERVER_NAME): Edit {
+  const old = text ?? '';
+  const nl = newline(old);
+  const block = reasonixPluginBlock(old, name);
+  const table = reasonixPluginTable(entry, name, nl);
+  let next: string;
+  let status: EditStatus;
+  if (block) {
+    if (sameReasonixEntry(block, entry)) return { status: 'same', text: old };
+    next = old.slice(0, block.start) + table + old.slice(block.end);
+    status = 'update';
+  } else {
+    let base = old;
+    if (base.trim() !== '') {
+      if (!base.endsWith('\n')) base += nl;
+      if (!base.endsWith(nl + nl)) base += nl;
+    } else base = '';
+    next = base + table;
+    status = 'add';
+  }
+  checkReasonixToml(old, next, name, entry);
+  return { status, text: next };
+}
+
+/** Takes the `[[plugins]]` entry named `name` out of Reasonix's config.toml, changing nothing else. */
+export function removeReasonixConfig(text: string | null, name = SERVER_NAME): Edit {
+  if (text === null) return { status: 'absent', text: '' };
+  const nl = newline(text);
+  const block = reasonixPluginBlock(text, name);
+  if (!block) return { status: 'absent', text };
+  let before = text.slice(0, block.start);
+  let after = text.slice(block.end);
+  if ((before === '' || before.endsWith(nl + nl)) && after.startsWith(nl)) after = after.slice(nl.length);
+  if (after.trim() === '' && before.endsWith(nl + nl)) before = before.replace(/(\r?\n)+$/, nl);
+  const next = before + after;
+  checkReasonixToml(text, next, name, null);
+  return { status: 'remove', text: next };
+}
+
 // ---------------------------------------------------------------------------------------------
 // The diff shown before writing.
 
@@ -2136,6 +2286,14 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `Janus reads mcp.json when it starts: start janus in ${global ? 'any folder' : 'this folder'} and trust the project; /mcp shows the servers, and /reload after an outside change.`,
         "Janus does not render MCP Apps views (the pi engine omits ui:// resources), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
       ].join('\n');
+    case 'reasonix':
+      return [
+        global
+          ? "That is Reasonix's user config.toml in its home ($REASONIX_HOME/config.toml, else ~/.reasonix/config.toml): the baton [[plugins]] entry applies to every project (Baton is not tied to one), and a server declared there starts by default."
+          : `That is the project's .mcp.json at the repository root: Reasonix reads it (Claude Code does too), and a server a repository declares does not start until you approve it: run \`reasonix mcp enable ${SERVER_NAME}\` in ${input.project}.`,
+        `Reasonix reads its MCP servers when a session starts: start reasonix in ${global ? 'any folder' : 'this folder'}; \`reasonix mcp list\` lists them and /mcp in a session shows or reconnects them.`,
+        "Reasonix does not render MCP Apps views (its terminal and desktop answer in text), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
+      ].join('\n');
     case 'kimi':
       return [
         "That is Kimi CLI's MCP file: it applies to every project (Baton is not tied to one).",
@@ -2217,7 +2375,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json), continue (~/.continue/mcpServers/), pi (~/.pi/agent/mcp.json), jcode (~/.jcode/mcp.json, $JCODE_HOME/mcp.json), janus (~/.janus/agent/mcp.json, $JANUS_HOME/agent/mcp.json) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' || client === 'omp' || client === 'janus' || client === 'dsh' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json), continue (~/.continue/mcpServers/), pi (~/.pi/agent/mcp.json), jcode (~/.jcode/mcp.json, $JCODE_HOME/mcp.json), janus (~/.janus/agent/mcp.json, $JANUS_HOME/agent/mcp.json), reasonix (~/.reasonix/config.toml, $REASONIX_HOME/config.toml) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' || client === 'omp' || client === 'janus' || client === 'dsh' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {
@@ -2342,7 +2500,14 @@ export async function runConnect(run: ConnectRun): Promise<number> {
       if ('servers' in record) t.key = 'servers';
     }
     if (t.format === 'toml') edit = action === 'write' ? planToml(original, t.entry as StdioEntry) : removeToml(original);
-    else if (t.format === 'vibe-toml') {
+    else if (t.format === 'reasonix-toml') {
+      try {
+        edit = action === 'write' ? planReasonixConfig(original, t.entry as StdioEntry, SERVER_NAME) : removeReasonixConfig(original, SERVER_NAME);
+      } catch (error) {
+        if (error instanceof ConfigError) throw error;
+        throw error;
+      }
+    } else if (t.format === 'vibe-toml') {
       try {
         edit = action === 'write' ? planVibeConfig(original, t.entry as StdioEntry, SERVER_NAME) : removeVibeConfig(original, SERVER_NAME);
       } catch (error) {
