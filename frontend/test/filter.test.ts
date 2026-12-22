@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { artifactMatches, authorMatches, identityOptions } from '../src/filter';
+import { artifactMatches, authorMatches, filterValue, identityOptions } from '../src/filter';
 import type { Artifact } from '../src/types';
 
 function artifact(over: Partial<Artifact> = {}): Artifact {
@@ -62,4 +62,14 @@ test('identityOptions lists people, agents and machines once each, in the order 
     { group: 'machine', value: 'bob-linux' },
   ]);
   assert.deepEqual([...identityOptions([{ user: '', agent: '', machine: '' }]).values()], [], 'empty labels are skipped');
+});
+
+test('filterValue picks the option that matches a linked filter in any letter case', () => {
+  const values = ['alice', 'codex', 'alice-mbp'];
+  assert.equal(filterValue(values, 'codex'), 'codex');
+  assert.equal(filterValue(values, 'CODEX'), 'codex', 'a hand-typed ?by=CODEX still shows the codex option');
+  assert.equal(filterValue(values, ' Alice-MBP '), 'alice-mbp');
+  assert.equal(filterValue(values, 'nobody'), 'nobody', 'a name with no option yet stays as typed');
+  assert.equal(filterValue(values, ''), '');
+  assert.equal(filterValue(values, '  '), '');
 });

@@ -1,5 +1,5 @@
 import { isExternalLink, type Env } from './data/env';
-import { authorMatches, identityOptions, type IdentityOption } from './filter';
+import { authorMatches, filterValue, identityOptions, type IdentityOption } from './filter';
 import { DetailFlow, type DetailPorts } from './flows/detail';
 import { el, errorText } from './render';
 import { actionBar, type ActionBar } from './ui/action-bar';
@@ -15,7 +15,7 @@ import { onListKey, rowButtons, syncTabStops } from './ui/list-keys';
 import { PRESETS, type SurfaceId, type SurfacePreset } from './ui/presets';
 import { sameRoute, type GalleryRoute } from './ui/route';
 import { galleryShell, type ListView } from './ui/shell';
-import { capNote, shownNote, spaceStats } from './ui/space-stats';
+import { capNote, filteredInboxTotal, shownNote, spaceStats } from './ui/space-stats';
 import { ViewMenu } from './ui/view-menu';
 import type { Artifact, Body, Identity, Snapshot, Source } from './types';
 
@@ -433,7 +433,8 @@ export class Gallery {
     this.#statsEl.replaceChildren(
       ...spaceStats({
         space: s,
-        cap: capNote(this.#view, items.length, data.inboxTotal, data.listLimit),
+        // A publisher filter narrows the inbox here; it is not a cut, and a capped inbox does not tell how many match.
+        cap: capNote(this.#view, items.length, filteredInboxTotal(this.#by, items.length, data.inbox.length, data.inboxTotal), data.listLimit),
         rename: env.renameUser?.bind(env),
         onRenamed: async (user) => {
           await this.refresh();
@@ -502,7 +503,7 @@ export class Gallery {
         if (groupEl.children.length > 0) options.push(groupEl);
       }
       this.#filterEl.replaceChildren(...options);
-      this.#filterEl.value = this.#by;
+      this.#filterEl.value = filterValue(entries.map(([, o]) => o.value), this.#by);
     };
     const signature = `${this.#by}|${entries.map(([k, o]) => `${o.group}:${o.value}`).join(',')}`;
     if (signature === this.#filterSignature) return;

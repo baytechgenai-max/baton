@@ -32,6 +32,16 @@ export function capNote(view: 'all' | 'inbox', shown: number, inboxTotal?: numbe
   return listLimit && shown >= listLimit ? `Showing the newest ${shown} artifacts.` : '';
 }
 
+/**
+ * The inbox total `capNote` compares against when a publisher filter narrows the inbox: the filtered count
+ * when the whole inbox is in hand (the filter is not a cut, so nothing is said), or undefined when the inbox
+ * page itself was capped and how many of the handoffs match the filter is not known.
+ */
+export function filteredInboxTotal(by: string, shown: number, inboxInHand: number, inboxTotal?: number): number | undefined {
+  if (!by) return inboxTotal;
+  return inboxInHand < (inboxTotal ?? 0) ? undefined : shown;
+}
+
 export interface SpaceStatsProps {
   space: SpaceOverview;
   /** From `capNote`; empty for none. */

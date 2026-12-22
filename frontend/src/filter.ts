@@ -20,6 +20,18 @@ export function artifactMatches(a: Artifact, q: string, by = ''): boolean {
   return terms.every((t) => hay.includes(t));
 }
 
+/**
+ * The filter option that stands for `by`: a linked `?by=CODEX` picks the option `codex` (so the select shows
+ * the active filter instead of blank), and a name with no option yet stays as typed.
+ */
+export function filterValue(values: Iterable<string>, by: string): string {
+  const typed = by.trim();
+  const needle = typed.toLowerCase();
+  if (!needle) return '';
+  for (const v of values) if (v.toLowerCase() === needle) return v;
+  return typed;
+}
+
 export interface IdentityOption {
   group: 'user' | 'agent' | 'machine';
   value: string;

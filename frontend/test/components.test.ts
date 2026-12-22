@@ -6,7 +6,7 @@ import { availableActions, capabilities, compareSpec, type ActionContext } from 
 import { PRESETS } from '../src/ui/presets';
 import { versionModel } from '../src/ui/detail-versions';
 import { emptyListModel } from '../src/ui/empty-state';
-import { capNote } from '../src/ui/space-stats';
+import { capNote, filteredInboxTotal } from '../src/ui/space-stats';
 import type { Artifact } from '../src/types';
 
 function artifact(over: Partial<Artifact> = {}): Artifact {
@@ -156,4 +156,17 @@ test('empty list: a publisher filter names who is missing and offers to clear it
   assert.deepEqual(emptyListModel('all', 'plan', 'hint', 'bob'), { text: 'No artifacts from bob match that search.', action: { id: 'clear-filter', label: 'Clear filter' } });
   assert.deepEqual(emptyListModel('inbox', '', 'hint', 'codex'), { text: 'No open handoffs for you from codex.', action: { id: 'clear-filter', label: 'Clear filter' } });
   assert.deepEqual(emptyListModel('all', '', 'hint'), { text: 'hint' }, 'no filter keeps the old behaviour');
+});
+
+test('inbox cap note: a publisher filter is not a cut; a capped inbox does not claim a filtered total', () => {
+  // The whole inbox is in hand: a filter narrowing 2 to 1 is not "showing 1 of 2".
+  assert.equal(capNote('inbox', 1, filteredInboxTotal('bob', 1, 2, 2)), '');
+  assert.equal(capNote('inbox', 1, filteredInboxTotal('bob', 1, 1, 1)), '', 'static demo: total already the filtered count');
+  // No filter: the real total is reported as before.
+  assert.equal(capNote('inbox', 50, filteredInboxTotal('', 50, 50, 130)), 'Showing the newest 50 of 130.');
+  // A capped inbox (50 of 130 in hand) narrowed by a filter: the filtered total is unknown, so nothing is claimed.
+  assert.equal(capNote('inbox', 3, filteredInboxTotal('bob', 3, 50, 130)), '');
+  assert.equal(capNote('inbox', 3, filteredInboxTotal('bob', 3, 50)), '');
+  // A capped inbox with no filter still says so.
+  assert.equal(capNote('inbox', 50, filteredInboxTotal('', 50, 50, 130)), 'Showing the newest 50 of 130.');
 });
