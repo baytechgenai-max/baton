@@ -2117,6 +2117,8 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['omp', []],
     ['pi', []],
     ['pi', ['--global']],
+    ['janus', []],
+    ['janus', ['--global']],
     ['dsh', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // Goose's config.yaml must exist (its own first run makes it): a minimal one, as `goose configure` leaves it.
@@ -2228,6 +2230,23 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
   const piGlobal = (JSON.parse(readFileSync(path.join(c.home, '.pi', 'agent', 'mcp.json'), 'utf8')) as { mcpServers: { baton: { command: string; args: string[] } } }).mcpServers.baton;
   assert.equal(piGlobal.command, process.execPath, 'pi global gets this Node (the sandbox PATH has no node)');
   assert.deepEqual(piGlobal.args.slice(1), ['--agent', 'pi']);
+  // Janus (the pi engine under .janus): the project's .janus/mcp.json, and with --global the agent dir's mcp.json.
+  const janusText = readFileSync(path.join(c.project, '.janus', 'mcp.json'), 'utf8');
+  assert.ok(!/\/\/|\/\*|,\s*[}\]]/.test(janusText), 'no comments, no trailing commas');
+  const janusEntry = (JSON.parse(janusText) as { mcpServers: { baton: Record<string, unknown> } }).mcpServers.baton;
+  assert.deepEqual(Object.keys(janusEntry).sort(), ['args', 'command']);
+  assert.deepEqual((janusEntry.args as string[]).slice(1), ['--agent', 'janus'], 'the label matches the handoff label <user>/janus');
+  const janusGlobal = (JSON.parse(readFileSync(path.join(c.home, '.janus', 'agent', 'mcp.json'), 'utf8')) as { mcpServers: { baton: { command: string; args: string[] } } }).mcpServers.baton;
+  assert.equal(janusGlobal.command, process.execPath, 'Janus global gets this Node (the sandbox PATH has no node)');
+  assert.deepEqual(janusGlobal.args.slice(1), ['--agent', 'janus']);
+  // DeepSeek Harness: the home patch layer, one inserted @deepseek-ai/dsh-mcp-client row with this Node.
+  const dshText = readFileSync(path.join(c.home, '.dsh', 'cordis.patch.yml'), 'utf8');
+  assert.match(dshText, /^- insert:\n    - id: mcp-baton\n/);
+  assert.match(dshText, /name: '@deepseek-ai\/dsh-mcp-client'/);
+  assert.match(dshText, /serverName: baton/);
+  assert.match(dshText, /transport: stdio/);
+  assert.ok(dshText.includes(`command: '${process.execPath}'`), dshText);
+  assert.match(dshText, /args: \['.*mcp\.js', '--agent', 'dsh'\]/);
   const copilot = (JSON.parse(readFileSync(path.join(c.home, '.copilot', 'mcp-config.json'), 'utf8')) as { mcpServers: { baton: { type: string; command: string; args: string[]; tools: string[] } } }).mcpServers.baton;
   assert.equal(copilot.type, 'local');
   assert.deepEqual(copilot.tools, ['*']);

@@ -299,10 +299,13 @@ test('publisher filter: pick a user, agent or machine, combine with search, clea
   assert.equal(await page.locator('[data-role="filter-by"]').inputValue(), '');
   assert.deepEqual((await page.evaluate(() => window.dom.log.routes)).at(-1), {});
 
-  // A linked filter opens already applied.
+  // A linked filter opens already applied, in any letter case: the select shows the option that matches.
   await mount({ snapshot: snapshot({ artifacts: [a3, a2, a1] }), route: { by: 'alice-mbp' } });
   assert.equal(await page.locator('[data-role="filter-by"]').inputValue(), 'alice-mbp');
   assert.deepEqual(await page.locator('[data-role="artifact-item"]').evaluateAll((l) => l.map((x) => x.getAttribute('data-artifact-id'))), ['art_1']);
+  await mount({ snapshot: snapshot({ artifacts: [a3, a2, a1] }), route: { by: 'CODEX' } });
+  assert.equal(await page.locator('[data-role="filter-by"]').inputValue(), 'codex');
+  assert.deepEqual(await page.locator('[data-role="artifact-item"]').evaluateAll((l) => l.map((x) => x.getAttribute('data-artifact-id'))), ['art_3', 'art_2']);
   noProblems();
 });
 
