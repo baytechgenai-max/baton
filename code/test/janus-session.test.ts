@@ -4,14 +4,14 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { HANDOFF_MARK, JANUS_APPEND, JANUS_FALLBACK, buildBrief, formatBrief, formatFor, knownAgent, parseBrief } from '../src/brief.js';
+import { HANDOFF_MARK, JANUS_APPEND, JANUS_FALLBACK, buildBrief, formatBrief, formatFor, knownAgent, parseBrief, renderBriefSection } from '../src/brief.js';
 import { configFile, janusConfigDir, CLIENTS, CLIENT_NAMES, GLOBAL_CLIENTS } from '../src/connect.js';
 import { briefNextStep, callingAgent, writeJanusContext } from '../src/handoff.js';
 import { findJanusSessions, janusAgentDir, janusFolderName, janusHeader, janusHome, janusSessionDir, janusSessionFile, parseJanusSession } from '../src/janus-session.js';
 import { findSessions, parseSession, pickSession, readSession } from '../src/session.js';
 import type { SessionRecord } from '../src/session.js';
 import { PI_FORK_ID, PI_ID, at, piForkStory, piLines, piParentStory, piStory, piV1Story, writePiSession } from './pi-fixtures.js';
-import { LEAKS } from './session-fixtures.js';
+import { LEAKS, claudeSession } from './session-fixtures.js';
 
 /**
  * Janus sessions (janus-sh/Janus v0.3.2, the pi engine under Janus's home ~/.janus and its .janus folder), and the brief
@@ -230,14 +230,18 @@ test('brief for Janus: formatFor, knownAgent, formatBrief (pi format, .janus nam
   const rec = parseJanusSession(piLines(piStory(repo)), repo);
   const brief = buildBrief(rec, { root: repo, target: 'janus', prompts: true });
   const text = formatBrief(brief, 'janus', { from: 'bob/pi@box' });
-  assert.ok(text.includes('# Handoff from bob/pi@box, for Janus'));
+  assert.ok(text.includes('# Handoff from a Janus session, for Janus'));
+  assert.ok(text.includes('Picked up from bob/pi@box'));
   assert.ok(text.includes(HANDOFF_MARK));
   assert.ok(text.includes('.janus/APPEND_SYSTEM.md'));
-  assert.ok(text.includes('## Plan'));
-  assert.ok(text.includes('- [ ]') || text.includes('- [x]') || /npm|greet|test/i.test(text));
+  // Janus (the pi engine) keeps no to-do list: a plan from another agent's handoff is given as the steps it had in mind.
+  const other = buildBrief(parseSession('claude-code', claudeSession(repo)), { root: repo, target: 'janus', prompts: true });
+  const fromClaude = formatBrief(other, 'janus', { from: 'pat/claude-code@m1' });
+  assert.match(fromClaude, /# Handoff from a Claude Code session, for Janus\n/);
+  assert.match(fromClaude, /## Plan\n\nJanus keeps no to-do list; the steps the previous agent had in mind:\n\n- \[x\] Parse --port in the CLI/);
   noLeaks(text);
-  // parseBrief reads it back as a handoff with the session's agent.
-  const parsed = parseBrief(text);
+  // parseBrief reads the rendered session block back as a handoff with the session's agent.
+  const parsed = parseBrief(renderBriefSection(brief));
   assert.ok(parsed);
   assert.equal(parsed!.agent, 'janus');
 
