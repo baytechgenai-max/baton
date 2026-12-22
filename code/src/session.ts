@@ -28,7 +28,13 @@ import { findVibeSessions, parseVibeMessages, readVibeSession, vibeSessionAt } f
  * Claude Code keeps each session as JSONL under `~/.claude/projects/<folder>/<id>.jsonl`, where
  * `<folder>` is the working folder with every character that is not a letter or digit turned
  * into `-`. Codex keeps rollouts under `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, filed by
- * date; the first line (`session_meta`) names the folder. Cursor's agent (the editor's Agent and
+ * date; the first line (`session_meta`) names the folder. Open Interpreter is a distribution fork
+ * of Codex (github.com/openinterpreter/openinterpreter, tag `rust-v0.0.71`, commit cc09c2e) and
+ * keeps the same rollouts, tool names and events under its own home: `$INTERPRETER_HOME` (as
+ * given, `CODEX_HOME` is deliberately ignored: `codex-rs/utils/home-dir/src/lib.rs`) or
+ * `~/.openinterpreter` (`BATON_OI_DIR` replaces both, Baton's own setting for tests), in
+ * `sessions/YYYY/MM/DD/rollout-*.jsonl` (`codex-rs/rollout/src/recorder.rs`). So {@link CodexSession}
+ * reads it, told the agent's name. Cursor's agent (the editor's Agent and
  * the `cursor-agent` CLI) keeps one transcript per chat under
  * `~/.cursor/projects/<folder>/agent-transcripts/<id>/<id>.jsonl`, where `<folder>` is the
  * workspace folder with each run of characters that are not letters or digits turned into one
@@ -80,11 +86,11 @@ import { findVibeSessions, parseVibeMessages, readVibeSession, vibeSessionAt } f
  * and its older one-object `.json` files (as listed at {@link GeminiSession}).
  */
 
-export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'cline' | 'aider' | 'roo' | 'kilo' | 'zed' | 'vscode' | 'goose' | 'continue' | 'qwen' | 'crush' | 'kimi' | 'codewhale' | 'freehand' | 'forge' | 'openhands' | 'vibe';
+export type SessionAgent = 'claude-code' | 'codex' | 'open-interpreter' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'cline' | 'aider' | 'roo' | 'kilo' | 'zed' | 'vscode' | 'goose' | 'continue' | 'qwen' | 'crush' | 'kimi' | 'codewhale' | 'freehand' | 'forge' | 'openhands' | 'vibe';
 
-export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini', 'opencode', 'copilot', 'cline', 'aider', 'roo', 'kilo', 'zed', 'vscode', 'goose', 'continue', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe'];
+export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'open-interpreter', 'cursor', 'gemini', 'opencode', 'copilot', 'cline', 'aider', 'roo', 'kilo', 'zed', 'vscode', 'goose', 'continue', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe'];
 
-export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI', cline: 'Cline', aider: 'Aider', roo: 'Roo Code', kilo: 'Kilo Code', zed: 'Zed', vscode: 'Copilot Chat in VS Code', goose: 'Goose', continue: 'Continue', qwen: 'Qwen Code', crush: 'Crush', kimi: 'Kimi CLI', codewhale: 'Codewhale', freehand: 'Freehand', forge: 'Forge', openhands: 'OpenHands', vibe: 'Mistral Vibe' };
+export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', 'open-interpreter': 'Open Interpreter', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI', cline: 'Cline', aider: 'Aider', roo: 'Roo Code', kilo: 'Kilo Code', zed: 'Zed', vscode: 'Copilot Chat in VS Code', goose: 'Goose', continue: 'Continue', qwen: 'Qwen Code', crush: 'Crush', kimi: 'Kimi CLI', codewhale: 'Codewhale', freehand: 'Freehand', forge: 'Forge', openhands: 'OpenHands', vibe: 'Mistral Vibe' };
 
 export type StepStatus = 'pending' | 'in_progress' | 'completed';
 
@@ -515,7 +521,7 @@ const ONLY_APPLY_PATCH = /^\s*(cd\s+[^;&|]+(&&|;)\s*)?apply_patch\b/;
 
 /** Codex rollout, one line at a time ({@link line}, then {@link finish}). */
 export class CodexSession {
-  readonly rec = emptyRecord('codex');
+  readonly rec: SessionRecord;
   /** `session_meta.parent_thread_id`: this rollout is a sub-agent's. */
   parent?: string;
   // Codex writes the same prompt (and command) more than once: as a response item and as an
@@ -529,6 +535,11 @@ export class CodexSession {
   private readonly fileChanges: { path: string; change: FileChange }[] = [];
   private cwd: string | undefined;
   private lastAssistantText = '';
+
+  /** @param agent - Codex, or Open Interpreter, which writes the same rollouts under its own home. */
+  constructor(agent: 'codex' | 'open-interpreter' = 'codex') {
+    this.rec = emptyRecord(agent);
+  }
 
   line(text: string): void {
     let e: Record<string, unknown>;
@@ -1173,7 +1184,7 @@ export function parseSession(agent: SessionAgent, text: string, cwd?: string): S
   if (agent === 'vscode') return parseVscodeSession(text, cwd);
   // Aider: the text is the repository's .aider.chat.history.md (the newest session in it is read).
   if (agent === 'aider') return parseAiderHistory(text, cwd);
-  const parser = agent === 'claude-code' ? new ClaudeSession() : agent === 'codex' ? new CodexSession() : new CursorSession(cwd);
+  const parser = agent === 'claude-code' ? new ClaudeSession() : agent === 'codex' || agent === 'open-interpreter' ? new CodexSession(agent) : new CursorSession(cwd);
   for (const line of text.split('\n')) if (line.trim()) parser.line(line);
   return parser.finish();
 }
@@ -1204,6 +1215,15 @@ export function claudeDir(env: NodeJS.ProcessEnv = process.env): string {
 /** Codex's home: `$CODEX_HOME`, else `~/.codex`. */
 export function codexDir(env: NodeJS.ProcessEnv = process.env): string {
   return env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex');
+}
+
+/**
+ * Open Interpreter's home: `$BATON_OI_DIR` (Baton's own setting, for tests and unusual installs),
+ * else `$INTERPRETER_HOME` as given (Open Interpreter deliberately ignores `CODEX_HOME`:
+ * `codex-rs/utils/home-dir/src/lib.rs`, tag `rust-v0.0.71`), else `~/.openinterpreter`.
+ */
+export function openInterpreterDir(env: NodeJS.ProcessEnv = process.env): string {
+  return env.BATON_OI_DIR || env.INTERPRETER_HOME || path.join(env.HOME || os.homedir(), '.openinterpreter');
 }
 
 /**
@@ -1425,17 +1445,19 @@ export async function findSessions(root: string | string[], env: NodeJS.ProcessE
     }
   }
 
-  // Codex: rollouts filed by date; the first line names the folder.
-  const rollouts = await jsonlFiles(path.join(codexDir(env), 'sessions'), 4);
-  const stamped = (await Promise.all(rollouts.map(async (file) => ({ file, modified: await stamp(file) })))).filter(
-    (r): r is { file: string; modified: number } => r.modified !== null,
-  );
-  stamped.sort((a, b) => b.modified - a.modified);
-  for (const { file, modified } of stamped.slice(0, MAX_CODEX_HEADS)) {
-    const h = await head(file);
-    if (!h || !h.codex || h.parent || !h.cwd || !roots.some((r) => within(path.resolve(h.cwd!), r))) continue;
-    const id = h.id ?? /([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$/i.exec(file)?.[1] ?? path.basename(file, '.jsonl');
-    found.push({ agent: 'codex', id, file, modified });
+  // Codex (and Open Interpreter, a fork of it): rollouts filed by date; the first line names the folder.
+  for (const [agent, home] of [['codex', codexDir(env)], ['open-interpreter', openInterpreterDir(env)]] as const) {
+    const rollouts = await jsonlFiles(path.join(home, 'sessions'), 4);
+    const stamped = (await Promise.all(rollouts.map(async (file) => ({ file, modified: await stamp(file) })))).filter(
+      (r): r is { file: string; modified: number } => r.modified !== null,
+    );
+    stamped.sort((a, b) => b.modified - a.modified);
+    for (const { file, modified } of stamped.slice(0, MAX_CODEX_HEADS)) {
+      const h = await head(file);
+      if (!h || !h.codex || h.parent || !h.cwd || !roots.some((r) => within(path.resolve(h.cwd!), r))) continue;
+      const id = h.id ?? /([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$/i.exec(file)?.[1] ?? path.basename(file, '.jsonl');
+      found.push({ agent, id, file, modified });
+    }
   }
 
   // Cursor: agent-transcripts/<id>/<id>.jsonl in the project filed under the folder's name.
@@ -1539,11 +1561,11 @@ export async function findSessions(root: string | string[], env: NodeJS.ProcessE
 }
 
 /**
- * Pick a session: `latest` (or nothing) = the newest; `claude-code` / `codex` / `cursor` / `gemini` /
+ * Pick a session: `latest` (or nothing) = the newest; `claude-code` / `codex` / `open-interpreter` / `cursor` / `gemini` /
  * `opencode` / `copilot` / `cline` / `aider` = that agent's newest; a path to a `.jsonl` file (a Copilot CLI
  * `events.jsonl` among them; or a Gemini CLI `.json` one, a Cline task's `api_conversation_history.json` or `ui_messages.json`, or an OpenCode 1.x `storage/session/.../<id>.json`); or an id, or an id prefix of at least 4 characters.
  */
-export async function pickSession(sessions: SessionList, wanted: string | undefined, root: string): Promise<SessionFile> {
+export async function pickSession(sessions: SessionList, wanted: string | undefined, root: string, env: NodeJS.ProcessEnv = process.env): Promise<SessionFile> {
   // `root` only names the folder in messages.
   const w = (wanted ?? 'latest').trim();
   if (path.basename(w) === 'sessions.db') {
@@ -1653,7 +1675,9 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
     if (goose) return { agent: 'goose', id: goose.id ?? path.basename(file, '.jsonl'), file, modified: info.mtimeMs, cwd: goose.cwd ?? path.resolve(root) };
     const h = await head(file);
     if (!h && (await isCursorFile(file))) return { agent: 'cursor', id: path.basename(file, '.jsonl'), file, modified: info.mtimeMs, cwd: path.resolve(root) };
-    return { agent: h?.codex ? 'codex' : 'claude-code', id: h?.id ?? path.basename(file, '.jsonl'), file, modified: info.mtimeMs };
+    // The rollout format is Codex's; a file under Open Interpreter's sessions folder is Open Interpreter's.
+    const codexAgent = within(file, path.join(openInterpreterDir(env), 'sessions')) ? 'open-interpreter' : 'codex';
+    return { agent: h?.codex ? codexAgent : 'claude-code', id: h?.id ?? path.basename(file, '.jsonl'), file, modified: info.mtimeMs };
   }
   const agent = (SESSION_AGENTS as readonly string[]).includes(w) ? (w as SessionAgent) : undefined;
   const pool = agent ? sessions.filter((s) => s.agent === agent) : sessions;
@@ -1661,8 +1685,8 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
     const why = agent ? sessions.unreadableBy?.[agent] : sessions.unreadable;
     const unreadable = why ? ` ${why}` : '';
     throw new Error(
-      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge, OpenHands or Mistral Vibe'} session found for ${path.basename(root)}.${unreadable} ` +
-        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode, the Cline task folders (VS Code globalStorage/saoudrizwan.claude-dev, ~/.cline/data), the Roo Code and Kilo Code ones (globalStorage/rooveterinaryinc.roo-cline, kilocode.kilo-code), Kilo 7 in ~/.local/share/kilo, the threads/threads.db of Zed, the chatSessions folders in the workspaceStorage of VS Code (Code, Insiders, VSCodium), the sessions/sessions.db of Goose (~/.local/share/goose), ~/.continue/sessions, ~/.qwen/projects (Qwen Code), the .crush/crush.db of Crush (or the data dir its projects.json lists), ~/.kimi/sessions (Kimi CLI), ~/.codewhale/sessions (Codewhale), ~/.freehand/sessions (Freehand), ~/.forge/.forge.db (Forge; FORGE_CONFIG or the legacy ~/forge moves it), ~/.openhands/conversations and Agent Canvas folders (OpenHands), ~/.vibe/logs/session (Mistral Vibe) and the repository .aider.chat.history.md (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME / BATON_CLINE_DIR / BATON_ROO_DIR / BATON_KILO_DIR / BATON_ZED_DIR / BATON_VSCODE_DIR / BATON_GOOSE_DIR / GOOSE_PATH_ROOT / CONTINUE_GLOBAL_DIR / QWEN_HOME / QWEN_RUNTIME_DIR / BATON_QWEN_DIR / CRUSH_DATA_DIR / CRUSH_GLOBAL_DATA / BATON_CRUSH_DIR / KIMI_SHARE_DIR / BATON_KIMI_DIR / CODEWHALE_HOME / BATON_CODEWHALE_DIR / FREEHAND_HOME / BATON_FREEHAND_DIR / FORGE_CONFIG / BATON_FORGE_DIR / OPENHANDS_CONVERSATIONS_DIR / OPENHANDS_PERSISTENCE_DIR / OH_CONVERSATIONS_PATH / OH_CANVAS_SAFE_STATE_DIR / BATON_OPENHANDS_DIR / VIBE_HOME / BATON_VIBE_DIR / AIDER_CHAT_HISTORY_FILE); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, a Gemini CLI .json one, a Cline, Roo Code or Kilo Code task api_conversation_history.json, an Aider .aider.chat.history.md, the threads.db of Zed, a VS Code chatSessions .jsonl or .json file, the sessions.db of Goose, a Continue ~/.continue/sessions/<id>.json, a Qwen Code ~/.qwen/projects/<folder>/chats/<id>.jsonl, the crush.db of Crush, a Kimi CLI ~/.kimi/sessions/<folder>/<id>/wire.jsonl, a Codewhale ~/.codewhale/sessions/<id>.json, a Freehand ~/.freehand/sessions/<id>/transcript.json, the .forge.db of Forge, an OpenHands conversation folder or one of its events/event-*.json files, or a Mistral Vibe session folder (its CURRENT or meta.json) or messages.jsonl.',
+      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Open Interpreter, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge, OpenHands or Mistral Vibe'} session found for ${path.basename(root)}.${unreadable} ` +
+        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.openinterpreter/sessions (Open Interpreter), ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode, the Cline task folders (VS Code globalStorage/saoudrizwan.claude-dev, ~/.cline/data), the Roo Code and Kilo Code ones (globalStorage/rooveterinaryinc.roo-cline, kilocode.kilo-code), Kilo 7 in ~/.local/share/kilo, the threads/threads.db of Zed, the chatSessions folders in the workspaceStorage of VS Code (Code, Insiders, VSCodium), the sessions/sessions.db of Goose (~/.local/share/goose), ~/.continue/sessions, ~/.qwen/projects (Qwen Code), the .crush/crush.db of Crush (or the data dir its projects.json lists), ~/.kimi/sessions (Kimi CLI), ~/.codewhale/sessions (Codewhale), ~/.freehand/sessions (Freehand), ~/.forge/.forge.db (Forge; FORGE_CONFIG or the legacy ~/forge moves it), ~/.openhands/conversations and Agent Canvas folders (OpenHands), ~/.vibe/logs/session (Mistral Vibe) and the repository .aider.chat.history.md (or CLAUDE_CONFIG_DIR / CODEX_HOME / INTERPRETER_HOME / BATON_OI_DIR / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME / BATON_CLINE_DIR / BATON_ROO_DIR / BATON_KILO_DIR / BATON_ZED_DIR / BATON_VSCODE_DIR / BATON_GOOSE_DIR / GOOSE_PATH_ROOT / CONTINUE_GLOBAL_DIR / QWEN_HOME / QWEN_RUNTIME_DIR / BATON_QWEN_DIR / CRUSH_DATA_DIR / CRUSH_GLOBAL_DATA / BATON_CRUSH_DIR / KIMI_SHARE_DIR / BATON_KIMI_DIR / CODEWHALE_HOME / BATON_CODEWHALE_DIR / FREEHAND_HOME / BATON_FREEHAND_DIR / FORGE_CONFIG / BATON_FORGE_DIR / OPENHANDS_CONVERSATIONS_DIR / OPENHANDS_PERSISTENCE_DIR / OH_CONVERSATIONS_PATH / OH_CANVAS_SAFE_STATE_DIR / BATON_OPENHANDS_DIR / VIBE_HOME / BATON_VIBE_DIR / AIDER_CHAT_HISTORY_FILE); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, a Gemini CLI .json one, a Cline, Roo Code or Kilo Code task api_conversation_history.json, an Aider .aider.chat.history.md, the threads.db of Zed, a VS Code chatSessions .jsonl or .json file, the sessions.db of Goose, a Continue ~/.continue/sessions/<id>.json, a Qwen Code ~/.qwen/projects/<folder>/chats/<id>.jsonl, the crush.db of Crush, a Kimi CLI ~/.kimi/sessions/<folder>/<id>/wire.jsonl, a Codewhale ~/.codewhale/sessions/<id>.json, a Freehand ~/.freehand/sessions/<id>/transcript.json, the .forge.db of Forge, an OpenHands conversation folder or one of its events/event-*.json files, an Open Interpreter rollout (same as Codex\'s), or a Mistral Vibe session folder (its CURRENT or meta.json) or messages.jsonl.',
     );
   }
   if (w === 'latest' || agent) return pool[0]!;
@@ -1713,7 +1737,7 @@ export async function readSession(session: SessionFile, env: NodeJS.ProcessEnv =
     rec.id ||= session.id;
     return rec;
   }
-  const parser = session.agent === 'claude-code' ? new ClaudeSession() : session.agent === 'codex' ? new CodexSession() : new CursorSession(session.cwd);
+  const parser = session.agent === 'claude-code' ? new ClaudeSession() : session.agent === 'codex' || session.agent === 'open-interpreter' ? new CodexSession(session.agent) : new CursorSession(session.cwd);
   const lines = createInterface({ input: createReadStream(session.file, { encoding: 'utf8' }), crlfDelay: Infinity });
   for await (const line of lines) if (line) parser.line(line);
   const rec = parser.finish();

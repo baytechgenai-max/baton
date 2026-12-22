@@ -221,6 +221,15 @@ export async function writeCodex(codexHome: string, id: string, text: string): P
   return file;
 }
 
+/** An Open Interpreter rollout: the same file Codex writes, under Open Interpreter's own home (~/.openinterpreter or $INTERPRETER_HOME). */
+export async function writeOpenInterpreter(oiHome: string, id: string, text: string): Promise<string> {
+  const folder = path.join(oiHome, 'sessions', '2026', '12', '19');
+  await mkdir(folder, { recursive: true });
+  const file = path.join(folder, `rollout-2026-12-19T10-00-00-${id}.jsonl`);
+  await writeFile(file, text);
+  return file;
+}
+
 /**
  * A Cursor agent transcript for `cwd` (the editor's Agent and `cursor-agent` write the same shape):
  * `{ role, message: { content: [text | tool_use] } }` lines and `turn_ended`, with the tools as real

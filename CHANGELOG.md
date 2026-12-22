@@ -121,6 +121,15 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   `baton mcp-config --client vibe [--write|--remove]` edits `~/.vibe/config.toml` (`$VIBE_HOME/config.toml`), a
   `[[mcp_servers]]` entry named `baton` (`transport = "stdio"`, `command`, `args`), comments and other servers kept.
   Mistral Vibe's CLI draws no MCP Apps views.
+- Open Interpreter, both ways: `baton handoff --from-session` also reads Open Interpreter's sessions
+  (openinterpreter/openinterpreter, a distribution fork of Codex; source read at tag `rust-v0.0.71`, cc09c2e,
+  not run): the same rollouts as Codex, `~/.openinterpreter/sessions/YYYY/MM/DD/rollout-*.jsonl` (`$INTERPRETER_HOME`
+  replaces `~/.openinterpreter`, as Open Interpreter's own setting; `CODEX_HOME` is deliberately ignored;
+  `BATON_OI_DIR` replaces both), read by the Codex reader and labelled Open Interpreter. Published as
+  `<user>/open-interpreter`. `baton resume --agent open-interpreter` (or `--format open-interpreter`) prints the
+  Codex AGENTS.md block (plan for `update_plan`), as for Codex. `baton mcp-config --client open-interpreter
+  [--write|--remove]` edits `~/.openinterpreter/config.toml` (`$INTERPRETER_HOME/config.toml`), the same
+  `[mcp_servers.baton]` table, one file for every project.
 - Briefs after a stranger's QA: files a session's successful shell commands wrote (`sed -i`, `perl -i`, `> file`, `tee`, `touch`, `cp` / `mv` targets, `rm`; read from the command line) are listed as "changed by a command", and other uncommitted files in the working tree apart as not traced to the session (`files_untraced`); the preview's heading states the session's own times, as the brief does (not when its file was last written); without `--yes` and without a terminal, the brief is also kept in `.git/baton/review.md` to read; `baton resume` run by a person adds one line saying how to give the AGENTS.md / CLAUDE.md block to the agent.
 - An Agent Skill (`skills/baton/SKILL.md`).
 

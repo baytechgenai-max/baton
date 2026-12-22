@@ -8,7 +8,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { startHub } from 'baton-hub';
 import type { RunningHub } from 'baton-hub';
-import { LEAKS, claudeSession, codexExecSession, cursorSession, geminiSession, writeClaude, writeCodex, writeCursor, writeGemini } from './session-fixtures.js';
+import { LEAKS, claudeSession, codexExecSession, cursorSession, geminiSession, writeClaude, writeCodex, writeCursor, writeGemini, writeOpenInterpreter } from './session-fixtures.js';
 import { programArgs } from './entry.js';
 import { openCodeV1Story, sqliteWriter, writeOpenCodeStorage } from './opencode-fixtures.js';
 import { COPILOT_ID, copilotStory, writeCopilotSession } from './copilot-fixtures.js';
@@ -53,7 +53,7 @@ const clients: Client[] = [];
 function homeEnv(home: string, user: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'FORGE_CONFIG', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'OPENHANDS_CONVERSATIONS_DIR', 'OPENHANDS_PERSISTENCE_DIR', 'OH_CONVERSATIONS_PATH', 'OH_CANVAS_SAFE_STATE_DIR', 'VIBE_HOME'].includes(k)) env[k] = v;
+    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'FORGE_CONFIG', 'INTERPRETER_HOME', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'OPENHANDS_CONVERSATIONS_DIR', 'OPENHANDS_PERSISTENCE_DIR', 'OH_CONVERSATIONS_PATH', 'OH_CANVAS_SAFE_STATE_DIR', 'VIBE_HOME'].includes(k)) env[k] = v;
   }
   return {
     ...env,
@@ -1391,4 +1391,43 @@ test('Mistral Vibe on one machine, no hub: its Unified session handed to Codex a
   const old = await baton(legacy, 'v2', ['--user', 'v2', '--machine', 'v2', 'handoff', '--from-session', 'vibe', '--yes', '-m', 'Old folder.'], repo2);
   assert.equal(old.code, 0, old.stderr);
   assert.match(old.stderr, /Brief from your Mistral Vibe session 7b2e4f10/);
+});
+
+test('Open Interpreter on one machine, no hub: its rollout under ~/.openinterpreter handed off as ana/open-interpreter with plan and exit codes, and a Claude Code session handed to Open Interpreter as its AGENTS.md block', async () => {
+  const ana = path.join(dir, 'home-ana-oi');
+  await mkdir(ana, { recursive: true });
+  const repo = await clone(ana, 'ana', 'oi-app');
+  // Open Interpreter keeps Codex's rollouts under its own home: ~/.openinterpreter/sessions/YYYY/MM/DD/rollout-*.jsonl (HOME is this person's temp folder).
+  const oiId = '0193aaaa-bbbb-7ccc-8ddd-eeeeffff0110';
+  await writeOpenInterpreter(path.join(ana, '.openinterpreter'), oiId, codexExecSession(repo, oiId));
+
+  // From an Open Interpreter session: published as ana/open-interpreter; Codex is the default receiver (Open Interpreter is a Codex fork).
+  const sent = await baton(ana, 'ana', ['--user', 'ana', '--machine', 'a1', 'handoff', '--from-session', 'open-interpreter', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Open Interpreter session 0193aaaa \(2026-12-19 12:00 to [^)]+ UTC\), for claude-code:/);
+  assert.match(sent.stderr, /- `npm test` \(exit 1\)/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by ana\/open-interpreter@a1 .*\| to: claude-code/);
+  const picked = await baton(ana, 'ana', ['--user', 'ana', '--machine', 'a1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as ana\/claude-code@a1/);
+  assert.match(picked.stdout, /# CLAUDE\.md: handoff from an Open Interpreter session/);
+  assert.match(picked.stdout, /- `npm test` \(exit 1\)/);
+  assert.match(picked.stdout, /Files the session changed: `src\/cache\.js` \(edited\)/);
+  for (const leak of [...LEAKS, 'LEAK-REASONING']) assert.ok(!picked.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // To Open Interpreter: a Claude Code session; the brief is the AGENTS.md block (Open Interpreter reads AGENTS.md, plan in update_plan).
+  await writeClaude(path.join(ana, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  const toOi = await baton(ana, 'ana', ['--user', 'ana', '--machine', 'a1', 'handoff', '--from-session', 'claude-code', '--to', 'open-interpreter', '--yes', '-m', 'Over to Open Interpreter.'], repo);
+  assert.equal(toOi.code, 0, toOi.stderr);
+  assert.match(toOi.stdout, /handoff\/main v2 .* by ana\/claude-code@a1 .*\| to: open-interpreter/);
+  const before = git(ana, 'ana', repo, 'status', '--porcelain');
+  const resumed = await baton(ana, 'ana', ['--user', 'ana', '--machine', 'a1', 'resume', '--agent', 'open-interpreter'], repo);
+  assert.equal(resumed.code, 0, resumed.stderr);
+  assert.match(resumed.stdout, /Pickup recorded as ana\/open-interpreter@a1/);
+  assert.match(resumed.stdout, /^# Handoff from a Claude Code session, for Open Interpreter$/m);
+  assert.match(resumed.stdout, /Load it with `update_plan` \(same statuses\) and keep it current/);
+  assert.match(resumed.stdout, /Handoff note from ana\/claude-code@a1:\n\n> Over to Open Interpreter\./);
+  assert.match(resumed.stdout, /Next: start Open Interpreter \(interpreter\) in this folder and give it the AGENTS\.md block below/);
+  // Like Codex, the block is printed, not written: the checkout stays clean.
+  assert.equal(git(ana, 'ana', repo, 'status', '--porcelain'), before, 'the brief is not a change git sees');
 });

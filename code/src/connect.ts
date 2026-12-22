@@ -38,6 +38,13 @@
  * - Codex: `~/.codex/config.toml`, a `[mcp_servers.baton]` table with `command` and `args`
  *   (`CODEX_HOME` replaces `~/.codex`, and Codex refuses a `CODEX_HOME` that does not exist).
  *   https://developers.openai.com/codex/mcp
+ * - Open Interpreter (github.com/openinterpreter/openinterpreter, a distribution fork of Codex; tag `rust-v0.0.71`,
+ *   commit cc09c2e; not run here): the same `[mcp_servers.baton]` table in `~/.openinterpreter/config.toml`
+ *   (`docs/config.md`: user config; project config `.openinterpreter/config.toml`), read by the same TOML loader
+ *   (`codex-rs/config/src/loader/mod.rs`). Its home is `$INTERPRETER_HOME` as given, else `~/.openinterpreter`
+ *   (`codex-rs/utils/home-dir/src/lib.rs`); `CODEX_HOME` is deliberately ignored, and a `INTERPRETER_HOME` that does
+ *   not exist is refused. The agent label is `open-interpreter`, the name a handoff `--to open-interpreter` is
+ *   addressed to (and `<user>/open-interpreter` in the roster).
  * - Cursor: the project's `.cursor/mcp.json`, or `~/.cursor/mcp.json` for every project
  *   (`--global`), top-level `mcpServers`. https://cursor.com/docs/context/mcp
  * - VS Code: the workspace's `.vscode/mcp.json`, top-level `servers`, entries with
@@ -319,12 +326,13 @@ import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goo
 import { planVibeConfig, removeVibeConfig, VibeTomlError } from './vibe-toml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
   'claude-desktop': 'Claude Desktop',
   codex: 'Codex',
+  'open-interpreter': 'Open Interpreter',
   cursor: 'Cursor',
   vscode: 'VS Code',
   gemini: 'Gemini CLI',
@@ -630,6 +638,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     }
     case 'codex':
       return p.join(env.CODEX_HOME || p.join(home, '.codex'), 'config.toml');
+    case 'open-interpreter':
+      // Open Interpreter's own override is $INTERPRETER_HOME (canonicalized against the folder it starts in); CODEX_HOME is deliberately ignored.
+      return p.join(env.INTERPRETER_HOME ? p.resolve(input.project, env.INTERPRETER_HOME) : p.join(home, '.openinterpreter'), 'config.toml');
     case 'cursor':
       return options.global ? p.join(home, '.cursor', 'mcp.json') : p.join(input.project, '.cursor', 'mcp.json');
     case 'vscode':
@@ -818,7 +829,7 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
   return {
     client,
     file: configFile(client, input, options),
-    format: client === 'codex' ? 'toml' : client === 'vibe' ? 'vibe-toml' : client === 'continue' ? 'yaml' : client === 'goose' ? 'goose-yaml' : 'json',
+    format: client === 'codex' || client === 'open-interpreter' ? 'toml' : client === 'vibe' ? 'vibe-toml' : client === 'continue' ? 'yaml' : client === 'goose' ? 'goose-yaml' : 'json',
     key: ownVscodeFile || client === 'codewhale' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'goose' ? 'extensions' : client === 'freehand' || client === 'vibe' ? 'mcp_servers' : 'mcpServers',
     // The project's .mcp.json is shared with Claude Code, which reads plain JSON: no comments there.
     comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'copilot' || client === 'zed',
@@ -1882,6 +1893,12 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `Forge reads it when it starts: start forge again (any folder: the server starts in the folder Forge runs in); \`forge mcp list\` lists ${SERVER_NAME}, /mcp shows it in a session.`,
         "Forge draws no MCP Apps views, so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
       ].join('\n');
+    case 'open-interpreter':
+      return [
+        "That is Open Interpreter's user config (~/.openinterpreter/config.toml, $INTERPRETER_HOME/config.toml when set): it applies to every project (Baton is not tied to one). Open Interpreter ignores CODEX_HOME.",
+        `Open Interpreter reads it when a session starts: start interpreter (any folder: the server starts in the folder it runs in); /mcp lists ${SERVER_NAME}.`,
+        "Open Interpreter is a fork of Codex and keeps its app-server, which handles MCP Apps (ui://) resources: Baton's gallery may draw there as it should in Codex (not tried with Baton).",
+      ].join('\n');
     case 'kimi':
       return [
         "That is Kimi CLI's MCP file: it applies to every project (Baton is not tied to one).",
@@ -1925,7 +1942,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {
@@ -1938,6 +1955,10 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   }
   if (client === 'codex' && run.env.CODEX_HOME && !fs.existsSync(run.env.CODEX_HOME)) {
     say(`CODEX_HOME is ${run.env.CODEX_HOME}, which does not exist (Codex refuses it too). Nothing changed.`);
+    return 1;
+  }
+  if (client === 'open-interpreter' && run.env.INTERPRETER_HOME && !fs.existsSync(run.env.INTERPRETER_HOME)) {
+    say(`INTERPRETER_HOME is ${run.env.INTERPRETER_HOME}, which does not exist (Open Interpreter refuses it too). Nothing changed.`);
     return 1;
   }
   const platformPath = run.input.platform === 'win32' ? path.win32 : path.posix;

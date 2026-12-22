@@ -323,6 +323,8 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * 1.73.1 `terminal/env.py`): `baton resume --agent openhands` names it.
  * Mistral Vibe sets nothing that tells it ran a shell either (v3.2.7 `_shell_tools.py`
  * `_shell_env`): `baton resume --agent vibe` names it.
+ * Open Interpreter sets `CODEX_THREAD_ID` in its shells as Codex does (`codex-rs/protocol/src/
+ * shell_environment.rs`, tag `rust-v0.0.71`), so there it reads as codex; `baton resume --agent open-interpreter` names it.
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
@@ -443,7 +445,7 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     return `Next: open this folder in Cline (VS Code or its standalone build): it reads the brief with its rules (the Rules and Workflows panel lists them), in a new task or from the next message of one already open. Delete the file once the work is picked up.`;
   }
   if (callingAgent(env)) return undefined;
-  const [agent, file] = format === 'claude-code' ? ['Claude Code', 'CLAUDE.md'] : ['Codex', 'AGENTS.md'];
+  const [agent, file] = format === 'claude-code' ? ['Claude Code', 'CLAUDE.md'] : format === 'open-interpreter' ? ['Open Interpreter (interpreter)', 'AGENTS.md'] : ['Codex', 'AGENTS.md'];
   return `Next: start ${agent} in this folder and give it the ${file} block below (paste it as your first message, or add it to ${file}); ${agent} running \`baton resume\` itself, or the baton_resume tool, gets it directly.`;
 }
 

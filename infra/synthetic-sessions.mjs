@@ -1,6 +1,6 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge, OpenHands and Mistral Vibe ones further down), written where those agents keep them (under a
+// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe and Open Interpreter ones further down), written where those agents keep them (under a
 // sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
 // BATON_CLINE_DIR, BATON_ROO_DIR and BATON_KILO_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
 // opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts, aider-fixtures.ts and roo-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
@@ -62,8 +62,7 @@ export async function writeClaudeSession(claudeDir, cwd) {
  * turn_context, the prompt, `update_plan`, `exec_command` calls (one of them `apply_patch`), and the
  * `item_completed` events for the prompt, commands, file change and final answer.
  */
-export async function writeCodexRollout(codexHome, cwd) {
-  const id = '01a2b3c4-d5e6-7f80-9a1b-2c3d4e5f6a7b';
+export async function writeCodexRollout(codexHome, cwd, id = '01a2b3c4-d5e6-7f80-9a1b-2c3d4e5f6a7b') {
   let t = Date.now() - 60_000;
   const at = () => new Date((t += 4000)).toISOString();
   const item = (payload) => ({ timestamp: at(), type: 'response_item', payload });
@@ -105,6 +104,15 @@ export async function writeCodexRollout(codexHome, cwd) {
   const dir = path.join(codexHome, 'sessions', String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0'));
   await mkdir(dir, { recursive: true });
   await writeFile(path.join(dir, `rollout-${day.toISOString().slice(0, 19).replace(/:/g, '-')}-${id}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+}
+
+/**
+ * An Open Interpreter rollout for `cwd` under `oiHome` (INTERPRETER_HOME in try-handoff, standing in for
+ * ~/.openinterpreter): Open Interpreter is a fork of Codex and writes the same sessions/YYYY/MM/DD/rollout-*.jsonl
+ * (codex-rs/rollout/src/recorder.rs, tag rust-v0.0.71), so this is writeCodexRollout with an id of its own.
+ */
+export async function writeOpenInterpreterRollout(oiHome, cwd) {
+  await writeCodexRollout(oiHome, cwd, '01a2b3c4-d5e6-7f80-9a1b-2c3d4e5f6a7c');
 }
 
 /**

@@ -119,7 +119,7 @@ const put = (file: string, text: string) => {
 
 /** The servers in a client's file, parsed (TOML values raw). */
 function servers(client: Client, text: string): Record<string, unknown> {
-  if (client === 'codex') {
+  if (client === 'codex' || client === 'open-interpreter') {
     const out: Record<string, Record<string, string>> = {};
     for (const st of scanToml(text)) if (st.kind === 'kv' && st.path[0] === 'mcp_servers') (out[st.path[1]!] ??= {})[st.path[2]!] = st.value!;
     return out;
@@ -154,6 +154,7 @@ function fixture(client: Client, stale: boolean): { text: string; keep: string[]
   const old = '"/old/place/code/dist/mcp.js", "--agent", "old"';
   switch (client) {
     case 'codex':
+    case 'open-interpreter':
       return {
         text: `model = "gpt-5"\n\n# my servers\n[mcp_servers.other]\ncommand = "other-server"\nargs = ["--flag"]\n${stale ? `\n[mcp_servers.baton]\ncommand = "node"\nargs = [${old}]\n` : ''}`,
         keep: ['model = "gpt-5"', '# my servers', '[mcp_servers.other]\ncommand = "other-server"\nargs = ["--flag"]'],
@@ -237,7 +238,7 @@ function assertEntry(s: Sandbox, client: Client, text: string): void {
   const entry = entryFor(client, s.input);
   const got = servers(client, text).baton as Record<string, unknown> | undefined;
   assert.ok(got, `${client}: the baton entry is there`);
-  if (client === 'codex') {
+  if (client === 'codex' || client === 'open-interpreter') {
     const e = entry as { command: string; args: string[] };
     assert.equal(got.command, JSON.stringify(e.command));
     assert.equal(got.args, `[${e.args.map((a) => JSON.stringify(a)).join(', ')}]`);
@@ -318,7 +319,7 @@ for (const client of here) {
   test(`${client}: a file that does not parse is refused and left alone`, async () => {
     const s = sandbox(client);
     const file = fileOf(s, client);
-    const broken = client === 'codex' ? '[mcp_servers.other\ncommand = "x"\n' : client === 'vibe' ? '[mcp_servers]\nother = { command = "x" }\n' : '{ "mcpServers": { "other": { "command": "x", } \n';
+    const broken = client === 'codex' || client === 'open-interpreter' ? '[mcp_servers.other\ncommand = "x"\n' : client === 'vibe' ? '[mcp_servers]\nother = { command = "x" }\n' : '{ "mcpServers": { "other": { "command": "x", } \n';
     put(file, broken);
     for (const action of ['write', 'remove'] as const) {
       const { code, out } = await run(s, client, action);
@@ -373,6 +374,14 @@ test('the files are where each client reads them, inside the temporary HOME, APP
   assert.equal(configFile('claude-code', mac, { ...opts, global: true, env: { CLAUDE_CONFIG_DIR: '/c' } }), '/c/.claude.json');
   assert.equal(configFile('codex', mac, opts), '/h/.codex/config.toml');
   assert.equal(configFile('codex', mac, { ...opts, env: { CODEX_HOME: '/x' } }), '/x/config.toml');
+  // Open Interpreter: ~/.openinterpreter/config.toml, $INTERPRETER_HOME as given (relative from the project); CODEX_HOME is ignored.
+  assert.equal(configFile('open-interpreter', mac, opts), path.posix.join('/h', '.openinterpreter', 'config.toml'));
+  assert.equal(configFile('open-interpreter', mac, { ...opts, env: { INTERPRETER_HOME: '/oi' } }), path.posix.join('/oi', 'config.toml'));
+  assert.equal(configFile('open-interpreter', linux, { ...opts, env: { INTERPRETER_HOME: 'rel/oi' } }), path.posix.join('/p', 'rel', 'oi', 'config.toml'));
+  assert.equal(configFile('open-interpreter', mac, { ...opts, env: { CODEX_HOME: '/x' } }), path.posix.join('/h', '.openinterpreter', 'config.toml'), 'CODEX_HOME is ignored');
+  assert.equal(configFile('open-interpreter', mac, { ...opts, env: {}, global: true }), path.posix.join('/h', '.openinterpreter', 'config.toml'), 'one file for every project');
+  assert.equal(configFile('open-interpreter', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.openinterpreter', 'config.toml'));
+  assert.equal(configFile('open-interpreter', win, { home: 'C:\\Users\\u', env: { INTERPRETER_HOME: 'D:\\oi' } }), path.win32.join('D:\\oi', 'config.toml'));
   assert.equal(configFile('cursor', mac, opts), '/p/.cursor/mcp.json');
   assert.equal(configFile('cursor', mac, { ...opts, global: true }), '/h/.cursor/mcp.json');
   assert.equal(configFile('vscode', mac, opts), '/p/.vscode/mcp.json');
@@ -507,6 +516,8 @@ test('the entries: the printed server and agent; an absolute Node for the deskto
   assert.deepEqual(entryFor('cursor', input), { command: '/n/bin/node', args });
   assert.deepEqual(entryFor('claude-code', input), { type: 'stdio', command: 'node', args });
   assert.deepEqual(entryFor('codex', input), { command: 'node', args });
+  // Open Interpreter: Codex's TOML entry, a terminal agent, so `node`.
+  assert.deepEqual(entryFor('open-interpreter', input), { command: 'node', args });
   assert.deepEqual(entryFor('gemini', input), { command: 'node', args });
   // Qwen Code: Gemini CLI's shape; a terminal agent, so `node`.
   assert.deepEqual(entryFor('qwen', input), { command: 'node', args });
@@ -1684,6 +1695,7 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['claude-code', ['--global']],
     ['claude-desktop', []],
     ['codex', []],
+    ['open-interpreter', []],
     ['cursor', []],
     ['cursor', ['--global']],
     ['vscode', []],
@@ -1851,7 +1863,7 @@ test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --
 
 test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
   const c = cliSandbox();
-  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands, vibe] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands, vibe] = await Promise.all(['claude-code', 'codex', 'open-interpreter', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe'].map((client) => baton(c, ['mcp-config', '--client', client])));
   const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
   const args = (agent: string) => [mcp, '--agent', agent];
   // Byte for byte what mcp-config printed before --write existed.
@@ -1859,6 +1871,9 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.equal(code.stderr, `Save this as .mcp.json in your project, or run: claude mcp add baton -- node ${args('claude-code').join(' ')}\n`);
   assert.equal(codex.stdout, `[mcp_servers.baton]\ncommand = "node"\nargs = ${JSON.stringify(args('codex'))}\n`);
   assert.equal(codex.stderr, 'Add this to ~/.codex/config.toml\n');
+  assert.equal(interpreter.code, 0, interpreter.stderr);
+  assert.equal(interpreter.stdout, `[mcp_servers.baton]\ncommand = "node"\nargs = ${JSON.stringify(args('open-interpreter'))}\n`);
+  assert.match(interpreter.stderr, /Add this to ~\/\.openinterpreter\/config\.toml \(\$INTERPRETER_HOME\/config\.toml when set; Open Interpreter ignores CODEX_HOME\)/);
   assert.equal(cursor.stdout, `${JSON.stringify({ mcpServers: { baton: { command: 'node', args: args('cursor') } } }, null, 2)}\n`);
   assert.equal(cursor.stderr, 'Save this as .cursor/mcp.json in your project, or ~/.cursor/mcp.json for all projects\n');
   assert.equal(vscode.stdout, `${JSON.stringify({ servers: { baton: { type: 'stdio', command: 'node', args: args('vscode') } } }, null, 2)}\n`);
@@ -1910,7 +1925,7 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.equal(vibe.code, 0, vibe.stderr);
   assert.equal(vibe.stdout, `[[mcp_servers]]\nname = "baton"\ntransport = "stdio"\ncommand = "node"\nargs = ${JSON.stringify(args('vibe'))}\n`);
   assert.match(vibe.stderr, /Add this \[\[mcp_servers\]\] entry to .*\.vibe[\\/]config\.toml .*--write\. Mistral Vibe answers in text: the gallery is a link\./);
-  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands, vibe]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  for (const r of [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands, vibe]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.deepEqual(readdirSync(c.project), []);
 });
 

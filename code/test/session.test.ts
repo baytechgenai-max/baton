@@ -4,13 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { after, before, test } from 'node:test';
-import { BRIEF_LIMITS, CURSOR_RULE, buildBrief, formatBrief, formatFor, parseBrief, renderBriefSection } from '../src/brief.js';
+import { BRIEF_LIMITS, CURSOR_RULE, buildBrief, formatBrief, formatFor, knownAgent, parseBrief, renderBriefSection } from '../src/brief.js';
 import type { SessionBrief } from '../src/brief.js';
 import { briefNextStep, handoffNote, renderHandoff } from '../src/handoff.js';
 import { maskSecrets } from '../src/mask.js';
 import { commandFiles, cursorTurnTime, findSessions, parseSession, pickSession, promptText, questionsIn, readSession } from '../src/session.js';
 import type { SessionRecord } from '../src/session.js';
-import { LEAKS, claudeSession, codexCliSession, codexDesktopSession, codexExecSession, codexSubagentSession, cursorSession, writeClaude, writeCodex, writeCursor } from './session-fixtures.js';
+import { LEAKS, claudeSession, codexCliSession, codexDesktopSession, codexExecSession, codexSubagentSession, cursorSession, writeClaude, writeCodex, writeCursor, writeOpenInterpreter } from './session-fixtures.js';
 
 /**
  * Session briefs: the Claude Code and Codex parsers on synthetic transcripts (shapes checked
@@ -377,6 +377,12 @@ test('receiving formats: an AGENTS.md block with update_plan for Codex, a CLAUDE
   assert.equal(formatFor('Forge'), 'forge');
   assert.equal(formatFor('openhands'), 'openhands');
   assert.equal(formatFor('vibe'), 'vibe');
+  // Open Interpreter is a Codex fork: Codex's AGENTS.md block, under its own name.
+  assert.equal(formatFor('open-interpreter'), 'open-interpreter');
+  assert.equal(formatFor('Open Interpreter'), 'open-interpreter');
+  assert.equal(formatFor('openinterpreter'), 'open-interpreter');
+  assert.equal(formatFor('interpreter'), 'open-interpreter');
+  assert.equal(knownAgent('open-interpreter'), true);
   assert.equal(formatFor('windsurf'), 'codex');
   assert.equal(formatFor(undefined), 'codex');
   noLeaks(codex + claude);
@@ -467,6 +473,7 @@ test('the brief lists files changed by a command, and uncommitted ones not trace
 
 test('resume in a terminal says how the brief reaches the agent; inside the agent it does not', () => {
   assert.match(briefNextStep('codex', {}) ?? '', /^Next: start Codex in this folder and give it the AGENTS\.md block below/);
+  assert.match(briefNextStep('open-interpreter', {}) ?? '', /^Next: start Open Interpreter \(interpreter\) in this folder and give it the AGENTS\.md block below/);
   assert.match(briefNextStep('claude-code', {}) ?? '', /^Next: start Claude Code in this folder and give it the CLAUDE\.md block below/);
   assert.equal(briefNextStep('codex', { CODEX_THREAD_ID: 't' }), undefined);
   assert.equal(briefNextStep('claude-code', { CLAUDECODE: '1' }), undefined);
@@ -553,4 +560,50 @@ test('finding sessions: by folder for Claude Code (subfolders too), by session_m
   const rec = await readSession(found[0]!);
   assert.deepEqual(rec.prompts, ['Fix the flaky retry test in test/retry.test.js.']);
   assert.equal(rec.plan.length, 3);
+});
+
+test('Open Interpreter: Codex\'s rollouts under its own home ($INTERPRETER_HOME, else ~/.openinterpreter) read as Open Interpreter, with the Codex brief for update_plan', async () => {
+  const repo = path.join(dir, 'oi-repo');
+  const home = path.join(dir, 'oi-home');
+  const env = { HOME: home, CLAUDE_CONFIG_DIR: path.join(dir, 'oi-claude'), CODEX_HOME: path.join(dir, 'oi-codex') };
+  const id = '0193aaaa-bbbb-7ccc-8ddd-eeeeffff0101';
+  // Default home: ~/.openinterpreter/sessions/YYYY/MM/DD/rollout-*.jsonl.
+  const file = await writeOpenInterpreter(path.join(home, '.openinterpreter'), id, codexExecSession(repo, id));
+  const found = await findSessions(repo, env);
+  assert.deepEqual(found.map((s) => [s.agent, s.id]), [['open-interpreter', id]]);
+  // A rollout path names the agent by the home it sits in, not by its shape (Codex's).
+  const byFile = await pickSession([], file, repo, env);
+  assert.equal(byFile.agent, 'open-interpreter');
+  assert.equal((await pickSession(found, 'latest', repo, env)).agent, 'open-interpreter');
+  const rec = await readSession(byFile, env);
+  assert.equal(rec.agent, 'open-interpreter');
+  assert.deepEqual(rec.prompts, ['Make the cache size configurable.']);
+  const parsed = parseSession('open-interpreter', codexExecSession(repo, id), repo);
+  assert.ok(parsed.commands.some((c) => c.command === 'npm test' && c.exit === 1));
+  assert.equal(parsed.files.get(path.join(repo, 'src', 'cache.js')), 'edited');
+  // Codex CLI's rollout shape (update_plan, shell, apply_patch) reads the same as Open Interpreter, plan for update_plan.
+  const cli = parseSession('open-interpreter', codexCliSession(repo), repo);
+  assert.equal(cli.agent, 'open-interpreter');
+  assert.deepEqual(cli.plan.map((st) => st.status), ['completed', 'in_progress', 'pending']);
+  const brief = buildBrief(cli, { root: repo, target: 'open-interpreter', prompts: true, uncommitted: [] });
+  const md = formatBrief(brief, 'open-interpreter', { from: 'alice/open-interpreter@a1', note: 'Half done.', branch: 'main', in_place: true });
+  assert.match(md, /^# Handoff from an Open Interpreter session, for Open Interpreter\n/);
+  assert.match(md, /Picked up from alice\/open-interpreter@a1, Open Interpreter session `0193aaaa`/);
+  assert.match(md, /## Plan\n\nLoad it with `update_plan` \(same statuses\) and keep it current/);
+  assert.match(md, /- `git push origin HEAD` \(exit 128\)/);
+  for (const leak of [...LEAKS, 'LEAK-REASONING']) assert.ok(!md.includes(leak), `"${leak}" leaked`);
+
+  // $INTERPRETER_HOME as given replaces the default home; CODEX_HOME is ignored by Open Interpreter.
+  const custom = path.join(dir, 'oi-custom');
+  const env2 = { HOME: home, CODEX_HOME: path.join(dir, 'oi-codex2'), INTERPRETER_HOME: custom };
+  const id2 = '0193aaaa-bbbb-7ccc-8ddd-eeeeffff0102';
+  await writeOpenInterpreter(custom, id2, codexExecSession(repo, id2));
+  const found2 = await findSessions(repo, env2);
+  assert.deepEqual(found2.filter((s) => s.agent === 'open-interpreter').map((s) => s.id), [id2]);
+  // Baton's own override (tests): BATON_OI_DIR replaces both.
+  const override = path.join(dir, 'oi-override');
+  const id3 = '0193aaaa-bbbb-7ccc-8ddd-eeeeffff0103';
+  await writeOpenInterpreter(override, id3, codexExecSession(repo, id3));
+  const found3 = await findSessions(repo, { ...env2, BATON_OI_DIR: override });
+  assert.deepEqual(found3.filter((s) => s.agent === 'open-interpreter').map((s) => s.id), [id3], 'BATON_OI_DIR wins over INTERPRETER_HOME');
 });
