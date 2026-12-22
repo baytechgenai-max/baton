@@ -1,6 +1,6 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge and OpenHands ones further down), written where those agents keep them (under a
+// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge, OpenHands and Mistral Vibe ones further down), written where those agents keep them (under a
 // sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
 // BATON_CLINE_DIR, BATON_ROO_DIR and BATON_KILO_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
 // opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts, aider-fixtures.ts and roo-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
@@ -844,6 +844,13 @@ export async function writeKimiSession(kimiDir, cwd) {
  * a prompt, a todo_write list, an edit of greet.js, two runs of test.js (one fails with exit code 1), a background run
  * nobody looked at, and a question in the last message.
  */
+
+/**
+ * A short Mistral Vibe session for `cwd` under `vibeDir` (BATON_VIBE_DIR here, standing in for ~/.vibe): Vibe 3.x's
+ * Unified store, `logs/session/unified/<id>/` with `meta.json`, `CURRENT`, and a generation whose checkpoint holds the
+ * Core context messages (see code/test/vibe-fixtures.ts): a todo list, an edit of greet.js, two runs of test.js (one
+ * fails with exit 1), a question in the last message.
+ */
 export async function writeCodewhaleSession(cwDir, cwd) {
   const id = '9c1e5a73-2b4d-4f6a-8e0b-7a6d5c4b3a21';
   const now = new Date();
@@ -913,6 +920,49 @@ export async function writeFreehandSession(freehandHome, cwd) {
   await writeFile(file, JSON.stringify({ items }, null, 1) + '\n');
   await writeFile(path.join(dir, 'log', 'journal.jsonl'), JSON.stringify({ ts: Date.now() / 1000, turn: 1, kind: 'assistant' }) + '\n');
   return file;
+}
+export async function writeVibeSession(vibeDir, cwd) {
+  const id = '7b2e4f10-3c5d-4a6e-9f81-2a3b4c5d6e7f';
+  const dir = path.join(vibeDir, 'logs', 'session', 'unified', id);
+  const generation = '0000000000000001';
+  const genDir = path.join(dir, 'generations', generation);
+  await mkdir(genDir, { recursive: true });
+  const stored = (message) => ({ message, source: 'history', turn_id: 'turn-1' });
+  const call = (callId, name, args) => ({ type: 'tool_call', id: callId, name, arguments: { type: 'json', raw: JSON.stringify(args), value: args } });
+  const tool = (callId, name, output) => stored({ role: 'tool', tool_call_id: callId, name, outcome: 'success', content: [{ type: 'text', text: JSON.stringify(output) }] });
+  const messages = [
+    stored({ role: 'user', content: [{ type: 'text', text: 'Make greet() ignore spaces around GREETING.' }] }),
+    stored({ role: 'assistant', content: [call('c1', 'todo', { action: 'write', todos: [{ id: '1', content: 'trim GREETING in greet.js', status: 'completed' }, { id: '2', content: 'make test.js pass with spaces', status: 'in_progress' }] })] }),
+    tool('c1', 'todo', { verb: 'Updated', todos: [{ id: '1', content: 'trim GREETING in greet.js', status: 'completed' }, { id: '2', content: 'make test.js pass with spaces', status: 'in_progress' }], total_count: 2 }),
+    stored({ role: 'assistant', content: [call('c2', 'edit', { file_path: path.join(cwd, 'greet.js'), old_string: 'process.env.GREETING', new_string: 'process.env.GREETING.trim()', replace_all: false })] }),
+    tool('c2', 'edit', { file: path.join(cwd, 'greet.js'), lines_changed: 1, warnings: [] }),
+    stored({ role: 'assistant', content: [call('c3', 'bash', { command: 'GREETING=hi node test.js', timeout_seconds: 60 })] }),
+    tool('c3', 'bash', { command: 'GREETING=hi node test.js', stdout: '', stderr: '', returncode: 0, was_truncated: false, timed_out: false }),
+    stored({ role: 'assistant', content: [call('c4', 'bash', { command: "GREETING=' hi ' node test.js", timeout_seconds: 60 })] }),
+    tool('c4', 'bash', { command: "GREETING=' hi ' node test.js", stdout: '', stderr: '', returncode: 1, was_truncated: false, timed_out: false }),
+    stored({ role: 'assistant', content: [{ type: 'text', text: 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?' }] }),
+  ];
+  const checkpoint = JSON.stringify({ checkpoint_version: 1, context: { messages }, compaction_count: 0 });
+  await writeFile(path.join(genDir, 'checkpoint.json'), checkpoint);
+  const manifest = JSON.stringify({
+    manifest_version: 1,
+    session_id: id,
+    generation,
+    created_at: '2026-12-20T10:00:00Z',
+    snapshot_sequence: 0,
+    execution_state: 'quiescent',
+    checkpoint: { path: 'checkpoint.json', sha256: createHash('sha256').update(checkpoint).digest('hex') },
+    runtime_state: { path: 'runtime-state.json', sha256: '0'.repeat(64) },
+    projection_state: { path: 'projection-state.json', sha256: '0'.repeat(64) },
+    recovery_journal_segment: { path: 'journal/0000000000000001.jsonl', first_sequence: 1 },
+  });
+  await writeFile(path.join(genDir, 'manifest.json'), manifest);
+  await writeFile(path.join(dir, 'CURRENT'), JSON.stringify({ store_format: 'mistral.vibe.unified-session-store/v1', store_format_minor: 10, session_id: id, generation, snapshot_sequence: 0, manifest_sha256: createHash('sha256').update(manifest).digest('hex') }));
+  await writeFile(
+    path.join(dir, 'meta.json'),
+    JSON.stringify({ session_id: id, parent_session_id: null, start_time: '2026-12-20T10:00:00Z', end_time: '2026-12-20T10:10:00Z', environment: { working_directory: cwd }, origin_directory: null, title: 'Trim GREETING', title_source: 'auto', username: 'alice' }, undefined, 2),
+  );
+  return path.join(dir, 'CURRENT');
 }
 
 /**

@@ -12,7 +12,7 @@ Requires Node.js 20 or later, and a running hub (`npx baton-hub` after the npm r
 # After the npm release (not runnable yet). From a checkout, replace `baton` with `node code/dist/cli.js`.
 npm install -g baton-agent
 baton init 'my team'                 # create a space on the hub at BATON_HUB (default http://127.0.0.1:8787)
-baton mcp-config --client claude-code   # print the MCP config snippet (also: claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands)
+baton mcp-config --client claude-code   # print the MCP config snippet (also: claude-desktop, codex, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands, vibe)
 
 baton mcp-config --client claude-desktop --write   # or add it to that client's own config file: shows the change, asks, keeps a backup
 ```
@@ -33,12 +33,12 @@ baton up [name]          # hub + MCP gateway on the LAN, with links another mach
                          # --tls: HTTPS with the hub's own certificate; the printed join line pins it (--pin sha256:...)
 baton handoff -m NOTE    # hand off with this checkout's code state (unpushed commits, uncommitted changes)
 baton handoff --from-session --to codex [--to-user bob] [--prompts] [--yes]
-                         # ... plus a brief from your Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge or OpenHands session, shown to you first
-                         # (--from-session cursor | gemini | opencode | copilot | cline | aider | roo | kilo | zed | vscode | goose | continue | qwen | crush | kimi | codewhale | freehand | forge | openhands | claude-code | codex picks that agent's newest)
+                         # ... plus a brief from your Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge, OpenHands or Mistral Vibe session, shown to you first
+                         # (--from-session cursor | gemini | opencode | copilot | cline | aider | roo | kilo | zed | vscode | goose | continue | qwen | crush | kimi | codewhale | freehand | forge | openhands | vibe | claude-code | codex picks that agent's newest)
                          # no hub set up (or --local): kept in the repository, .git/baton/, no daemon
 baton resume [name]      # rebuild that code state here on a new branch, check it matches, acknowledge
                          # no name: the newest handoff waiting in this repository; --list: all of them
-                         # [--format codex|claude-code|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed|vscode|goose|continue|qwen|crush|kimi|codewhale|freehand|forge|openhands]: how to write the session brief, if any;
+                         # [--format codex|claude-code|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed|vscode|goose|continue|qwen|crush|kimi|codewhale|freehand|forge|openhands|vibe]: how to write the session brief, if any;
                          # as Cursor (--agent cursor) it also goes to .cursor/rules/baton-handoff.mdc,
                          # as Gemini CLI (--agent gemini) to GEMINI.md (never over your own: then BATON-HANDOFF.md),
                          # as OpenCode (--agent opencode) to AGENTS.md (beside your own AGENTS.md or CLAUDE.md:
@@ -55,7 +55,7 @@ baton resume [name]      # rebuild that code state here on a new branch, check i
                          # (--agent continue) to .continue/rules/baton-handoff.md, an always-applied rule beside your own
                          # as Crush (--agent crush) to CRUSH.local.md, a context file Crush reads when it starts (.baton/handoff.md when you have your own)
                          # as Kimi CLI (--agent kimi) to .kimi/AGENTS.md, read with the AGENTS.md files when a session starts (.baton/handoff.md when you have your own);
-                         # as Freehand (--agent freehand) to AGENTS.md when the repository has no instruction file of its own (read into the first message of a new session in a folder you trust; .baton/handoff.md when it has one); as Forge (--agent forge) to AGENTS.md, read with the git root's when a session starts (.baton/handoff.md when your repository has its own); as OpenHands (--agent openhands) to .openhands/skills/baton-handoff.md, a project skill read with the AGENTS.md files when a conversation starts (.baton/handoff.md when you have your own)
+                         # as Freehand (--agent freehand) to AGENTS.md when the repository has no instruction file of its own (read into the first message of a new session in a folder you trust; .baton/handoff.md when it has one); as Forge (--agent forge) to AGENTS.md, read with the git root's when a session starts (.baton/handoff.md when your repository has its own); as OpenHands (--agent openhands) to .openhands/skills/baton-handoff.md, a project skill read with the AGENTS.md files when a conversation starts (.baton/handoff.md when you have your own); as Mistral Vibe (--agent vibe) to AGENTS.md at the top of the checkout, read into the system prompt when a session starts (.baton/handoff.md when you have your own)
                          # as Qwen Code (--agent qwen) to .qwen/QWEN.local.md, its personal context file (.baton/handoff.md when you have your own)
 baton init | join | whoami | mcp-config
 baton push <file> | pull <name|id> | ls [search] | history <name>

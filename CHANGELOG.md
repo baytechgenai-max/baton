@@ -106,6 +106,21 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   session starts (`.baton/handoff.md` when the repository has its own), kept out of git. `baton mcp-config --client forge
   [--write|--remove]` edits `~/.forge/.mcp.json` (`$FORGE_CONFIG/.mcp.json`), `"mcpServers"` `{ command, args }`, plain
   JSON. Forge draws no MCP Apps views.
+- Mistral Vibe, both ways: `baton handoff --from-session` also reads Mistral Vibe's sessions under `$VIBE_HOME` (default
+  `~/.vibe`; `BATON_VIBE_DIR` replaces it) → `logs/session` or `session_logging.save_dir` in its `config.toml` (and
+  `session_prefix`): Vibe 3.x's Unified store `unified/<id>/` (`meta.json`, `CURRENT`, the current generation's
+  `checkpoint.json`, whole or in `chunks/` plain or gzipped) and Vibe 2.0+ `session_<date>_<short id>/` folders
+  (`meta.json` + `messages.jsonl`); source mistralai/mistral-vibe v3.2.7, c3b1461, Vibe not run; the log layout left
+  out, sub-agent sessions not listed: the `todo` list as the plan (cancelled items dropped), `edit` / `write_file`
+  once they succeeded (a Unified write that made a new file is `created`), `bash` commands with their exit code
+  (`exit_code` in Vibe 2.0+, `returncode` in Vibe 3.x; a timeout or kill is a failure with no code; a background,
+  cancelled or still-running call and one with no result are "outcome not recorded by Mistral Vibe"), unanswered
+  `ask_user_question` calls and a last question. Published as `<user>/vibe`. `baton resume --agent vibe` writes the
+  brief to `AGENTS.md` at the top of the checkout, read into the system prompt when a Mistral Vibe session starts in a
+  folder you trust (`.baton/handoff.md` when the repository has an `AGENTS.md` of its own), kept out of git.
+  `baton mcp-config --client vibe [--write|--remove]` edits `~/.vibe/config.toml` (`$VIBE_HOME/config.toml`), a
+  `[[mcp_servers]]` entry named `baton` (`transport = "stdio"`, `command`, `args`), comments and other servers kept.
+  Mistral Vibe's CLI draws no MCP Apps views.
 - Briefs after a stranger's QA: files a session's successful shell commands wrote (`sed -i`, `perl -i`, `> file`, `tee`, `touch`, `cp` / `mv` targets, `rm`; read from the command line) are listed as "changed by a command", and other uncommitted files in the working tree apart as not traced to the session (`files_untraced`); the preview's heading states the session's own times, as the brief does (not when its file was last written); without `--yes` and without a terminal, the brief is also kept in `.git/baton/review.md` to read; `baton resume` run by a person adds one line saying how to give the AGENTS.md / CLAUDE.md block to the agent.
 - An Agent Skill (`skills/baton/SKILL.md`).
 

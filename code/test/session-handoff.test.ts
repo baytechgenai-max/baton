@@ -27,6 +27,7 @@ import { CODEWHALE_ID, codewhaleDoc, codewhaleStory, writeCodewhaleSession } fro
 import { FREEHAND_ID, freehandStory, writeFreehandSession } from './freehand-fixtures.js';
 import { forgeRows, writeForgeDb } from './forge-fixtures.js';
 import { OPENHANDS_ID, openhandsStory, writeOpenHandsConversation } from './openhands-fixtures.js';
+import { VIBE_ID, vibeLegacyStory, vibeUnifiedStory, writeVibeLegacy, writeVibeUnified } from './vibe-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -52,7 +53,7 @@ const clients: Client[] = [];
 function homeEnv(home: string, user: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'FORGE_CONFIG', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'OPENHANDS_CONVERSATIONS_DIR', 'OPENHANDS_PERSISTENCE_DIR', 'OH_CONVERSATIONS_PATH', 'OH_CANVAS_SAFE_STATE_DIR'].includes(k)) env[k] = v;
+    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'FORGE_CONFIG', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'OPENHANDS_CONVERSATIONS_DIR', 'OPENHANDS_PERSISTENCE_DIR', 'OH_CONVERSATIONS_PATH', 'OH_CANVAS_SAFE_STATE_DIR', 'VIBE_HOME'].includes(k)) env[k] = v;
   }
   return {
     ...env,
@@ -77,6 +78,8 @@ function homeEnv(home: string, user: string): Record<string, string> {
     FREEHAND_HOME: path.join(home, 'freehand-home'),
     // OpenHands's conversation folders: never the real ~/.openhands.
     BATON_OPENHANDS_DIR: path.join(home, 'openhands'),
+    // Mistral Vibe's home (config.toml, logs/session): never the real ~/.vibe.
+    BATON_VIBE_DIR: path.join(home, 'vibe-home'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: user,
     GIT_AUTHOR_EMAIL: `${user}@example.invalid`,
@@ -1324,4 +1327,68 @@ test('OpenHands on one machine, no hub: its conversation handed to Codex as owen
   const next = await baton(owen, 'owen', ['--user', 'owen', '--machine', 'o1', 'handoff', '--from-session', 'openhands', '--yes', '--json'], repo);
   assert.equal(next.code, 0, next.stderr);
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('.openhands')), next.stdout);
+});
+
+test('Mistral Vibe on one machine, no hub: its Unified session handed to Codex as v/vibe with its plan and exit codes, and a Claude Code session handed to Vibe as AGENTS.md kept out of git, or .baton/handoff.md beside the repository\'s own AGENTS.md', async () => {
+  const v = path.join(dir, 'home-vibe');
+  await mkdir(v, { recursive: true });
+  const repo = await clone(v, 'v', 'app');
+  // Vibe 3.x keeps its sessions in <VIBE_HOME>/logs/session/unified/<id>/ (BATON_VIBE_DIR is this person's temp folder).
+  await writeVibeUnified(path.join(v, 'vibe-home'), repo, VIBE_ID, vibeUnifiedStory(repo));
+
+  const sent = await baton(v, 'v', ['--user', 'v', '--machine', 'v1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Mistral Vibe session 7b2e4f10 \(2026-12-20 10:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /- `GREETING=' hi ' node test\.js` \(exit 1\)/);
+  assert.match(sent.stderr, /- `npm run serve`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by v\/vibe@v1 .*\| to: codex/);
+  const codex = await baton(v, 'v', ['--user', 'v', '--machine', 'v1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as v\/codex@v1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Mistral Vibe session/);
+  assert.match(codex.stdout, /\[in_progress\] trim GREETING/);
+  assert.match(codex.stdout, /- Keep the flag on by default\?/);
+  for (const leak of [...LEAKS, 'LEAK-REASONING', 'LEAK-FILE-BODY', 'LEAK-TOOL-OUTPUT']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to Vibe: a Claude Code session; the repository has no AGENTS.md yet, so the brief is AGENTS.md at its top.
+  await writeClaude(path.join(v, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  const toVibe = await baton(v, 'v', ['--user', 'v', '--machine', 'v1', 'handoff', '--from-session', 'claude-code', '--to', 'vibe', '--yes', '-m', 'Over to Vibe.'], repo);
+  assert.equal(toVibe.code, 0, toVibe.stderr);
+  assert.match(toVibe.stdout, /handoff\/main v2 .* by v\/claude-code@v1 .*\| to: vibe/);
+  const before = git(v, 'v', repo, 'status', '--porcelain');
+  const picked = await baton(v, 'v', ['--user', 'v', '--machine', 'v1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as v\/vibe@v1/);
+  assert.match(picked.stdout, /Brief written to AGENTS\.md for Mistral Vibe \([^)]*; listed in \.git\/info\/exclude, so never committed or handed on\)\./);
+  assert.match(picked.stdout, /Next: start a new Mistral Vibe session \(vibe\) in this repository/);
+  const md = await readFile(path.join(repo, 'AGENTS.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Mistral Vibe\n/);
+  assert.match(md, /Handoff note from v\/claude-code@v1:\n\n> Over to Vibe\./);
+  assert.equal(git(v, 'v', repo, 'status', '--porcelain'), before, 'the brief is not a change git sees');
+  // The brief never travels: the next handoff's code state does not carry it.
+  const next = await baton(v, 'v', ['--user', 'v', '--machine', 'v1', 'handoff', '--from-session', 'vibe', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('AGENTS.md')), next.stdout);
+
+  // A repository with its own AGENTS.md: the brief goes to .baton/handoff.md and Vibe is told to read it.
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  execFileSync('git', ['add', '-f', 'AGENTS.md'], { cwd: repo, env: homeEnv(v, 'v') });
+  execFileSync('git', ['-c', 'user.name=v', '-c', 'user.email=v@example.invalid', 'commit', '--quiet', '-m', 'own AGENTS.md'], { cwd: repo, env: homeEnv(v, 'v') });
+  const again = await baton(v, 'v', ['--user', 'v', '--machine', 'v1', 'handoff', '--from-session', 'claude-code', '--to', 'vibe', '--yes', '-m', 'Over to Vibe again.'], repo);
+  assert.equal(again.code, 0, again.stderr);
+  const picked2 = await baton(v, 'v', ['--user', 'v', '--machine', 'v1', 'resume'], repo);
+  assert.equal(picked2.code, 0, picked2.stderr);
+  assert.match(picked2.stdout, /Brief written to \.baton\/handoff\.md for Mistral Vibe[^\n]*This repository has an AGENTS\.md of your own/);
+  assert.match(picked2.stdout, /Next: start a new Mistral Vibe session \(vibe\) in this repository/);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  assert.match(await readFile(path.join(repo, '.baton', 'handoff.md'), 'utf8'), /# Handoff from a Claude Code session, for Mistral Vibe/);
+
+  // And a Vibe 2.0+ folder (meta.json + messages.jsonl) is read the same way.
+  const legacy = path.join(dir, 'home-vibe-legacy');
+  await mkdir(legacy, { recursive: true });
+  const repo2 = await clone(legacy, 'v2', 'app');
+  await writeVibeLegacy(path.join(legacy, 'vibe-home'), repo2, VIBE_ID, vibeLegacyStory(repo2));
+  const old = await baton(legacy, 'v2', ['--user', 'v2', '--machine', 'v2', 'handoff', '--from-session', 'vibe', '--yes', '-m', 'Old folder.'], repo2);
+  assert.equal(old.code, 0, old.stderr);
+  assert.match(old.stderr, /Brief from your Mistral Vibe session 7b2e4f10/);
 });

@@ -20,6 +20,7 @@ import { codewhaleSessionFile, findCodewhaleSessions, parseCodewhaleSession, rea
 import { findFreehandSessions, freehandTranscriptFile, parseFreehandSession, readFreehandSession } from './freehand-session.js';
 import { findForgeSessions, forgeDatabaseFile, newestForgeInDb, readForgeSession } from './forge-session.js';
 import { findOpenHandsSessions, openhandsConversationAt, readOpenHandsSession } from './openhands-session.js';
+import { findVibeSessions, parseVibeMessages, readVibeSession, vibeSessionAt } from './vibe-session.js';
 
 /**
  * Reading a coding agent's own session record, for a handoff brief.
@@ -79,11 +80,11 @@ import { findOpenHandsSessions, openhandsConversationAt, readOpenHandsSession } 
  * and its older one-object `.json` files (as listed at {@link GeminiSession}).
  */
 
-export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'cline' | 'aider' | 'roo' | 'kilo' | 'zed' | 'vscode' | 'goose' | 'continue' | 'qwen' | 'crush' | 'kimi' | 'codewhale' | 'freehand' | 'forge' | 'openhands';
+export type SessionAgent = 'claude-code' | 'codex' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'cline' | 'aider' | 'roo' | 'kilo' | 'zed' | 'vscode' | 'goose' | 'continue' | 'qwen' | 'crush' | 'kimi' | 'codewhale' | 'freehand' | 'forge' | 'openhands' | 'vibe';
 
-export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini', 'opencode', 'copilot', 'cline', 'aider', 'roo', 'kilo', 'zed', 'vscode', 'goose', 'continue', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge', 'openhands'];
+export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'cursor', 'gemini', 'opencode', 'copilot', 'cline', 'aider', 'roo', 'kilo', 'zed', 'vscode', 'goose', 'continue', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe'];
 
-export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI', cline: 'Cline', aider: 'Aider', roo: 'Roo Code', kilo: 'Kilo Code', zed: 'Zed', vscode: 'Copilot Chat in VS Code', goose: 'Goose', continue: 'Continue', qwen: 'Qwen Code', crush: 'Crush', kimi: 'Kimi CLI', codewhale: 'Codewhale', freehand: 'Freehand', forge: 'Forge', openhands: 'OpenHands' };
+export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI', cline: 'Cline', aider: 'Aider', roo: 'Roo Code', kilo: 'Kilo Code', zed: 'Zed', vscode: 'Copilot Chat in VS Code', goose: 'Goose', continue: 'Continue', qwen: 'Qwen Code', crush: 'Crush', kimi: 'Kimi CLI', codewhale: 'Codewhale', freehand: 'Freehand', forge: 'Forge', openhands: 'OpenHands', vibe: 'Mistral Vibe' };
 
 export type StepStatus = 'pending' | 'in_progress' | 'completed';
 
@@ -1155,6 +1156,8 @@ export function parseSession(agent: SessionAgent, text: string, cwd?: string): S
   if (agent === 'freehand') return parseFreehandSession(text, cwd);
   if (agent === 'forge') throw new Error('A Forge session is rows of its .forge.db, not one file of text: read it with readSession.');
   if (agent === 'openhands') throw new Error('An OpenHands conversation is a folder of events (events/event-*.json), not one file of text: read it with readSession.');
+  // Mistral Vibe: the text is a Vibe 2.0+ messages.jsonl (a Unified session folder is read by readSession).
+  if (agent === 'vibe') return parseVibeMessages(text, cwd);
   if (agent === 'copilot') return parseCopilotSession(text, cwd);
   // Cline: the text is the task's api_conversation_history.json (its ui_messages.json, with times, is read by readSession).
   if (agent === 'cline') return parseClineSession(text, cwd);
@@ -1523,6 +1526,8 @@ export async function findSessions(root: string | string[], env: NodeJS.ProcessE
   found.push(...forge.sessions);
   // OpenHands: <conversations>/<id hex>/events/event-*.json (~/.openhands/conversations, Agent Canvas's folders), base_state.json naming the folder.
   found.push(...(await findOpenHandsSessions(roots, env)));
+  // Mistral Vibe: <save>/unified/<id>/ (Vibe 3.x) and <save>/<prefix>_* folders (Vibe 2.0+) under VIBE_HOME/logs/session.
+  found.push(...(await findVibeSessions(roots, env)));
   const list: SessionList = found.sort((a, b) => b.modified - a.modified);
   const why = { opencode: opencode.unreadable, cline: cline.unreadable, kilo: kilo.unreadable, zed: zed.unreadable, goose: goose.unreadable, crush: crush.unreadable, forge: forge.unreadable };
   const by = Object.entries(why).filter((e): e is [SessionAgent, string] => !!e[1]);
@@ -1584,6 +1589,9 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
     const openhands = await openhandsConversationAt(w, root);
     if (openhands) return openhands;
   }
+  // A Mistral Vibe session named by its folder, its CURRENT or meta.json, or a Vibe 2.0+ messages.jsonl.
+  const vibe = await vibeSessionAt(path.resolve(w));
+  if (vibe) return vibe;
   if (w.toLowerCase().endsWith('.md')) {
     const file = path.resolve(w);
     const info = await fs.stat(file).catch(() => null);
@@ -1653,8 +1661,8 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
     const why = agent ? sessions.unreadableBy?.[agent] : sessions.unreadable;
     const unreadable = why ? ` ${why}` : '';
     throw new Error(
-      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge or OpenHands'} session found for ${path.basename(root)}.${unreadable} ` +
-        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode, the Cline task folders (VS Code globalStorage/saoudrizwan.claude-dev, ~/.cline/data), the Roo Code and Kilo Code ones (globalStorage/rooveterinaryinc.roo-cline, kilocode.kilo-code), Kilo 7 in ~/.local/share/kilo, the threads/threads.db of Zed, the chatSessions folders in the workspaceStorage of VS Code (Code, Insiders, VSCodium), the sessions/sessions.db of Goose (~/.local/share/goose), ~/.continue/sessions, ~/.qwen/projects (Qwen Code), the .crush/crush.db of Crush (or the data dir its projects.json lists), ~/.kimi/sessions (Kimi CLI), ~/.codewhale/sessions (Codewhale), ~/.freehand/sessions (Freehand), ~/.forge/.forge.db (Forge; FORGE_CONFIG or the legacy ~/forge moves it), ~/.openhands/conversations and Agent Canvas folders (OpenHands) and the repository .aider.chat.history.md (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME / BATON_CLINE_DIR / BATON_ROO_DIR / BATON_KILO_DIR / BATON_ZED_DIR / BATON_VSCODE_DIR / BATON_GOOSE_DIR / GOOSE_PATH_ROOT / CONTINUE_GLOBAL_DIR / QWEN_HOME / QWEN_RUNTIME_DIR / BATON_QWEN_DIR / CRUSH_DATA_DIR / CRUSH_GLOBAL_DATA / BATON_CRUSH_DIR / KIMI_SHARE_DIR / BATON_KIMI_DIR / CODEWHALE_HOME / BATON_CODEWHALE_DIR / FREEHAND_HOME / BATON_FREEHAND_DIR / FORGE_CONFIG / BATON_FORGE_DIR / OPENHANDS_CONVERSATIONS_DIR / OPENHANDS_PERSISTENCE_DIR / OH_CONVERSATIONS_PATH / OH_CANVAS_SAFE_STATE_DIR / BATON_OPENHANDS_DIR / AIDER_CHAT_HISTORY_FILE); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, a Gemini CLI .json one, a Cline, Roo Code or Kilo Code task api_conversation_history.json, an Aider .aider.chat.history.md, the threads.db of Zed, a VS Code chatSessions .jsonl or .json file, the sessions.db of Goose, a Continue ~/.continue/sessions/<id>.json, a Qwen Code ~/.qwen/projects/<folder>/chats/<id>.jsonl, the crush.db of Crush, a Kimi CLI ~/.kimi/sessions/<folder>/<id>/wire.jsonl, a Codewhale ~/.codewhale/sessions/<id>.json, a Freehand ~/.freehand/sessions/<id>/transcript.json, the .forge.db of Forge, or an OpenHands conversation folder or one of its events/event-*.json files.',
+      `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge, OpenHands or Mistral Vibe'} session found for ${path.basename(root)}.${unreadable} ` +
+        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode, the Cline task folders (VS Code globalStorage/saoudrizwan.claude-dev, ~/.cline/data), the Roo Code and Kilo Code ones (globalStorage/rooveterinaryinc.roo-cline, kilocode.kilo-code), Kilo 7 in ~/.local/share/kilo, the threads/threads.db of Zed, the chatSessions folders in the workspaceStorage of VS Code (Code, Insiders, VSCodium), the sessions/sessions.db of Goose (~/.local/share/goose), ~/.continue/sessions, ~/.qwen/projects (Qwen Code), the .crush/crush.db of Crush (or the data dir its projects.json lists), ~/.kimi/sessions (Kimi CLI), ~/.codewhale/sessions (Codewhale), ~/.freehand/sessions (Freehand), ~/.forge/.forge.db (Forge; FORGE_CONFIG or the legacy ~/forge moves it), ~/.openhands/conversations and Agent Canvas folders (OpenHands), ~/.vibe/logs/session (Mistral Vibe) and the repository .aider.chat.history.md (or CLAUDE_CONFIG_DIR / CODEX_HOME / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME / BATON_CLINE_DIR / BATON_ROO_DIR / BATON_KILO_DIR / BATON_ZED_DIR / BATON_VSCODE_DIR / BATON_GOOSE_DIR / GOOSE_PATH_ROOT / CONTINUE_GLOBAL_DIR / QWEN_HOME / QWEN_RUNTIME_DIR / BATON_QWEN_DIR / CRUSH_DATA_DIR / CRUSH_GLOBAL_DATA / BATON_CRUSH_DIR / KIMI_SHARE_DIR / BATON_KIMI_DIR / CODEWHALE_HOME / BATON_CODEWHALE_DIR / FREEHAND_HOME / BATON_FREEHAND_DIR / FORGE_CONFIG / BATON_FORGE_DIR / OPENHANDS_CONVERSATIONS_DIR / OPENHANDS_PERSISTENCE_DIR / OH_CONVERSATIONS_PATH / OH_CANVAS_SAFE_STATE_DIR / BATON_OPENHANDS_DIR / VIBE_HOME / BATON_VIBE_DIR / AIDER_CHAT_HISTORY_FILE); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, a Gemini CLI .json one, a Cline, Roo Code or Kilo Code task api_conversation_history.json, an Aider .aider.chat.history.md, the threads.db of Zed, a VS Code chatSessions .jsonl or .json file, the sessions.db of Goose, a Continue ~/.continue/sessions/<id>.json, a Qwen Code ~/.qwen/projects/<folder>/chats/<id>.jsonl, the crush.db of Crush, a Kimi CLI ~/.kimi/sessions/<folder>/<id>/wire.jsonl, a Codewhale ~/.codewhale/sessions/<id>.json, a Freehand ~/.freehand/sessions/<id>/transcript.json, the .forge.db of Forge, an OpenHands conversation folder or one of its events/event-*.json files, or a Mistral Vibe session folder (its CURRENT or meta.json) or messages.jsonl.',
     );
   }
   if (w === 'latest' || agent) return pool[0]!;
@@ -1681,6 +1689,7 @@ export async function readSession(session: SessionFile, env: NodeJS.ProcessEnv =
   if (session.agent === 'freehand') return readFreehandSession(session);
   if (session.agent === 'forge') return readForgeSession(session, env);
   if (session.agent === 'openhands') return readOpenHandsSession(session);
+  if (session.agent === 'vibe') return readVibeSession(session);
   if (session.agent === 'copilot') return readCopilotSession(session, env);
   if (session.agent === 'cline') return readClineSession(session);
   if (session.agent === 'aider') return readAiderSession(session);

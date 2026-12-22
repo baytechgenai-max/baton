@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, FORGE_CONTEXT, FORGE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, FORGE_CONTEXT, FORGE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import { freehandHomeDir } from './freehand-session.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
@@ -321,6 +321,8 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * commands its bash tool runs (commit e8dfbed `runtime/agent.py` `tool_bash`): that names it. Forge sets nothing of its own in its shells either
  * (v2.14.0 `crates/forge_infra/src/executor.rs` adds only colour variables): `baton resume --agent forge` names it. OpenHands sets nothing of its own in its shells either (SDK
  * 1.73.1 `terminal/env.py`): `baton resume --agent openhands` names it.
+ * Mistral Vibe sets nothing that tells it ran a shell either (v3.2.7 `_shell_tools.py`
+ * `_shell_env`): `baton resume --agent vibe` names it.
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
@@ -391,6 +393,11 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // its agent context at setup (1.16.0 `stores/agent_store.py` `_build_agent_context`), Agent Canvas's conversation
     // on its first message (SDK 1.73.1 `LocalConversation._ensure_plugins_loaded`); it sets nothing that tells it ran this.
     return `Next: start a new OpenHands conversation (openhands, or a new conversation in Agent Canvas) in this repository: when the line above says ${OPENHANDS_SKILL}, the conversation loads the brief with its project skills and AGENTS.md files. Otherwise tell OpenHands "read ${OPENHANDS_FALLBACK}" in your first message. Inside a conversation already running, tell it to read the file named above. Delete the file once the work is picked up.`;
+  }
+  if (format === 'vibe') {
+    // Mistral Vibe reads AGENTS.md files into the system prompt when a session starts, in a folder the person trusts
+    // (v3.2.7 `_harness_manager.py` `load_project_docs`); it sets nothing that tells it ran this.
+    return `Next: start a new Mistral Vibe session (vibe) in this repository, in a folder you trust (Vibe reads its AGENTS.md files into the system prompt when a session starts): when the line above says ${VIBE_CONTEXT}, the new session has the brief with its AGENTS.md files. Otherwise tell Mistral Vibe "read ${VIBE_FALLBACK}" in your first message. Inside a Mistral Vibe session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
   }
   if (format === 'opencode') {
     if (callingAgent(env) === 'opencode') return 'The brief is in OpenCode\'s instructions now: AGENTS.md is read again with your next message; a file named in opencode.json is read once OpenCode starts again.';
@@ -1393,6 +1400,53 @@ export async function writeOpenHandsContext(repoDir: string, text: string): Prom
     return { file, via: 'file', excluded: await excludeFromGit(repo, OPENHANDS_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${OPENHANDS_SKILL} that Baton did not write (or git tracks it) and a ${OPENHANDS_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
+}
+
+export interface VibeContextResult {
+  /** The file the brief is in ({@link VIBE_CONTEXT}, or {@link VIBE_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** `agents`: `AGENTS.md` at the top of the repository, read into the system prompt when a session starts; `file`: a plain file Vibe is told to read. */
+  via: 'agents' | 'file';
+  /** The repository's own AGENTS.md that was left as it is (any letter case), if any. */
+  beside: string[];
+}
+
+/**
+ * Write the brief, in the Mistral Vibe format, where Vibe reads project context, and keep it out of git (`info/exclude`,
+ * as for the other agents). Mistral Vibe (v3.2.7 `vibe/core/config/harness_files/_harness_manager.py`
+ * `load_project_docs`, `vibe/core/paths/conventions.py`) reads `AGENTS.md` in each folder from an open project root up
+ * to its trust root, plus the user's `$VIBE_HOME/AGENTS.md`; it reads no other project context file name.
+ * - No `AGENTS.md` at the top (or one Baton wrote: {@link HANDOFF_MARK} in its first lines), and none tracked by git:
+ *   the brief is `AGENTS.md`;
+ * - the repository's own `AGENTS.md` (any letter case) is left alone: the brief goes to {@link VIBE_FALLBACK}, a plain
+ *   file the caller says how to have Vibe read. A file of the chosen name that git tracks is left alone (an error says so).
+ */
+export async function writeVibeContext(repoDir: string, text: string): Promise<VibeContextResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for Mistral Vibe (never committed)';
+  const names = await readdir(repo).catch(() => [] as string[]);
+  // AGENTS.md in any letter case: on a case-insensitive disk Vibe's open of AGENTS.md reaches any of them.
+  const top = names.find((n) => n.toLowerCase() === 'agents.md');
+  const topText = top ? await readFile(path.join(repo, top), 'utf8').catch(() => undefined) : undefined;
+  const beside = top && topText !== undefined && !ours(topText) ? [top] : [];
+  if (!beside.length && !(await tracked(repo, VIBE_CONTEXT)) && !(top !== undefined && top !== VIBE_CONTEXT && (await tracked(repo, top)))) {
+    const rel = top ?? VIBE_CONTEXT;
+    const file = path.join(repo, rel);
+    await writeFile(file, body);
+    return { file, via: 'agents', excluded: await excludeFromGit(repo, rel, why), beside };
+  }
+  const existing = await readFile(path.join(repo, ...VIBE_FALLBACK.split('/')), 'utf8').catch(() => undefined);
+  if ((existing === undefined || ours(existing)) && !(await tracked(repo, VIBE_FALLBACK))) {
+    const file = path.join(repo, ...VIBE_FALLBACK.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'file', excluded: await excludeFromGit(repo, VIBE_FALLBACK, why), beside };
+  }
+  throw new Error(`This repository has a ${VIBE_CONTEXT} that Baton did not write (or git tracks it) and a ${VIBE_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface AiderHandoffResult {

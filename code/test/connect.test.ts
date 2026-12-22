@@ -124,6 +124,27 @@ function servers(client: Client, text: string): Record<string, unknown> {
     for (const st of scanToml(text)) if (st.kind === 'kv' && st.path[0] === 'mcp_servers') (out[st.path[1]!] ??= {})[st.path[2]!] = st.value!;
     return out;
   }
+  if (client === 'vibe') {
+    // [[mcp_servers]] blocks: name -> its top-level keys as written.
+    const out: Record<string, Record<string, string>> = {};
+    let current: Record<string, string> | undefined;
+    for (const line of text.split(/\r?\n/)) {
+      if (/^\s*\[\[\s*mcp_servers\s*\]\]/.test(line)) {
+        current = {};
+        continue;
+      }
+      if (/^\s*\[/.test(line)) {
+        current = undefined;
+        continue;
+      }
+      if (!current) continue;
+      const m = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.*?)\s*$/.exec(line);
+      if (!m) continue;
+      if (m[1] === 'name') out[String(JSON.parse(m[2]!))] = current;
+      else current[m[1]!] = m[2]!;
+    }
+    return out;
+  }
   const parsed = JSON.parse(blankTrailingCommas(blankJsonComments(text))) as Record<string, Record<string, unknown>>;
   return parsed[client === 'vscode' || client === 'codewhale' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'freehand' ? 'mcp_servers' : 'mcpServers'] ?? {};
 }
@@ -155,6 +176,12 @@ function fixture(client: Client, stale: boolean): { text: string; keep: string[]
       return {
         text: `{\n  "$schema": "https://charm.land/crush.json",\n  "options": { "debug": false },\n  "mcp": {\n    "other": { "type": "stdio", "command": "other-server", "args": ["--flag"], "timeout": 30 }${stale ? `,\n    "baton": { "type": "stdio", "command": "node", "args": [${old}] }` : ''}\n  }\n}\n`,
         keep: ['  "$schema": "https://charm.land/crush.json",', '  "options": { "debug": false },', '    "other": { "type": "stdio", "command": "other-server", "args": ["--flag"], "timeout": 30 }'],
+      };
+    case 'vibe':
+      // Mistral Vibe's config.toml: [[mcp_servers]] entries, with comments of the person's own.
+      return {
+        text: `# kept: a comment at the top\nmodel = "x"\n\n[[mcp_servers]]\nname = "other"\ntransport = "stdio"\ncommand = "other-server"\nargs = ["--flag"]\n${stale ? `\n[[mcp_servers]]\nname = "baton"\ntransport = "stdio"\ncommand = "node"\nargs = [${old}]\n` : ''}`,
+        keep: ['# kept: a comment at the top', 'model = "x"', '[[mcp_servers]]\nname = "other"\ntransport = "stdio"\ncommand = "other-server"\nargs = ["--flag"]'],
       };
     case 'forge':
       // Forge's .mcp.json: plain JSON (serde_json; McpConfig denies other top-level fields), "mcpServers", stdio { command, args, timeout?, disable? }.
@@ -214,6 +241,11 @@ function assertEntry(s: Sandbox, client: Client, text: string): void {
     const e = entry as { command: string; args: string[] };
     assert.equal(got.command, JSON.stringify(e.command));
     assert.equal(got.args, `[${e.args.map((a) => JSON.stringify(a)).join(', ')}]`);
+  } else if (client === 'vibe') {
+    const e = entry as { command: string; args: string[] };
+    assert.equal(got.command, JSON.stringify(e.command));
+    assert.equal(got.args, `[${e.args.map((a) => JSON.stringify(a)).join(', ')}]`);
+    assert.equal(got.transport, '"stdio"');
   } else assert.deepEqual(got, entry);
 }
 
@@ -286,12 +318,12 @@ for (const client of here) {
   test(`${client}: a file that does not parse is refused and left alone`, async () => {
     const s = sandbox(client);
     const file = fileOf(s, client);
-    const broken = client === 'codex' ? '[mcp_servers.other\ncommand = "x"\n' : '{ "mcpServers": { "other": { "command": "x", } \n';
+    const broken = client === 'codex' ? '[mcp_servers.other\ncommand = "x"\n' : client === 'vibe' ? '[mcp_servers]\nother = { command = "x" }\n' : '{ "mcpServers": { "other": { "command": "x", } \n';
     put(file, broken);
     for (const action of ['write', 'remove'] as const) {
       const { code, out } = await run(s, client, action);
       assert.equal(code, 1, out);
-      assert.match(out, /not valid (JSON|TOML)/);
+      assert.match(out, client === 'vibe' ? /mcp_servers is written in a form this does not edit/ : /not valid (JSON|TOML)/);
       assert.match(out, /Nothing changed/);
     }
     assert.equal(readFileSync(file, 'utf8'), broken);
@@ -369,6 +401,15 @@ test('the files are where each client reads them, inside the temporary HOME, APP
   assert.equal(configFile('kimi', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.kimi', 'mcp.json'));
   assert.equal(configFile('kimi', win, { home: 'C:\\Users\\u', env: { KIMI_SHARE_DIR: 'D:\\k' } }), path.win32.join('D:\\k', 'mcp.json'));
   assert.equal(configFile('kimi', win, { home: 'C:\\Users\\u', env: { KIMI_SHARE_DIR: 'k' } }), path.win32.join('C:\\p', 'k', 'mcp.json'));
+  // Mistral Vibe: <VIBE_HOME>/config.toml, VIBE_HOME being $VIBE_HOME (a leading ~ expanded, a relative path from the project) or ~/.vibe; one file for every project.
+  assert.equal(configFile('vibe', mac, { home: '/h', env: {} }), path.posix.join('/h', '.vibe', 'config.toml'));
+  assert.equal(configFile('vibe', linux, { home: '/h', env: { VIBE_HOME: '/v' } }), path.posix.join('/v', 'config.toml'));
+  assert.equal(configFile('vibe', linux, { home: '/h', env: { VIBE_HOME: 'rel/v' } }), path.posix.join('/p', 'rel', 'v', 'config.toml'));
+  assert.equal(configFile('vibe', mac, { home: '/h', env: { VIBE_HOME: '~/v' } }), path.posix.join('/h', 'v', 'config.toml'), '~ expanded');
+  assert.equal(configFile('vibe', mac, { home: '/h', env: {}, global: true }), path.posix.join('/h', '.vibe', 'config.toml'), 'one file for every project');
+  assert.equal(configFile('vibe', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.vibe', 'config.toml'));
+  assert.equal(configFile('vibe', win, { home: 'C:\\Users\\u', env: { VIBE_HOME: 'D:\\v' } }), path.win32.join('D:\\v', 'config.toml'));
+  assert.equal(configFile('vibe', win, { home: 'C:\\Users\\u', env: { VIBE_HOME: 'v' } }), path.win32.join('C:\\p', 'v', 'config.toml'));
   // Codewhale: ~/.codewhale/mcp.json; CODEWHALE_HOME (absolute, ~ expanded; relative ignored) moves the home, CODEWHALE_MCP_CONFIG
   // (or the legacy DEEPSEEK_MCP_CONFIG) an absolute file names the file itself; legacy ~/.deepseek/mcp.json when the primary is missing.
   assert.equal(configFile('codewhale', mac, { home: '/h', env: {} }), path.posix.join('/h', '.codewhale', 'mcp.json'));
@@ -481,6 +522,8 @@ test('the entries: the printed server and agent; an absolute Node for the deskto
   assert.deepEqual(entryFor('forge', input), { command: 'node', args });
   // OpenHands: { command, args } as `openhands mcp add <name> --transport stdio <command> -- <args...>` writes it; a terminal agent, so `node`.
   assert.deepEqual(entryFor('openhands', input), { command: 'node', args });
+  // Mistral Vibe: the stdio table's command and args; a terminal agent, so `node`.
+  assert.deepEqual(entryFor('vibe', input), { command: 'node', args });
   assert.deepEqual(entryFor('crush', { ...input, mcp: '/c/$HOME/co`de/mcp.js' }), { type: 'stdio', command: 'node', args: ['/c/\\$HOME/co\\`de/mcp.js', '--agent', 'x'] });
   assert.deepEqual(entryFor('opencode', input), { type: 'local', command: ['/n/bin/node', ...args], enabled: true });
   // Copilot CLI: its own type word, all tools, a terminal agent so `node` (its token is never in it).
@@ -1666,6 +1709,7 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['freehand', []],
     ['forge', []],
     ['openhands', []],
+    ['vibe', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // Goose's config.yaml must exist (its own first run makes it): a minimal one, as `goose configure` leaves it.
   const goose = configFile('goose', { platform: process.platform, project: c.project }, { home: c.home, env: c.env });
@@ -1723,6 +1767,15 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
   const ohEntry = (JSON.parse(ohText) as { mcpServers: { baton: Record<string, unknown> } }).mcpServers.baton;
   assert.deepEqual(Object.keys(ohEntry).sort(), ['args', 'command']);
   assert.deepEqual((ohEntry.args as string[]).slice(1), ['--agent', 'openhands'], 'the label matches the handoff label <user>/openhands');
+  // Mistral Vibe's config.toml: one [[mcp_servers]] table named baton, transport "stdio", command and args.
+  const vibeText = readFileSync(path.join(c.home, '.vibe', 'config.toml'), 'utf8');
+  const vibe = servers('vibe', vibeText).baton as Record<string, string>;
+  assert.equal(vibe.transport, '"stdio"');
+  const vibeCommand = JSON.parse(vibe.command!) as string;
+  assert.ok(vibeCommand === 'node' || vibeCommand === process.execPath, 'command is node, or this Node by its absolute path when node is not on PATH');
+  const vibeArgs = JSON.parse(vibe.args!) as string[];
+  assert.ok(Array.isArray(vibeArgs) && vibeArgs.length === 3 && vibeArgs[0]!.endsWith('mcp.js'), 'args are a TOML array of the server and --agent');
+  assert.deepEqual(vibeArgs.slice(1), ['--agent', 'vibe'], 'the label matches the handoff label <user>/vibe');
   const copilot = (JSON.parse(readFileSync(path.join(c.home, '.copilot', 'mcp-config.json'), 'utf8')) as { mcpServers: { baton: { type: string; command: string; args: string[]; tools: string[] } } }).mcpServers.baton;
   assert.equal(copilot.type, 'local');
   assert.deepEqual(copilot.tools, ['*']);
@@ -1798,7 +1851,7 @@ test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --
 
 test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
   const c = cliSandbox();
-  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge', 'openhands'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands, vibe] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe'].map((client) => baton(c, ['mcp-config', '--client', client])));
   const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
   const args = (agent: string) => [mcp, '--agent', agent];
   // Byte for byte what mcp-config printed before --write existed.
@@ -1845,10 +1898,19 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.equal(codewhale.code, 0, codewhale.stderr);
   assert.deepEqual(JSON.parse(codewhale.stdout), { servers: { baton: { command: 'node', args: args('codewhale') } } });
   assert.match(codewhale.stderr, /Merge this into "servers" in .*\.codewhale[\\/]mcp\.json .*"mcpServers" is also read, use only one of the two keys\), or run this again with --write\. Codewhale Desktop and codewhale web render MCP Apps views/);
+  assert.equal(freehand.code, 0, freehand.stderr);
+  assert.deepEqual(JSON.parse(freehand.stdout), { mcp_servers: { baton: { command: 'node', args: args('freehand') } } });
+  assert.match(freehand.stderr, /Merge this into "mcp_servers" in .*\.freehand[\\/]config\.json .*plain JSON.*freehand mcp add baton -- node .* --agent freehand; or run this again with --write\. Freehand answers in text: the gallery is a link\./);
+  assert.equal(forge.code, 0, forge.stderr);
+  assert.deepEqual(JSON.parse(forge.stdout), { mcpServers: { baton: { command: 'node', args: args('forge') } } });
+  assert.match(forge.stderr, /Merge this into "mcpServers" in .*\.forge[\\/]\.mcp\.json .*plain JSON.*forge mcp import .*--scope user; or run this again with --write\. Forge answers in text: the gallery is a link\./);
   assert.equal(openhands.code, 0, openhands.stderr);
   assert.deepEqual(JSON.parse(openhands.stdout), { mcpServers: { baton: { command: 'node', args: args('openhands') } } });
   assert.match(openhands.stderr, /Merge this into "mcpServers" in .*\.openhands[\\/]mcp\.json .*plain JSON.*openhands mcp add baton --transport stdio node -- .* --agent openhands; or run this again with --write\. OpenHands answers in text: the gallery is a link\./);
-  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  assert.equal(vibe.code, 0, vibe.stderr);
+  assert.equal(vibe.stdout, `[[mcp_servers]]\nname = "baton"\ntransport = "stdio"\ncommand = "node"\nargs = ${JSON.stringify(args('vibe'))}\n`);
+  assert.match(vibe.stderr, /Add this \[\[mcp_servers\]\] entry to .*\.vibe[\\/]config\.toml .*--write\. Mistral Vibe answers in text: the gallery is a link\./);
+  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands, vibe]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.deepEqual(readdirSync(c.project), []);
 });
 

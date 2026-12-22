@@ -297,6 +297,17 @@
  *   does not edit. OpenHands draws no MCP Apps views (nothing in Agent Canvas's `src/`, `electron/` or the CLI reads a
  *   `ui://` resource): the tools answer in text and the gallery is a link. The agent label is `openhands`, the name a
  *   handoff `--to openhands` is addressed to (and `<user>/openhands` in the roster).
+ * - Mistral Vibe (Mistral AI's terminal agent, the `vibe` CLI), as read in github.com/mistralai/mistral-vibe at tag v3.2.7
+ *   (c3b1461); Vibe was not run here. Its user config: `<vibe home>/config.toml` (`vibe/core/config/layers/user.py`
+ *   `UserConfigLayer`, `vibe/core/paths/_vibe_home.py` `VIBE_HOME`), `<vibe home>` being `$VIBE_HOME` (a leading `~`
+ *   expanded, a relative path from where Vibe runs) or `~/.vibe`. `mcp_servers` is a list of tables (`vibe/core/config/
+ *   vibe_schema.py`, `models.py` `MCPStdio`): `[[mcp_servers]]` with `name`, `transport = "stdio"`, `command`, `args`,
+ *   optional `env`, `cwd`; names are normalized to letters, digits, `_` and `-`. Vibe's own writer (tomlkit, whole
+ *   document) does not keep comments, so Baton edits the text itself (vibe-toml.ts), keeping comments and other
+ *   servers. A project's `.vibe/config.toml` exists but only in a trusted folder and is not written here. The CLI draws
+ *   no MCP Apps views (only the app server serves `_meta.ui` apps, to clients declaring `mcpServerApps: true`): the
+ *   tools answer in text and the gallery is a link. The agent label is `vibe`, the name a handoff `--to vibe` is
+ *   addressed to (and `<user>/vibe` in the roster).
  *
  * The desktop apps (Claude Desktop, VS Code, Cursor) get this Node by its absolute path, since an
  * app started from the Dock or Start menu may not see the shell's PATH; the terminal agents get
@@ -305,9 +316,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goose-yaml.js';
+import { planVibeConfig, removeVibeConfig, VibeTomlError } from './vibe-toml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge', 'openhands'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -331,6 +343,7 @@ export const CLIENT_NAMES: Record<Client, string> = {
   freehand: 'Freehand',
   forge: 'Forge',
   openhands: 'OpenHands',
+  vibe: 'Mistral Vibe',
 };
 /** Clients with a second, user-wide file (`--global`). */
 export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue'];
@@ -661,6 +674,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'openhands':
       // One file for every project (OpenHands's persistence folder): --global is not taken.
       return p.join(openhandsConfigDir(p, home, input.project, env), 'mcp.json');
+    case 'vibe':
+      // One file for every project (Mistral Vibe's home): --global is not taken.
+      return p.join(vibeConfigDir(p, home, input.project, env), 'config.toml');
   }
 }
 
@@ -765,15 +781,28 @@ export function openhandsConfigDir(p: path.PlatformPath, home: string, project: 
   return env.OPENHANDS_PERSISTENCE_DIR ? p.resolve(project, env.OPENHANDS_PERSISTENCE_DIR) : p.join(home, '.openhands');
 }
 
+/**
+ * Mistral Vibe's home folder (`get_vibe_home`, `vibe/utils/vibe_home.py`): `$BATON_VIBE_DIR` (Baton's own, for tests and
+ * unusual installs), else `$VIBE_HOME` (a leading `~` is the home folder; a relative path is taken from the folder Vibe
+ * starts in, here the project), else `~/.vibe`.
+ */
+export function vibeConfigDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
+  const value = env.BATON_VIBE_DIR || env.VIBE_HOME;
+  if (!value) return p.join(home, '.vibe');
+  let out = value;
+  if (out === '~' || out.startsWith('~/') || out.startsWith('~\\')) out = p.join(home, ...out.slice(2).split(/[/\\]+/).filter(Boolean));
+  return p.isAbsolute(out) ? out : p.resolve(project, out);
+}
+
 /** A config file that does not parse, or holds the entry in a form this does not edit. */
 export class ConfigError extends Error {}
 
 export interface Target {
   client: Client;
   file: string;
-  /** `yaml` is Continue's block file (Baton's own, written whole), `goose-yaml` Goose's config.yaml (goose-yaml.ts). */
-  format: 'json' | 'toml' | 'yaml' | 'goose-yaml';
-  /** The object that holds the servers: `servers` for VS Code's own file, `mcp` for OpenCode, `extensions` for Goose, `mcp_servers` for Freehand, `mcpServers` for the other files (the project's `.mcp.json` too). */
+  /** `yaml` is Continue's block file (Baton's own, written whole), `goose-yaml` Goose's config.yaml (goose-yaml.ts), `vibe-toml` Mistral Vibe's config.toml (vibe-toml.ts). */
+  format: 'json' | 'toml' | 'yaml' | 'goose-yaml' | 'vibe-toml';
+  /** The object that holds the servers: `servers` for VS Code's own file, `mcp` for OpenCode, `extensions` for Goose, `mcp_servers` for Freehand and Mistral Vibe, `mcpServers` for the other files (the project's `.mcp.json` too). */
   key: string;
   /** JSON with `//` and `/* *\/` comments allowed (VS Code's own file, Cursor, Gemini CLI, Qwen Code, OpenCode, Copilot CLI, Kilo Code, Zed read them). */
   comments: boolean;
@@ -789,8 +818,8 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
   return {
     client,
     file: configFile(client, input, options),
-    format: client === 'codex' ? 'toml' : client === 'continue' ? 'yaml' : client === 'goose' ? 'goose-yaml' : 'json',
-    key: ownVscodeFile || client === 'codewhale' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'goose' ? 'extensions' : client === 'freehand' ? 'mcp_servers' : 'mcpServers',
+    format: client === 'codex' ? 'toml' : client === 'vibe' ? 'vibe-toml' : client === 'continue' ? 'yaml' : client === 'goose' ? 'goose-yaml' : 'json',
+    key: ownVscodeFile || client === 'codewhale' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'goose' ? 'extensions' : client === 'freehand' || client === 'vibe' ? 'mcp_servers' : 'mcpServers',
     // The project's .mcp.json is shared with Claude Code, which reads plain JSON: no comments there.
     comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'copilot' || client === 'zed',
     trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed',
@@ -1871,6 +1900,12 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `OpenHands reads it when a session starts: start openhands (any folder: the server starts in OpenHands's work folder); \`openhands mcp list\` lists ${SERVER_NAME}, /mcp shows it in a session. Agent Canvas (the GUI) keeps its MCP servers in ~/.openhands/settings.json instead: add the same entry there.`,
         "OpenHands draws no MCP Apps views, so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
       ].join('\n');
+    case 'vibe':
+      return [
+        "That is Mistral Vibe's user config: it applies to every project (Baton is not tied to one).",
+        `Vibe reads its \`[[mcp_servers]]\` entries when a session starts: start vibe (or /mcp in a running session) in any folder; \`vibe mcp list\` lists the servers.`,
+        "Vibe's CLI draws no MCP Apps views (only its app server serves them), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
+      ].join('\n');
     case 'copilot':
       return [
         'Start copilot (any folder: the server starts in the folder you run it in); `/mcp` lists the servers, `/mcp reload` picks up a change in a running session.',
@@ -1890,7 +1925,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {
@@ -1987,7 +2022,14 @@ export async function runConnect(run: ConnectRun): Promise<number> {
       if ('mcpServers' in record) t.key = 'mcpServers';
     }
     if (t.format === 'toml') edit = action === 'write' ? planToml(original, t.entry as StdioEntry) : removeToml(original);
-    else if (t.format === 'goose-yaml') {
+    else if (t.format === 'vibe-toml') {
+      try {
+        edit = action === 'write' ? planVibeConfig(original, t.entry as StdioEntry, SERVER_NAME) : removeVibeConfig(original, SERVER_NAME);
+      } catch (error) {
+        if (error instanceof VibeTomlError) throw new ConfigError(error.message);
+        throw error;
+      }
+    } else if (t.format === 'goose-yaml') {
       // Goose's first run (provider, default extensions) looks for config.yaml: a file made here with only this entry could stand in for it.
       if (action === 'write' && original === null) throw new ConfigError('does not exist. Goose has not been set up on this machine: run goose configure (or start Goose Desktop) once, then run this again. This does not create the file.');
       try {
