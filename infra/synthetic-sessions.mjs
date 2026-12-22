@@ -1,6 +1,6 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI and Open Interpreter ones further down), written where those agents keep them (under a
+// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI and Open Interpreter ones further down), written where those agents keep them (under a
 // sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
 // BATON_CLINE_DIR, BATON_ROO_DIR and BATON_KILO_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
 // opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts, aider-fixtures.ts and roo-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
@@ -847,6 +847,41 @@ export async function writeKimiSession(kimiDir, cwd) {
 }
 
 /**
+ * A short Codebuff chat for `cwd` under `codebuffDir` (BATON_CODEBUFF_DIR here, standing in for ~/.config/manicode):
+ * `<config dir>/projects/<basename of cwd>/chats/<chat id>/chat-messages.json`, an array of ChatMessages (see
+ * code/test/codebuff-fixtures.ts): a prompt, a write_todos plan, an edit of greet.js, a command that succeeded with no
+ * output (its exit code is in the YAML result), one that failed with no output (exitCode 1), a background run (its end
+ * is not in the chat), and a question in the last message.
+ */
+export async function writeCodebuffSession(codebuffDir, cwd) {
+  const id = '2026-12-22T05-06-24.000Z';
+  const dir = path.join(codebuffDir, 'projects', path.basename(cwd), 'chats', id);
+  await mkdir(dir, { recursive: true });
+  const messages = [
+    { id: 'user-1', variant: 'user', content: 'Make greet() ignore spaces around GREETING.', timestamp: '01:06 PM' },
+    {
+      id: 'ai-1',
+      variant: 'ai',
+      content: '',
+      timestamp: '01:06 PM',
+      blocks: [
+        { type: 'text', content: 'Trimming GREETING in greet.js.', textType: 'text' },
+        { type: 'tool', toolCallId: 'c1', toolName: 'write_todos', input: { todos: [{ task: 'trim GREETING in greet.js', completed: true }, { task: 'make test.js pass with spaces', completed: false }] }, output: 'message: Todos written' },
+        { type: 'tool', toolCallId: 'c2', toolName: 'str_replace', input: { path: path.join(cwd, 'greet.js'), replacements: [{ oldString: 'process.env.GREETING', newString: 'process.env.GREETING.trim()' }] }, output: 'file: greet.js\nmessage: String replace applied successfully.' },
+        { type: 'tool', toolCallId: 'c3', toolName: 'run_terminal_command', input: { command: 'git status --short' }, output: 'command: git status --short\nstdout: ""\nexitCode: 0' },
+        { type: 'tool', toolCallId: 'c4', toolName: 'run_terminal_command', input: { command: "GREETING=' hi ' node test.js" }, output: "command: GREETING=' hi ' node test.js\nstdout: \nexitCode: 1" },
+        { type: 'tool', toolCallId: 'c5', toolName: 'run_terminal_command', input: { command: 'npm run e2e' }, output: 'command: npm run e2e\nprocessId: 4242\nbackgroundProcessStatus: running\nstdoutPath: /tmp/e2e.out\nstderrPath: /tmp/e2e.err' },
+        { type: 'text', content: 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?', textType: 'text' },
+      ],
+      isComplete: true,
+    },
+  ];
+  const file = path.join(dir, 'chat-messages.json');
+  await writeFile(file, JSON.stringify(messages));
+  return file;
+}
+
+/**
  * A short Codewhale saved session for `cwd` under `cwDir` (BATON_CODEWHALE_DIR here, standing in for ~/.codewhale;
  * Codewhale keeps `sessions/<id>.json`), as Codewhale v0.10.5 saves a terminal session (see code/test/codewhale-fixtures.ts):
  * a prompt, a todo_write list, an edit of greet.js, two runs of test.js (one fails with exit code 1), a background run
@@ -927,8 +962,8 @@ export async function writeFreehandSession(freehandHome, cwd) {
   const file = path.join(dir, 'transcript.json');
   await writeFile(file, JSON.stringify({ items }, null, 1) + '\n');
   await writeFile(path.join(dir, 'log', 'journal.jsonl'), JSON.stringify({ ts: Date.now() / 1000, turn: 1, kind: 'assistant' }) + '\n');
-  return file;
 }
+
 export async function writeVibeSession(vibeDir, cwd) {
   const id = '7b2e4f10-3c5d-4a6e-9f81-2a3b4c5d6e7f';
   const dir = path.join(vibeDir, 'logs', 'session', 'unified', id);

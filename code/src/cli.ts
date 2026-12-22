@@ -11,9 +11,9 @@ import type { ArtifactMeta } from './client.js';
 import { configPath, hubConfigured, loadConfig, parseInvite, writeConfigFile } from './config.js';
 import { fetchLocal, findLocal, listLocal, listLocalArtifacts, localDir, localLine, markSent, resumeLocal, saveLocal } from './local.js';
 import { createInterface } from 'node:readline/promises';
-import { AMAZONQ_RULES, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, FREEHAND_CONTEXT, FREEHAND_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_HANDOFF, BRIEF_FORMATS, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_CONTEXT, GOOSE_FALLBACK, GOOSE_HINTS, OPENCODE_CONTEXT, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, buildBrief, formatBrief, formatFor, knownAgent, parseBrief, renderBriefSection, sessionSpan } from './brief.js';
+import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, FREEHAND_CONTEXT, FREEHAND_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_HANDOFF, BRIEF_FORMATS, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_CONTEXT, GOOSE_FALLBACK, GOOSE_HINTS, OPENCODE_CONTEXT, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, buildBrief, formatBrief, formatFor, knownAgent, parseBrief, renderBriefSection, sessionSpan } from './brief.js';
 import type { BriefFormat } from './brief.js';
-import { briefNextStep, captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary, writeAiderHandoff, writeClineRules, writeCopilotInstructions, writeCursorRule, writeGeminiContext, writeGooseHints, writeCrushContext, writeForgeContext, writeKimiContext, writeAmazonQRules, writeCodewhaleContext, writeFreehandContext, writeVibeContext, writeOpenCodeInstructions, writeQwenContext, writeRooRules, writeZedRules, writeContinueRules } from './handoff.js';
+import { briefNextStep, captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary, writeAiderHandoff, writeClineRules, writeCopilotInstructions, writeCursorRule, writeGeminiContext, writeGooseHints, writeCrushContext, writeForgeContext, writeKimiContext, writeAmazonQRules, writeCodebuffContext, writeCodewhaleContext, writeFreehandContext, writeVibeContext, writeOpenCodeInstructions, writeQwenContext, writeRooRules, writeZedRules, writeContinueRules } from './handoff.js';
 import type { CodeState } from './handoff.js';
 import { AGENT_LABEL, findSessions, pickSession, readSession } from './session.js';
 import { joinSnippets, up } from './up.js';
@@ -42,7 +42,7 @@ const HELP = [
   '  join <invite-url>      join a space someone invited you to [--pin sha256:...] for a `baton up --tls` hub',
   '  whoami                 show the space, your identity and its members',
   '  mcp-config             print the MCP client config snippet for this machine',
-  '                         [--client claude-code|claude-desktop|codex|open-interpreter|cursor|vscode|gemini|opencode|copilot|cline|roo|kilo|zed|continue|goose|qwen|crush|kimi|codewhale|freehand|forge|openhands|vibe|amazon-q]',
+  '                         [--client claude-code|claude-desktop|codex|open-interpreter|cursor|vscode|gemini|opencode|copilot|cline|roo|kilo|zed|continue|goose|qwen|crush|kimi|codebuff|codewhale|freehand|forge|openhands|vibe|amazon-q]',
   '                         [--agent NAME]',
   '                         [--remote https://host/mcp]',
   '                         --write: add it to that client\'s own config file (shows the change and asks;',
@@ -80,6 +80,8 @@ const HELP = [
   '                         vibe writes Mistral Vibe\'s ~/.vibe/config.toml ($VIBE_HOME/config.toml; one file, no --global), a',
   '                         [[mcp_servers]] entry named baton (transport "stdio"); comments and other entries kept. Vibe\'s CLI',
   '                         draws no MCP Apps views: answers in text, the gallery is a link',
+  '                         codebuff writes Codebuff\'s ~/.agents/mcp.json (the user .agents folder; one file, no --global), key',
+  '                         "mcpServers", plain JSON, $VAR expanded in env values only. Codebuff draws no MCP Apps views: answers in text',
   '                         codewhale writes Codewhale\'s ~/.codewhale/mcp.json ($CODEWHALE_HOME/mcp.json, $CODEWHALE_MCP_CONFIG; one',
   '                         file, no --global), key "servers" ("mcpServers" in a file that uses it), plain JSON. Codewhale Desktop',
   '                         and codewhale web render MCP Apps views; the terminal answers in text',
@@ -99,15 +101,15 @@ const HELP = [
   '  committed, seen from every worktree of it, no daemon. With a hub, it goes to the space.',
   '  handoff [note-file]    hand off with this checkout\'s code state: unpushed commits and uncommitted',
   '                         changes as patches  [--to WHO] [-m NOTE] [--name N] [--repo DIR] [--local]',
-  '                         --from-session [latest|ID|claude-code|codex|open-interpreter|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed|vscode|goose|continue|qwen|crush|kimi|codewhale|freehand|forge|openhands|vibe|amazon-q|FILE]: add',
-  '                         a brief of your Claude Code, Codex, Open Interpreter, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge, OpenHands, Amazon Q Developer CLI or Mistral Vibe session',
+  '                         --from-session [latest|ID|claude-code|codex|open-interpreter|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed|vscode|goose|continue|qwen|crush|kimi|codebuff|codewhale|freehand|forge|openhands|vibe|amazon-q|FILE]: add',
+  '                         a brief of your Claude Code, Codex, Open Interpreter, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Open Interpreter or Amazon Q Developer CLI session',
   '                         (plan, files, commands, open questions; latest = the newest, an agent name = that agent\'s',
-  '                         newest); then --to names the receiving agent (codex|open-interpreter|claude-code|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed|vscode|goose|continue|qwen|crush|kimi|codewhale|freehand|forge|openhands|vibe|amazon-q)',
+  '                         newest); then --to names the receiving agent (codex|open-interpreter|claude-code|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed|vscode|goose|continue|qwen|crush|kimi|codebuff|codewhale|freehand|forge|openhands|vibe|amazon-q)',
   '                         [--to-user bob]',
   '                         [--prompts] also send your first and latest prompt (left out by default)',
   '                         [-y, --yes] publish without asking',
   '  resume [name|id]       rebuild that code state here on a new branch and acknowledge the handoff',
-  '                         [--repo DIR] [--branch NAME] [--format codex|open-interpreter|claude-code|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed|vscode|goose|continue|qwen|crush|kimi|codewhale|freehand|forge|openhands|vibe|amazon-q]',
+  '                         [--repo DIR] [--branch NAME] [--format codex|open-interpreter|claude-code|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed|vscode|goose|continue|qwen|crush|kimi|codebuff|codewhale|freehand|forge|openhands|vibe|amazon-q]',
   '                         for the brief;',
   '                         as Cursor (--agent cursor, or a handoff --to cursor) the brief is also written',
   '                         to .cursor/rules/baton-handoff.mdc, a rule Cursor applies to every chat; as Gemini CLI',
@@ -126,17 +128,19 @@ const HELP = [
   '                         when you have your own QWEN.local.md); as Crush to CRUSH.local.md (its personal context file, read',
   '                         beside your AGENTS.md and CRUSH.md when Crush starts at the top of the repo; .baton/handoff.md when you have your own);',
   '                         as Kimi CLI to .kimi/AGENTS.md (read beside your AGENTS.md when a new session starts; .baton/handoff.md',
-  '                         when you have your own .kimi/AGENTS.md); as Mistral Vibe to AGENTS.md (read into the system prompt',
-  '                         when a new session starts, in a folder you trust; .baton/handoff.md when you have your own AGENTS.md); as Amazon Q Developer CLI to .amazonq/rules/baton-handoff.md (a rule read with the rules in .amazonq/rules',
-  '                         when a session starts at the top of the repo); as Codewhale to .codewhale/rules/baton-handoff.md (a project rule',
-  '                         read beside your AGENTS.md and rules; .baton/handoff.md when you have your own);',
-  '                         as Freehand to AGENTS.md when your repository has none of its own (read into the first message of a',
-  '                         new session, in a folder you trust; .baton/handoff.md when you have one); as Forge to AGENTS.md (read',
-  '                         with the git root\'s and the starting folder\'s when a session starts; .baton/handoff.md when your',
-  '                         repository has its own AGENTS.md); as OpenHands to .openhands/skills/baton-handoff.md (a project',
+  '                         when you have your own .kimi/AGENTS.md); as Codebuff to AGENTS.md (its project instructions, read',
+  '                         when a new chat starts; .baton/handoff.md when you have your own AGENTS.md or CLAUDE.md); as Codewhale to',
+  '                         .codewhale/rules/baton-handoff.md (a project rule read beside your AGENTS.md and rules; .baton/handoff.md',
+  '                         when you have your own); as Freehand to AGENTS.md when your repository has none of its own (read into',
+  '                         the first message of a new session, in a folder you trust; .baton/handoff.md when you have one); as Forge',
+  '                         to AGENTS.md (read with the git root\'s and the starting folder\'s when a session starts; .baton/handoff.md',
+  '                         when your repository has its own AGENTS.md); as OpenHands to .openhands/skills/baton-handoff.md (a project',
   '                         skill read with your AGENTS.md when a conversation starts; .baton/handoff.md when you have your own);',
-  '                         when you have your own .kimi/AGENTS.md); as Open Interpreter (--agent open-interpreter) the AGENTS.md block',
-  '                         is printed (Open Interpreter reads AGENTS.md, and AGENTS.override.md before it, when a session starts);',
+  '                         as Mistral Vibe to AGENTS.md (read into the system prompt when a new session starts, in a folder you trust;',
+  '                         .baton/handoff.md when you have your own AGENTS.md); as Amazon Q Developer CLI to .amazonq/rules/baton-handoff.md',
+  '                         (a rule read with the rules in .amazonq/rules when a session starts at the top of the repo); as Open Interpreter',
+  '                         (--agent open-interpreter) the AGENTS.md block is printed (Open Interpreter reads AGENTS.md, and AGENTS.override.md',
+  '                         before it, when a session starts);',
   '                         as Goose to .goosehints (AGENTS.md, then .baton/handoff.md, when your own .goosehints / AGENTS.md is there); all kept out of git;',
   '                         in the very folder it came from: checks the files, rebuilds nothing.',
   '                         No name: the newest handoff waiting in this repository. [--local]',
@@ -401,6 +405,26 @@ async function kimiContext(repoDir: string, text: string): Promise<{ file?: stri
 }
 
 /**
+ * The brief for Codebuff goes to {@link CODEBUFF_CONTEXT}, the project's root AGENTS.md, read into the system prompt
+ * when a chat starts (or CLAUDE.md, when that is the repository's own); when the person has one of theirs, to
+ * {@link CODEBUFF_FALLBACK}, which Codebuff is told to read.
+ */
+async function codebuffContext(repoDir: string, text: string): Promise<{ file?: string; line: string }> {
+  try {
+    const r = await writeCodebuffContext(repoDir, text);
+    const kept = r.excluded ? '; listed in .git/info/exclude, so never committed or handed on' : '';
+    if (r.via === 'agents') return { file: r.file, line: `Brief written to ${CODEBUFF_CONTEXT} for Codebuff (its project instructions, read into the system prompt when a chat starts in this repository${kept}).` };
+    const own = r.beside.length ? ` This repository has its own ${r.beside.join(' and ')}, which Baton left as it is` : ' This repository has a brief file of its own';
+    return {
+      file: r.file,
+      line: `Brief written to ${CODEBUFF_FALLBACK} for Codebuff${kept}.${own}. To give Codebuff the brief, tell it "read ${CODEBUFF_FALLBACK}" in your first message, or paste the brief printed above.`,
+    };
+  } catch (err) {
+    return { line: `warning: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/**
  * The brief for Codewhale goes to {@link CODEWHALE_RULES}, a project rule at the top of the repository that Codewhale reads
  * beside the repository's AGENTS.md and rules; when the person has their own, to {@link CODEWHALE_FALLBACK}, which
  * Codewhale is told to read.
@@ -512,9 +536,9 @@ async function amazonQContext(repoDir: string, text: string): Promise<{ file?: s
   }
 }
 
-/** Where the brief is written for the receiving agent, by its format (Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe and Amazon Q Developer CLI read it from a file). */
+/** Where the brief is written for the receiving agent, by its format (Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Open Interpreter and Amazon Q Developer CLI read it from a file). */
 const writeFor = (format: BriefFormat | undefined, repoDir: string, text: string): Promise<{ file?: string; line: string }> | undefined =>
-  format === 'cursor' ? cursorRule(repoDir, text) : format === 'gemini' ? geminiContext(repoDir, text) : format === 'opencode' ? openCodeInstructions(repoDir, text) : format === 'copilot' ? copilotInstructions(repoDir, text) : format === 'vscode' ? copilotInstructions(repoDir, text, 'Copilot Chat in VS Code') : format === 'cline' ? clineRules(repoDir, text) : format === 'aider' ? aiderHandoff(repoDir, text) : format === 'roo' ? rooRules(repoDir, text) : format === 'zed' ? zedRules(repoDir, text) : format === 'goose' ? gooseHints(repoDir, text) : format === 'continue' ? continueRules(repoDir, text) : format === 'qwen' ? qwenContext(repoDir, text) : format === 'crush' ? crushContext(repoDir, text) : format === 'kimi' ? kimiContext(repoDir, text) : format === 'codewhale' || client === 'openhands' ? codewhaleContext(repoDir, text) : format === 'freehand' ? freehandContext(repoDir, text) : format === 'forge' ? forgeContext(repoDir, text) : format === 'vibe' ? vibeContext(repoDir, text) : format === 'amazon-q' ? amazonQContext(repoDir, text) : format === 'kilo' ? openCodeInstructions(repoDir, text, 'kilo') : undefined;
+  format === 'cursor' ? cursorRule(repoDir, text) : format === 'gemini' ? geminiContext(repoDir, text) : format === 'opencode' ? openCodeInstructions(repoDir, text) : format === 'copilot' ? copilotInstructions(repoDir, text) : format === 'vscode' ? copilotInstructions(repoDir, text, 'Copilot Chat in VS Code') : format === 'cline' ? clineRules(repoDir, text) : format === 'aider' ? aiderHandoff(repoDir, text) : format === 'roo' ? rooRules(repoDir, text) : format === 'zed' ? zedRules(repoDir, text) : format === 'goose' ? gooseHints(repoDir, text) : format === 'continue' ? continueRules(repoDir, text) : format === 'qwen' ? qwenContext(repoDir, text) : format === 'crush' ? crushContext(repoDir, text) : format === 'kimi' ? kimiContext(repoDir, text) : format === 'codebuff' ? codebuffContext(repoDir, text) : format === 'codewhale' ? codewhaleContext(repoDir, text) : format === 'freehand' ? freehandContext(repoDir, text) : format === 'forge' ? forgeContext(repoDir, text) : format === 'openhands' ? openhandsContext(repoDir, text) : format === 'vibe' ? vibeContext(repoDir, text) : format === 'amazon-q' ? amazonQContext(repoDir, text) : format === 'kilo' ? openCodeInstructions(repoDir, text, 'kilo') : undefined;
 
 /** The `claude` CLI, for `mcp-config --client claude-code --global --write` (connect.ts). */
 const realClaude: ClaudeCli = {
@@ -693,7 +717,7 @@ export function joinNextSteps(waiting: { artifacts: ArtifactMeta[]; total: numbe
   } else if (waiting) {
     out.push('Nothing is waiting for you yet. `baton inbox --wait 30` waits for the next handoff; `baton watch` follows the space.');
   }
-  out.push('Connect your agent to this space:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, open-interpreter, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands, vibe, amazon-q)');
+  out.push('Connect your agent to this space:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, open-interpreter, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazon-q)');
   return out;
 }
 
@@ -844,7 +868,7 @@ async function main(): Promise<void> {
                 ? [`  ${p}:`, `    ${joins[p]!.cli}`]
                 : [`  ${p}, Claude Code with nothing to install:`, `    ${joins[p]!.claudeCode}`, `  ${p}, Baton CLI:`, `    ${joins[p]!.cli}`],
             ),
-            t ? '  then each agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, open-interpreter, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands, vibe, amazon-q)' : '  Codex and other clients: baton mcp-config --client codex --write (or claude-desktop, open-interpreter, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands, vibe, amazon-q) after `baton join`, or `baton up --for NAME` for one person\'s full snippets.',
+            t ? '  then each agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, open-interpreter, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazon-q)' : '  Codex and other clients: baton mcp-config --client codex --write (or claude-desktop, open-interpreter, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazon-q) after `baton join`, or `baton up --for NAME` for one person\'s full snippets.',
             '',
             `Browser${t ? ' (it warns that it does not know the certificate: continue only if the SHA-256 fingerprint it shows is the one above)' : ', nothing to install'}:`,
             `    ${state.invite}`,
@@ -871,7 +895,7 @@ async function main(): Promise<void> {
             '',
             `Give this line to ${who} (it grants write access; their baton accepts only this hub's certificate):`,
             `    ${join.cli}`,
-            `  then their agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, open-interpreter, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codewhale, freehand, openhands, vibe, amazon-q)`,
+            `  then their agent: baton mcp-config --client claude-code --write   (or claude-desktop, codex, open-interpreter, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazon-q)`,
             '',
             'Browser (it warns that it does not know the certificate: continue only if the SHA-256 fingerprint it shows is the one above):',
             `    ${state.invite}`,
@@ -947,7 +971,7 @@ async function main(): Promise<void> {
         // OpenCode's database or Cline 4.x's could not be read here: its sessions were not (all) among those to pick from.
         for (const [agent, why] of Object.entries(sessions.unreadableBy ?? {})) if (agent !== session.agent) console.error(`warning: ${why}`);
         const rec = await readSession(session);
-        // The receiving agent: --to, or by default the other of Claude Code and Codex (from Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe or Amazon Q Developer CLI: Codex; from Open Interpreter, a fork of Codex: Claude Code).
+        // The receiving agent: --to, or by default the other of Claude Code and Codex (from Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe or Amazon Q Developer CLI: Codex; from Open Interpreter, a fork of Codex: Claude Code).
         const target = values.to ?? (session.agent === 'codex' || session.agent === 'open-interpreter' ? 'claude-code' : 'codex');
         // Published as the agent whose session this is (alice/claude-code), unless --agent or the config names one.
         if (!values.agent && ident.agent === 'cli') ident.agent = session.agent;
@@ -1027,7 +1051,7 @@ async function main(): Promise<void> {
     }
 
     case 'resume': {
-      if (values.format !== undefined && !(BRIEF_FORMATS as readonly string[]).includes(values.format)) throw new Error('--format must be codex, open-interpreter, claude-code, cursor, gemini, opencode, copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codewhale, freehand, forge, openhands, vibe or amazon-q.');
+          if (values.format !== undefined && !(BRIEF_FORMATS as readonly string[]).includes(values.format)) throw new Error('--format must be codex, open-interpreter, claude-code, cursor, gemini, opencode, copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe or amazon-q.');
       const repoDir = path.resolve(values.repo ?? '.');
       if (values.list) {
         const all = await listLocal(repoDir);
@@ -1113,7 +1137,7 @@ async function main(): Promise<void> {
           `  ${made.read_invite_url}`,
           '',
           'On another machine: baton join <invite-url>',
-          'Connect your agent on this machine:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, open-interpreter, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codewhale, freehand, openhands, vibe, amazon-q)',
+          'Connect your agent on this machine:  baton mcp-config --client claude-code --write   (or claude-desktop, codex, open-interpreter, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazon-q)',
           ...(isLoopbackUrl(made.invite_url)
             ? ['', 'Note: this link names a loopback address, so it only works on this machine. To invite another machine, run `baton up` (hub on the LAN) or set BATON_PUBLIC_URL on the hub.']
             : []),
@@ -1179,7 +1203,7 @@ async function main(): Promise<void> {
       const entry = fileURLToPath(new URL('./mcp.js', import.meta.url));
       const target = values.client ?? 'claude-code';
       if (!isClient(target)) {
-        throw new Error(`Unknown --client "${target}". Use claude-code, claude-desktop, codex, open-interpreter, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands, vibe or amazon-q.`);
+        throw new Error(`Unknown --client "${target}". Use claude-code, claude-desktop, codex, open-interpreter, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe or amazon-q.`);
       }
       // The agent label defaults to the client, so handoffs can be addressed to it by name.
       const agent = values.agent ?? target;
@@ -1318,6 +1342,11 @@ async function main(): Promise<void> {
         console.log(['[[mcp_servers]]', 'name = "baton"', 'transport = "stdio"', 'command = "node"', `args = ${JSON.stringify(args)}`].join('\n'));
         const file = configFile('vibe', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env });
         console.error(`Add this [[mcp_servers]] entry to ${file} ($VIBE_HOME/config.toml when set), or run this again with --write. Mistral Vibe answers in text: the gallery is a link.`);
+      } else if (target === 'codebuff') {
+        // Codebuff's user MCP file, ~/.agents/mcp.json: key "mcpServers", entries { command, args }; plain JSON.
+        console.log(JSON.stringify({ mcpServers: { baton: entryFor('codebuff', { mcp: entry, agent, node: 'node', nodeAbsolute: process.execPath, project: process.cwd(), platform: process.platform }) } }, null, 2));
+        const file = configFile('codebuff', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env });
+        console.error(`Merge this into "mcpServers" in ${file} (the user .agents folder, read for every project; plain JSON), or run this again with --write. A project .agents/mcp.json also works once the folder is trusted (CODEBUFF_TRUST_AGENT_DIRS=1). Codebuff answers in text: the gallery is a link.`);
       } else if (target === 'codewhale') {
         // Codewhale's one MCP file: key "servers" (or "mcpServers" in a file that uses that spelling; one key, never both).
         console.log(JSON.stringify({ servers: { baton: entryFor('codewhale', { mcp: entry, agent, node: 'node', nodeAbsolute: process.execPath, project: process.cwd(), platform: process.platform }) } }, null, 2));
@@ -1343,6 +1372,11 @@ async function main(): Promise<void> {
         console.log(JSON.stringify({ mcpServers: { baton: entryFor('amazon-q', { mcp: entry, agent, node: 'node', nodeAbsolute: process.execPath, project: process.cwd(), platform: process.platform }) } }, null, 2));
         const file = configFile('amazon-q', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env });
         console.error(`Merge this into "mcpServers" in ${file} (Amazon Q's global MCP config; plain JSON), or run: q mcp add --name baton --command node${args.map((a) => ` --args '${a.replaceAll("'", "'\\''")}'`).join('')}; or run this again with --write. Amazon Q answers in text: the gallery is a link.`);
+      } else if (target === 'freehand') {
+        // Freehand's one config file, <home>/config.json: key "mcp_servers", entries { command, args, env? } (as `freehand mcp add` writes them).
+        console.log(JSON.stringify({ mcp_servers: { baton: entryFor('freehand', { mcp: entry, agent, node: 'node', nodeAbsolute: process.execPath, project: process.cwd(), platform: process.platform }) } }, null, 2));
+        const file = configFile('freehand', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env });
+        console.error(`Merge this into "mcp_servers" in ${file} ($FREEHAND_HOME/config.json when set; plain JSON), or run: freehand mcp add baton -- node ${args.join(' ')}; or run this again with --write. Freehand answers in text: the gallery is a link.`);
       } else if (target === 'gemini') {
         console.log(JSON.stringify({ mcpServers: { baton: { command: 'node', args } } }, null, 2));
         console.error(`Merge this into ${configFile('gemini', { platform: process.platform, project: process.cwd() }, { home: os.homedir(), env: process.env })}; or run this again with --write`);

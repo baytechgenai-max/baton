@@ -29,6 +29,8 @@ import { forgeRows, writeForgeDb } from './forge-fixtures.js';
 import { OPENHANDS_ID, openhandsStory, writeOpenHandsConversation } from './openhands-fixtures.js';
 import { VIBE_ID, vibeLegacyStory, vibeUnifiedStory, writeVibeLegacy, writeVibeUnified } from './vibe-fixtures.js';
 import { amazonqStoryState, writeAmazonQDb } from './amazonq-fixtures.js';
+import { FREEHAND_ID, freehandStory, writeFreehandSession } from './freehand-fixtures.js';
+import { CODEBUFF_ID, codebuffStory, writeCodebuffChat } from './codebuff-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -54,7 +56,7 @@ const clients: Client[] = [];
 function homeEnv(home: string, user: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'FORGE_CONFIG', 'INTERPRETER_HOME', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'OPENHANDS_CONVERSATIONS_DIR', 'OPENHANDS_PERSISTENCE_DIR', 'OH_CONVERSATIONS_PATH', 'OH_CANVAS_SAFE_STATE_DIR', 'VIBE_HOME'].includes(k)) env[k] = v;
+    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'FORGE_CONFIG', 'INTERPRETER_HOME', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'OPENHANDS_CONVERSATIONS_DIR', 'OPENHANDS_PERSISTENCE_DIR', 'OH_CONVERSATIONS_PATH', 'OH_CANVAS_SAFE_STATE_DIR', 'VIBE_HOME', 'FREEBUFF_CONFIG_DIR', 'NEXT_PUBLIC_CB_ENVIRONMENT', 'FREEHAND_HOME', 'FREEHAND_SESSION'].includes(k)) env[k] = v;
   }
   return {
     ...env,
@@ -83,6 +85,10 @@ function homeEnv(home: string, user: string): Record<string, string> {
     BATON_VIBE_DIR: path.join(home, 'vibe-home'),
     // Amazon Q's data folder (data.sqlite3): never the real amazon-q folder.
     BATON_AMAZONQ_DIR: path.join(home, 'amazonq'),
+    // Freehand's home (sessions, config.json): never the real ~/.freehand.
+    FREEHAND_HOME: path.join(home, 'freehand-home'),
+    // Codebuff's config folder (projects/<folder>/chats): never the real ~/.config/manicode.
+    BATON_CODEBUFF_DIR: path.join(home, 'codebuff-store'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: user,
     GIT_AUTHOR_EMAIL: `${user}@example.invalid`,
@@ -1483,4 +1489,89 @@ test('Amazon Q Developer CLI on one machine, no hub: its session handed to Codex
   const next = await baton(aq, 'ana', ['--user', 'ana', '--machine', 'a1', 'handoff', '--from-session', 'amazon-q', '--yes', '--json'], repo);
   assert.equal(next.code, 0, next.stderr);
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.endsWith('.amazonq/rules/baton-handoff.md')), next.stdout);
+});
+
+test('Freehand on one machine, no hub: its session handed to Codex as freehand/freehand with its exit codes, and a Claude Code session handed to Freehand as AGENTS.md (the repository has none of its own), kept out of git', async () => {
+  const who = path.join(dir, 'home-freehand');
+  await mkdir(who, { recursive: true });
+  const repo = await clone(who, 'freehand', 'app');
+  // Freehand's session where it keeps them: <home>/sessions/<id>/transcript.json (FREEHAND_HOME is this person's temp folder).
+  await writeFreehandSession(path.join(who, 'freehand-home'), repo, FREEHAND_ID, freehandStory(repo));
+
+  const sent = await baton(who, 'freehand', ['--user', 'freehand', '--machine', 'f1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Freehand session 20261220 \(2026-12-20 10:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /- `GREETING=' hi ' node test\.js` \(exit 1\)/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Freehand\):\*\*\n\n- `node flaky\.js`\n- `npm run lint -- --fix`\n- `echo hi`\n- `npm run serve`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by freehand\/freehand@f1 .*\| to: codex/);
+  const codex = await baton(who, 'freehand', ['--user', 'freehand', '--machine', 'f1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as freehand\/codex@f1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Freehand session/);
+  assert.match(codex.stdout, /- `GREETING=' hi ' node test\.js` \(exit 1\)/);
+  assert.match(codex.stdout, /- Should test\.js trim GREETING too\?/);
+  for (const leak of [...LEAKS, 'LEAK-USER-AGENTS', 'LEAK-PROJECT-AGENTS', 'LEAK-STATUS', 'LEAK-SUMMARY']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to Freehand: a Claude Code session. The repository has no AGENTS.md of its own, so the brief goes to AGENTS.md.
+  await writeClaude(path.join(who, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  const toFreehand = await baton(who, 'freehand', ['--user', 'freehand', '--machine', 'f1', 'handoff', '--from-session', 'claude-code', '--to', 'freehand', '--yes', '-m', 'Over to Freehand.'], repo);
+  assert.equal(toFreehand.code, 0, toFreehand.stderr);
+  assert.match(toFreehand.stdout, /handoff\/main v2 .* by freehand\/claude-code@f1 .*\| to: freehand/);
+  const before = git(who, 'freehand', repo, 'status', '--porcelain');
+  const picked = await baton(who, 'freehand', ['--user', 'freehand', '--machine', 'f1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as freehand\/freehand@f1/);
+  assert.match(picked.stdout, /Brief written to AGENTS\.md for Freehand \([^)]*; listed in \.git\/info\/exclude, so never committed or handed on\)\./);
+  assert.match(picked.stdout, /Next: start a new Freehand session \(freehand\) in this repository, in a folder you trust/);
+  const md = await readFile(path.join(repo, 'AGENTS.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Freehand\n/);
+  assert.match(md, /Handoff note from freehand\/claude-code@f1:\n\n> Over to Freehand\./);
+  assert.equal(git(who, 'freehand', repo, 'status', '--porcelain'), before, 'the brief is not a change git sees');
+  // The brief never travels: the next handoff's code state does not carry it.
+  const next = await baton(who, 'freehand', ['--user', 'freehand', '--machine', 'f1', 'handoff', '--from-session', 'freehand', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f === 'AGENTS.md' || f.includes('.baton')), next.stdout);
+});
+
+test('Codebuff on one machine, no hub: its chat handed to Codex as cody/codebuff with its plan and exit codes, and a Claude Code session handed to Codebuff as AGENTS.md kept out of git', async () => {
+  const cody = path.join(dir, 'home-cody');
+  await mkdir(cody, { recursive: true });
+  const repo = await clone(cody, 'cody', 'app');
+  // Codebuff's chat where it keeps them: <config dir>/projects/<basename of the folder>/chats/<id>/chat-messages.json (BATON_CODEBUFF_DIR is this person's temp folder).
+  await writeCodebuffChat(path.join(cody, 'codebuff-store'), repo, CODEBUFF_ID, codebuffStory(repo));
+
+  const sent = await baton(cody, 'cody', ['--user', 'cody', '--machine', 'c1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Codebuff session 2026-12- \(2026-12-20 10:00 UTC\), for codex:/);
+  assert.match(sent.stderr, /- `GREETING=" hi " node test\.js` \(exit 1\)/);
+  assert.match(sent.stderr, /- `npm run legacy` \(exit 2\)/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Codebuff\):\*\*\n\n- `npm run lint`\n- `node test\.js`\n- `npm run build`\n- `npm run e2e`\n- `node slow\.js`\n- `npm run spawnerr`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by cody\/codebuff@c1 .*\| to: codex/);
+  const codex = await baton(cody, 'cody', ['--user', 'cody', '--machine', 'c1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as cody\/codex@c1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Codebuff session/);
+  assert.match(codex.stdout, /\[pending\] run the tests/);
+  assert.match(codex.stdout, /- Do we keep the flag on by default\?/);
+  for (const leak of [...LEAKS, 'LEAK-SIDECHAIN']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to Codebuff: a Claude Code session, written as the project's AGENTS.md (read into the system prompt when a chat starts).
+  await writeClaude(path.join(cody, '.claude'), repo, SESSION, claudeSession(repo));
+  const toCodebuff = await baton(cody, 'cody', ['--user', 'cody', '--machine', 'c1', 'handoff', '--from-session', 'claude-code', '--to', 'codebuff', '--yes', '-m', 'Over to Codebuff.'], repo);
+  assert.equal(toCodebuff.code, 0, toCodebuff.stderr);
+  assert.match(toCodebuff.stdout, /handoff\/main v2 .* by cody\/claude-code@c1 .*\| to: codebuff/);
+  const before = git(cody, 'cody', repo, 'status', '--porcelain');
+  const picked = await baton(cody, 'cody', ['--user', 'cody', '--machine', 'c1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as cody\/codebuff@c1/);
+  assert.match(picked.stdout, /Brief written to AGENTS\.md for Codebuff \([^)]*; listed in \.git\/info\/exclude, so never committed or handed on\)\./);
+  assert.match(picked.stdout, /Next: start a new Codebuff chat \(freebuff\) in this repository \(a chat resumed from its saved state keeps the system prompt it began with\): when the line above says AGENTS\.md/);
+  const md = await readFile(path.join(repo, 'AGENTS.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Codebuff\n/);
+  assert.match(md, /Handoff note from cody\/claude-code@c1:\n\n> Over to Codebuff\./);
+  assert.equal(git(cody, 'cody', repo, 'status', '--porcelain'), before, 'the brief is not a change git sees');
+  // The brief never travels: the next handoff's code state does not carry it.
+  const next = await baton(cody, 'cody', ['--user', 'cody', '--machine', 'c1', 'handoff', '--from-session', 'codebuff', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('AGENTS.md')), next.stdout);
 });

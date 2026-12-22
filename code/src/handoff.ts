@@ -2,8 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AMAZONQ_RULES, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, FORGE_CONTEXT, FORGE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
-import { freehandHomeDir } from './freehand-session.js';
+import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, FREEHAND_CONTEXT, FREEHAND_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
@@ -375,6 +374,12 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // --session) keeps the system prompt it began with (1.52.0 `app.py`), and Kimi CLI sets nothing that tells it ran this.
     return `Next: start a new Kimi CLI session (kimi) in this repository (a session resumed with --continue or --session keeps the system prompt it began with): when the line above says ${KIMI_CONTEXT}, the new session has the brief with its AGENTS.md files. Otherwise tell Kimi CLI "read ${KIMI_FALLBACK}" in your first message. Inside a Kimi CLI session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
   }
+  if (format === 'codebuff') {
+    // Codebuff reads the root AGENTS.md (or CLAUDE.md) into the system prompt when a chat starts; a chat resumed from
+    // its saved run state keeps the knowledge files it began with (sdk/run.ts), and Codebuff sets nothing that tells
+    // it ran this in its shells.
+    return `Next: start a new Codebuff chat (freebuff) in this repository (a chat resumed from its saved state keeps the system prompt it began with): when the line above says ${CODEBUFF_CONTEXT}, the new chat has the brief with its AGENTS.md (or CLAUDE.md) file. Otherwise tell Codebuff "read ${CODEBUFF_FALLBACK}" in your first message. Inside a Codebuff chat already running, tell it to read the file named above. Delete the file once the work is picked up.`;
+  }
   if (format === 'codewhale') {
     // Codewhale loads project rules from `.codewhale/rules/*.md` of the workspace (the folder it starts in), with the
     // workspace's AGENTS.md / instructions; the prompt is built from that context when a session starts.
@@ -407,6 +412,12 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // Amazon Q builds its context files (the rules under .amazonq/rules, AGENTS.md, AmazonQ.md) when a session starts
     // (ConversationState::new, ContextManager::from_agent); a running session does not read them again.
     return `Next: start a new Amazon Q Developer CLI session (q chat) at the top of this repository (it loads the rules in .amazonq/rules when a session starts; a running session does not read them again): when the line above says ${AMAZONQ_RULES}, the new session has the brief with its rules. Inside a session already running, tell Amazon Q "read ${AMAZONQ_RULES}". Delete the file once the work is picked up.`;
+  }
+  if (format === 'freehand') {
+    // Freehand reads project AGENTS.md files into the first message of a new session, only in a folder the person trusted;
+    // one resumed with -c or --resume keeps the first message it began with (e8dfbed `session.py` `context_block`, `control.py` `fresh`).
+    if (callingAgent(env) === 'freehand') return `The brief is in Freehand's context files now (${FREEHAND_CONTEXT}, or the file named above): Freehand reads them into the first message of a new session, so read the file now, or start a new session in this folder.`;
+    return `Next: start a new Freehand session (freehand) in this repository, in a folder you trust (Freehand loads project AGENTS.md files only there; a session resumed with -c or --resume keeps the first message it began with): when the line above says ${FREEHAND_CONTEXT}, the new session has the brief with its AGENTS.md files. Otherwise tell Freehand "read ${FREEHAND_FALLBACK}" in your first message. Inside a Freehand session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
   }
   if (format === 'opencode') {
     if (callingAgent(env) === 'opencode') return 'The brief is in OpenCode\'s instructions now: AGENTS.md is read again with your next message; a file named in opencode.json is read once OpenCode starts again.';
@@ -1149,6 +1160,17 @@ export async function writeKimiContext(repoDir: string, text: string): Promise<K
   throw new Error(`This repository has a ${KIMI_CONTEXT} that Baton did not write (or git tracks it) and a ${KIMI_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
+export interface CodebuffContextResult {
+  /** The file the brief is in ({@link CODEBUFF_CONTEXT}, or {@link CODEBUFF_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** `agents`: AGENTS.md, read into the system prompt when a chat starts; `file`: a plain file Codebuff is told to read. */
+  via: 'agents' | 'file';
+  /** The repository's own root knowledge files (AGENTS.md, CLAUDE.md), left as they are. */
+  beside: string[];
+}
+
 export interface CodewhaleContextResult {
   /** The file the brief is in ({@link CODEWHALE_RULES}, or {@link CODEWHALE_FALLBACK}). */
   file: string;
@@ -1158,6 +1180,49 @@ export interface CodewhaleContextResult {
   via: 'rules' | 'file';
   /** The repository's own AGENTS.md at the top (Codewhale reads it too), left as it is. */
   beside: string[];
+}
+
+/**
+ * Write the brief, in the Codebuff format, where Codebuff reads project context, and keep it out of git (`info/exclude`,
+ * as for the other agents). Codebuff (commit 9d361ed `sdk/src/run-state.ts` `selectKnowledgeFilePaths`,
+ * `common/src/constants/knowledge.ts`, `packages/agent-runtime/src/templates/strings.ts`) puts the root-level knowledge
+ * file of the project into the system prompt when a chat starts: AGENTS.md, or CLAUDE.md when there is no AGENTS.md
+ * (one per folder). So:
+ * - no root AGENTS.md or CLAUDE.md of the person's (none, or an AGENTS.md Baton wrote: {@link HANDOFF_MARK} in its
+ *   first lines): the brief is AGENTS.md, read as the project's instructions;
+ * - the person's own (either file, in any letter case): {@link CODEBUFF_FALLBACK}, a plain file; the caller says how
+ *   to have Codebuff read it. A new AGENTS.md would hide a CLAUDE.md of theirs.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the
+ * brief is printed).
+ */
+export async function writeCodebuffContext(repoDir: string, text: string): Promise<CodebuffContextResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for Codebuff (never committed)';
+  const names = await readdir(repo).catch(() => [] as string[]);
+  const atRoot = (base: string): string | undefined => names.find((n) => n.toLowerCase() === base);
+  const agentsName = atRoot('agents.md');
+  const claudeName = atRoot('claude.md');
+  const agentsText = agentsName ? await readFile(path.join(repo, agentsName), 'utf8').catch(() => undefined) : undefined;
+  const oursNow = agentsName !== undefined && agentsText !== undefined && ours(agentsText);
+  const beside: string[] = [];
+  if (agentsName && !oursNow) beside.push(agentsName);
+  if (claudeName) beside.push(claudeName);
+  if (beside.length === 0 && !(await tracked(repo, agentsName ?? CODEBUFF_CONTEXT))) {
+    const rel = agentsName ?? CODEBUFF_CONTEXT;
+    const file = path.join(repo, rel);
+    await writeFile(file, body);
+    return { file, via: 'agents', excluded: await excludeFromGit(repo, rel, why), beside };
+  }
+  const existing = await readFile(path.join(repo, ...CODEBUFF_FALLBACK.split('/')), 'utf8').catch(() => undefined);
+  if ((existing === undefined || ours(existing)) && !(await tracked(repo, CODEBUFF_FALLBACK))) {
+    const file = path.join(repo, ...CODEBUFF_FALLBACK.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'file', excluded: await excludeFromGit(repo, CODEBUFF_FALLBACK, why), beside };
+  }
+  throw new Error(`This repository has its own ${beside.join(' / ') || CODEBUFF_CONTEXT} (or git tracks a brief file) and a ${CODEBUFF_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface AmazonQRulesResult {
@@ -1499,6 +1564,87 @@ export async function writeVibeContext(repoDir: string, text: string): Promise<V
     return { file, via: 'file', excluded: await excludeFromGit(repo, VIBE_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${VIBE_CONTEXT} that Baton did not write (or git tracks it) and a ${VIBE_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
+}
+
+export interface FreehandContextResult {
+  /** The file the brief is in ({@link FREEHAND_CONTEXT}, or {@link FREEHAND_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** `agents`: `AGENTS.md` at the top of the checkout, read into the first message of a new session in a folder you trust; `file`: a plain file Freehand is told to read. */
+  via: 'agents' | 'file';
+  /** The repository's own instruction files at the top (AGENTS.md, or the fallback names Freehand reads instead), left as they are. */
+  beside: string[];
+}
+
+/** The instruction file names Freehand reads in a folder without AGENTS.md, from `instruction_fallbacks` in its config.json; default `CLAUDE.md` (`session.py`). */
+async function freehandFallbacks(env: NodeJS.ProcessEnv): Promise<string[]> {
+  const fallback = ['CLAUDE.md'];
+  try {
+    const data: unknown = JSON.parse(await readFile(path.join(freehandHomeDir(env), 'config.json'), 'utf8'));
+    const raw = data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>).instruction_fallbacks : undefined;
+    if (!Array.isArray(raw)) return fallback;
+    const names: string[] = [];
+    for (const n of raw) {
+      // Freehand's own filter: plain, visible file names only.
+      if (typeof n === 'string' && n && path.basename(n) === n && !n.startsWith('.') && !n.includes('\\') && !names.includes(n)) names.push(n);
+    }
+    return names;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Write the brief, in the Freehand format, where Freehand reads project context, and keep it out of git (`info/exclude`,
+ * as for the other agents). Freehand (commit e8dfbed `session.py` `project_files`, `context_block`) reads, in each folder
+ * from the repository's top (the git root) down to the folder a session starts in, the first of `AGENTS.md` and the names
+ * in its `instruction_fallbacks` setting (default `CLAUDE.md`), into the first message of a new session as a
+ * `<context>` block, and only in a folder the person trusted (`project_instructions` in the session's `config.json`):
+ * - the repository has no instruction file of its own at the top (none, or an `AGENTS.md` Baton wrote: {@link HANDOFF_MARK}
+ *   in its first lines): the brief is `AGENTS.md` there, read beside any AGENTS.md in deeper folders, which stay as they
+ *   are. It is not written over a repository's own CLAUDE.md (or other fallback file): writing AGENTS.md would hide it;
+ * - the repository has one of its own: {@link FREEHAND_FALLBACK}, a plain file; the caller says how to have Freehand read it.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the brief
+ * is printed).
+ */
+export async function writeFreehandContext(repoDir: string, text: string, env: NodeJS.ProcessEnv = process.env): Promise<FreehandContextResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for Freehand (never committed)';
+  const names = await readdir(repo).catch(() => [] as string[]);
+  const fallbacks = await freehandFallbacks(env);
+  const agentsFiles = names.filter((n) => n.toLowerCase() === FREEHAND_CONTEXT.toLowerCase());
+  const beside: string[] = [];
+  for (const n of names) {
+    if (agentsFiles.includes(n)) continue;
+    if (!fallbacks.some((f) => f.toLowerCase() === n.toLowerCase())) continue;
+    const own = await readFile(path.join(repo, n), 'utf8').catch(() => undefined);
+    if (own !== undefined && !ours(own)) beside.push(n);
+  }
+  for (const n of agentsFiles) {
+    const own = await readFile(path.join(repo, n), 'utf8').catch(() => undefined);
+    if (own !== undefined && !ours(own)) beside.push(n);
+  }
+  let agentsFree = beside.length === 0;
+  if (await tracked(repo, FREEHAND_CONTEXT)) agentsFree = false;
+  for (const n of agentsFiles) if (await tracked(repo, n)) agentsFree = false;
+  if (agentsFree) {
+    // Where a file of another letter case is ours already, it is the one rewritten (a case-insensitive disk has one file).
+    const rel = agentsFiles.includes(FREEHAND_CONTEXT) ? FREEHAND_CONTEXT : (agentsFiles[0] ?? FREEHAND_CONTEXT);
+    const file = path.join(repo, rel);
+    await writeFile(file, body);
+    return { file, via: 'agents', excluded: await excludeFromGit(repo, rel, why), beside };
+  }
+  const existing = await readFile(path.join(repo, ...FREEHAND_FALLBACK.split('/')), 'utf8').catch(() => undefined);
+  if ((existing === undefined || ours(existing)) && !(await tracked(repo, FREEHAND_FALLBACK))) {
+    const file = path.join(repo, ...FREEHAND_FALLBACK.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'file', excluded: await excludeFromGit(repo, FREEHAND_FALLBACK, why), beside };
+  }
+  throw new Error(`This repository has a ${FREEHAND_CONTEXT} (or a fallback instruction file) that Baton did not write (or git tracks it) and a ${FREEHAND_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface AiderHandoffResult {

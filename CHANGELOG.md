@@ -140,6 +140,28 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   `.amazonq/rules/baton-handoff.md`, read with the rules in `.amazonq/rules` when a session starts at the top of the
   repository, kept out of git. `baton mcp-config --client amazon-q [--write|--remove]` edits
   `~/.aws/amazonq/mcp.json`, `"mcpServers"` `{ command, args }`, plain JSON. Amazon Q draws no MCP Apps views.
+- Freehand, both ways: `baton handoff --from-session` also reads Freehand's sessions (`~/.freehand/sessions/<id>/transcript.json`,
+  `$FREEHAND_HOME` replacing `~/.freehand`, `BATON_FREEHAND_DIR` replacing both; each session's `session.json` names its working folder;
+  source microsoft/FreeHand commit e8dfbed, no release tag yet, Freehand not run): the three transcript shapes (OpenAI Responses, Chat
+  Completions, Anthropic); the one tool is `bash`, commands with the exit code from `tool_bash`'s closing `[exit N, X.Xs]` line, a timeout
+  `[killed after Ns timeout]` as a failure with no code, calls blocked by a hook, with bad arguments or a bad timeout left out, a Freehand
+  error, an interrupted run, an output with no closing line and a call with no result as "outcome not recorded by Freehand"; files from
+  bash commands; no plan (Freehand has no plan tool); questions from the last answer. Published as `<user>/freehand`. `baton resume
+  --agent freehand` (or `--to freehand`, or `FREEHAND_SESSION` in Freehand's bash shells) writes the brief to `AGENTS.md` at the
+  repository's top when the repository has no instruction file of its own (Freehand reads it into the first message of a new session, in
+  a folder you trust), else `.baton/handoff.md`, kept out of git. `baton mcp-config --client freehand [--write|--remove]` edits
+  `~/.freehand/config.json` (`$FREEHAND_HOME/config.json`), `"mcp_servers"` `{ command, args }`, plain JSON, other settings kept.
+  Freehand draws no MCP Apps views.
+- Codebuff, both ways: `baton handoff --from-session` also reads Codebuff's chats (the Freebuff CLI, CodebuffAI/freebuff
+  9d361ed, Codebuff not run: `<config dir>/projects/<basename of the folder>/chats/<id>/chat-messages.json`, `~/.config/manicode`
+  or an absolute `$FREEBUFF_CONFIG_DIR`, `BATON_CODEBUFF_DIR` replacing both, `recent-projects.json` for folders inside the
+  checkout): the `write_todos` list as the plan, files from `write_file` / `str_replace` / `apply_patch` once their result says
+  it succeeded (`propose_*` writes nothing), commands with the exit code the chat kept (your own `!` runs; the YAML result of an
+  agent command with no output) or "outcome not recorded by Codebuff", unanswered `ask_user` calls and a last question;
+  sub-agents' edits and commands count once. Published as `<user>/codebuff`. `baton resume --agent codebuff` writes the brief to
+  the root `AGENTS.md` Codebuff reads into its system prompt when a chat starts (`.baton/handoff.md` when you have your own
+  `AGENTS.md` or `CLAUDE.md`), kept out of git. `baton mcp-config --client codebuff [--write|--remove]` edits
+  `~/.agents/mcp.json`, `"mcpServers"` `{ command, args }`, plain JSON. Codebuff draws no MCP Apps views.
 - Briefs after a stranger's QA: files a session's successful shell commands wrote (`sed -i`, `perl -i`, `> file`, `tee`, `touch`, `cp` / `mv` targets, `rm`; read from the command line) are listed as "changed by a command", and other uncommitted files in the working tree apart as not traced to the session (`files_untraced`); the preview's heading states the session's own times, as the brief does (not when its file was last written); without `--yes` and without a terminal, the brief is also kept in `.git/baton/review.md` to read; `baton resume` run by a person adds one line saying how to give the AGENTS.md / CLAUDE.md block to the agent.
 - An Agent Skill (`skills/baton/SKILL.md`).
 
