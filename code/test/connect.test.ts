@@ -125,7 +125,7 @@ function servers(client: Client, text: string): Record<string, unknown> {
     return out;
   }
   const parsed = JSON.parse(blankTrailingCommas(blankJsonComments(text))) as Record<string, Record<string, unknown>>;
-  return parsed[client === 'vscode' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' ? 'mcp' : client === 'zed' ? 'context_servers' : 'mcpServers'] ?? {};
+  return parsed[client === 'vscode' || client === 'codewhale' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' ? 'mcp' : client === 'zed' ? 'context_servers' : 'mcpServers'] ?? {};
 }
 
 /** A file with another server, comments where the client allows them, odd indentation, and optionally a stale baton entry. */
@@ -161,6 +161,12 @@ function fixture(client: Client, stale: boolean): { text: string; keep: string[]
       return {
         text: `{\n  "mcpServers": {\n    "other": {\n      "command": "other-server",\n      "args": [\n        "--flag"\n      ],\n      "env": {\n        "NAME": "café"\n      }\n    }${stale ? `,\n    "baton": {\n      "command": "node",\n      "args": [${old}]\n    }` : ''}\n  }\n}`,
         keep: ['      "command": "other-server",', '        "NAME": "café"'],
+      };
+    case 'codewhale':
+      // Codewhale's mcp.json: plain JSON, "servers" (its own spelling; "mcpServers" is the alias), stdio { command, args }.
+      return {
+        text: `{\n  "timeouts": { "connect_timeout": 30 },\n  "servers": {\n    "other": { "command": "other-server", "args": ["--flag"] }${stale ? `,\n    "baton": { "command": "node", "args": [${old}] }` : ''}\n  }\n}\n`,
+        keep: ['  "timeouts": { "connect_timeout": 30 },', '    "other": { "command": "other-server", "args": ["--flag"] }'],
       };
     case 'vscode':
     case 'cursor':
@@ -345,6 +351,26 @@ test('the files are where each client reads them, inside the temporary HOME, APP
   assert.equal(configFile('kimi', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.kimi', 'mcp.json'));
   assert.equal(configFile('kimi', win, { home: 'C:\\Users\\u', env: { KIMI_SHARE_DIR: 'D:\\k' } }), path.win32.join('D:\\k', 'mcp.json'));
   assert.equal(configFile('kimi', win, { home: 'C:\\Users\\u', env: { KIMI_SHARE_DIR: 'k' } }), path.win32.join('C:\\p', 'k', 'mcp.json'));
+  // Codewhale: ~/.codewhale/mcp.json; CODEWHALE_HOME (absolute, ~ expanded; relative ignored) moves the home, CODEWHALE_MCP_CONFIG
+  // (or the legacy DEEPSEEK_MCP_CONFIG) an absolute file names the file itself; legacy ~/.deepseek/mcp.json when the primary is missing.
+  assert.equal(configFile('codewhale', mac, { home: '/h', env: {} }), path.posix.join('/h', '.codewhale', 'mcp.json'));
+  assert.equal(configFile('codewhale', linux, { home: '/h', env: { CODEWHALE_HOME: '/c' } }), '/c/mcp.json');
+  assert.equal(configFile('codewhale', mac, { home: '/h', env: { CODEWHALE_HOME: '~/cw' } }), path.posix.join('/h', 'cw', 'mcp.json'));
+  assert.equal(configFile('codewhale', mac, { home: '/h', env: { CODEWHALE_HOME: 'rel/cw' } }), path.posix.join('/h', '.codewhale', 'mcp.json'), 'relative refused');
+  assert.equal(configFile('codewhale', mac, { home: '/h', env: { CODEWHALE_MCP_CONFIG: '/m/mcp.json' } }), '/m/mcp.json');
+  assert.equal(configFile('codewhale', mac, { home: '/h', env: { CODEWHALE_MCP_CONFIG: '~/m/mcp.json' } }), path.posix.join('/h', 'm', 'mcp.json'));
+  assert.equal(configFile('codewhale', mac, { home: '/h', env: { CODEWHALE_MCP_CONFIG: 'rel/mcp.json' } }), path.posix.join('/h', '.codewhale', 'mcp.json'), 'relative falls back');
+  assert.equal(configFile('codewhale', mac, { home: '/h', env: { DEEPSEEK_MCP_CONFIG: '/d/mcp.json' } }), '/d/mcp.json');
+  assert.equal(configFile('codewhale', mac, { home: '/h', env: { CODEWHALE_MCP_CONFIG: '/m/mcp.json', DEEPSEEK_MCP_CONFIG: '/d/mcp.json' } }), '/m/mcp.json');
+  assert.equal(configFile('codewhale', mac, { home: '/h', env: {}, global: true }), path.posix.join('/h', '.codewhale', 'mcp.json'), 'one file for every project');
+  assert.equal(configFile('codewhale', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.codewhale', 'mcp.json'));
+  assert.equal(configFile('codewhale', win, { home: 'C:\\Users\\u', env: { CODEWHALE_HOME: 'D:\\cw' } }), 'D:\\cw\\mcp.json');
+  assert.equal(configFile('codewhale', win, { home: 'C:\\Users\\u', env: { CODEWHALE_HOME: '~\\cw' } }), path.win32.join('C:\\Users\\u', 'cw', 'mcp.json'));
+  assert.equal(configFile('codewhale', win, { home: 'C:\\Users\\u', env: { CODEWHALE_MCP_CONFIG: 'D:\\m.json' } }), 'D:\\m.json');
+  const hasFile = (...files: string[]) => (f: string) => files.includes(f);
+  assert.equal(configFile('codewhale', mac, { home: '/h', env: {}, exists: hasFile('/h/.deepseek/mcp.json') }), path.posix.join('/h', '.deepseek', 'mcp.json'), 'legacy file in use');
+  assert.equal(configFile('codewhale', mac, { home: '/h', env: {}, exists: hasFile('/h/.deepseek/mcp.json', '/h/.codewhale/mcp.json') }), path.posix.join('/h', '.codewhale', 'mcp.json'));
+  assert.equal(configFile('codewhale', mac, { home: '/h', env: { CODEWHALE_HOME: '/c' }, exists: hasFile('/h/.deepseek/mcp.json') }), '/c/mcp.json', 'explicit home: no legacy');
   // Qwen Code: ~/.qwen/settings.json; QWEN_HOME replaces ~/.qwen itself (~ is the home folder, a relative one is from the project).
   assert.equal(configFile('qwen', mac, opts), path.posix.join('/h', '.qwen', 'settings.json'));
   assert.equal(configFile('qwen', linux, { ...opts, env: { QWEN_HOME: '/q' } }), path.posix.join('/q', 'settings.json'));
@@ -402,6 +428,8 @@ test('the entries: the printed server and agent; an absolute Node for the deskto
   assert.deepEqual(entryFor('crush', input), { type: 'stdio', command: 'node', args });
   // Kimi CLI: { command, args } as `kimi mcp add --transport stdio` writes it; a terminal agent, so `node`.
   assert.deepEqual(entryFor('kimi', input), { command: 'node', args });
+  // Codewhale: { command, args }; a terminal agent, so `node`.
+  assert.deepEqual(entryFor('codewhale', input), { command: 'node', args });
   assert.deepEqual(entryFor('crush', { ...input, mcp: '/c/$HOME/co`de/mcp.js' }), { type: 'stdio', command: 'node', args: ['/c/\\$HOME/co\\`de/mcp.js', '--agent', 'x'] });
   assert.deepEqual(entryFor('opencode', input), { type: 'local', command: ['/n/bin/node', ...args], enabled: true });
   // Copilot CLI: its own type word, all tools, a terminal agent so `node` (its token is never in it).
@@ -1487,6 +1515,47 @@ function filesUnder(dir: string): string[] {
   return (readdirSync(dir, { recursive: true }) as string[]).map((f) => path.join(dir, f)).filter((f) => statSync(f).isFile());
 }
 
+test("codewhale: a legacy mcpServers file is edited under mcpServers; a file with both keys is refused; the legacy ~/.deepseek file is the one written while it is in use; --global is refused", async () => {
+  const s = sandbox('codewhale');
+  const file = fileOf(s, 'codewhale');
+  assert.equal(file, path.join(s.home, '.codewhale', 'mcp.json'));
+  const legacyText = JSON.stringify({ mcpServers: { other: { command: 'other-server', args: ['--flag'] } } }, null, 2) + '\n';
+  put(file, legacyText);
+  const w = await run(s, 'codewhale', 'write');
+  assert.equal(w.code, 0, w.out);
+  const written = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  assert.ok(!('servers' in written), 'the legacy spelling is kept: one key only');
+  assert.deepEqual(Object.keys(written.mcpServers as object).sort(), ['baton', 'other']);
+  assert.match(w.out, /Codewhale Desktop and codewhale web draw MCP Apps views/);
+  assert.match(w.out, /terminal answers in text/);
+  assert.equal((await run(s, 'codewhale', 'remove')).code, 0);
+  assert.equal(readFileSync(file, 'utf8'), legacyText);
+
+  // Both keys: Codewhale would fail to parse the file, so nothing is written.
+  const both = sandbox('codewhale');
+  const bothFile = fileOf(both, 'codewhale');
+  const bothText = JSON.stringify({ servers: {}, mcpServers: {} }, null, 2);
+  put(bothFile, bothText);
+  const bad = await run(both, 'codewhale', 'write');
+  assert.equal(bad.code, 1);
+  assert.match(bad.out, /has both "servers" and "mcpServers"; Codewhale reads a file with exactly one of them/);
+  assert.equal(readFileSync(bothFile, 'utf8'), bothText);
+
+  // The legacy ~/.deepseek/mcp.json in use (no ~/.codewhale/mcp.json yet): written there, so the user's servers are not shadowed.
+  const leg = sandbox('codewhale');
+  const legacy = path.join(leg.home, '.deepseek', 'mcp.json');
+  put(legacy, legacyText);
+  const lw = await run(leg, 'codewhale', 'write');
+  assert.equal(lw.code, 0, lw.out);
+  assert.ok((JSON.parse(readFileSync(legacy, 'utf8')) as { mcpServers: Record<string, unknown> }).mcpServers.baton);
+  assert.equal(existsSync(path.join(leg.home, '.codewhale', 'mcp.json')), false);
+
+  // One file for every project: --global is refused.
+  const g = await run(s, 'codewhale', 'write', { global: true });
+  assert.equal(g.code, 1);
+  assert.match(g.out, /Codewhale has one config file for every project/);
+});
+
 test('the CLI: --write for every client in a temporary HOME; no token in any file it writes; --remove takes each out', { timeout: 120_000 }, async () => {
   const c = cliSandbox();
   const targets: [Client, string[]][] = [
@@ -1515,6 +1584,7 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['qwen', []],
     ['crush', []],
     ['kimi', []],
+    ['codewhale', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // Goose's config.yaml must exist (its own first run makes it): a minimal one, as `goose configure` leaves it.
   const goose = configFile('goose', { platform: process.platform, project: c.project }, { home: c.home, env: c.env });
@@ -1627,7 +1697,7 @@ test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --
 
 test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
   const c = cliSandbox();
-  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale] = await Promise.all(['claude-code', 'codex', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale'].map((client) => baton(c, ['mcp-config', '--client', client])));
   const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
   const args = (agent: string) => [mcp, '--agent', agent];
   // Byte for byte what mcp-config printed before --write existed.
@@ -1671,7 +1741,10 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.equal(kimi.code, 0, kimi.stderr);
   assert.deepEqual(JSON.parse(kimi.stdout), { mcpServers: { baton: { command: 'node', args: args('kimi') } } });
   assert.match(kimi.stderr, /Merge this into "mcpServers" in .*\.kimi[\\/]mcp\.json .*plain JSON.*kimi mcp add --transport stdio baton -- node .* --agent kimi; or run this again with --write\. Kimi CLI answers in text: the gallery is a link\./);
-  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  assert.equal(codewhale.code, 0, codewhale.stderr);
+  assert.deepEqual(JSON.parse(codewhale.stdout), { servers: { baton: { command: 'node', args: args('codewhale') } } });
+  assert.match(codewhale.stderr, /Merge this into "servers" in .*\.codewhale[\\/]mcp\.json .*"mcpServers" is also read, use only one of the two keys\), or run this again with --write\. Codewhale Desktop and codewhale web render MCP Apps views/);
+  for (const r of [code, codex, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.deepEqual(readdirSync(c.project), []);
 });
 

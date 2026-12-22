@@ -23,6 +23,7 @@ import { writeQwenSession } from './qwen-fixtures.js';
 import { qwenProjectName } from '../src/qwen-session.js';
 import { crushRows, writeCrushDb } from './crush-fixtures.js';
 import { KIMI_ID, kimiStory, writeKimiSession } from './kimi-fixtures.js';
+import { CODEWHALE_ID, codewhaleDoc, codewhaleStory, writeCodewhaleSession } from './codewhale-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -48,7 +49,7 @@ const clients: Client[] = [];
 function homeEnv(home: string, user: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR'].includes(k)) env[k] = v;
+    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID'].includes(k)) env[k] = v;
   }
   return {
     ...env,
@@ -67,6 +68,8 @@ function homeEnv(home: string, user: string): Record<string, string> {
     CRUSH_GLOBAL_CONFIG: path.join(home, 'crush-config'),
     // Kimi CLI's share folder (sessions, kimi.json): never the real ~/.kimi.
     KIMI_SHARE_DIR: path.join(home, 'kimi-share'),
+    // Codewhale's home (sessions, mcp.json): never the real ~/.codewhale.
+    BATON_CODEWHALE_DIR: path.join(home, 'codewhale-data'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: user,
     GIT_AUTHOR_EMAIL: `${user}@example.invalid`,
@@ -1138,4 +1141,49 @@ test('Kimi CLI on one machine, no hub: its session handed to Codex as kim/kimi w
   const next = await baton(kim, 'kim', ['--user', 'kim', '--machine', 'k1', 'handoff', '--from-session', 'kimi', '--yes', '--json'], repo);
   assert.equal(next.code, 0, next.stderr);
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('.kimi')), next.stdout);
+});
+
+test('Codewhale on one machine, no hub: its session handed to Codex as cw/codewhale with its plan and exit codes, and a Claude Code session handed to Codewhale as .codewhale/rules/baton-handoff.md kept out of git, beside the repository\'s own AGENTS.md', async () => {
+  const cw = path.join(dir, 'home-cw');
+  await mkdir(cw, { recursive: true });
+  const repo = await clone(cw, 'cw', 'app');
+  // Codewhale's saved session where it keeps them: <codewhale home>/sessions/<id>.json (BATON_CODEWHALE_DIR is this person's temp folder).
+  await writeCodewhaleSession(path.join(cw, 'codewhale-data'), CODEWHALE_ID, codewhaleDoc(repo, codewhaleStory(repo)));
+
+  const sent = await baton(cw, 'cw', ['--user', 'cw', '--machine', 'm1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Codewhale session c0de3a1e \(2026-12-20 10:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /- `node test\.js` \(exit 1\)/);
+  assert.match(sent.stderr, /- `npm run build` \(exit 2\)/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Codewhale\):\*\*\n\n- `node mystery\.js`\n- `npm run serve`\n- `npm run e2e`\n- `npm run watch`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by cw\/codewhale@m1 .*\| to: codex/);
+  const codex = await baton(cw, 'cw', ['--user', 'cw', '--machine', 'm1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as cw\/codex@m1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Codewhale session/);
+  assert.match(codex.stdout, /\[in_progress\] trim GREETING/);
+  assert.match(codex.stdout, /- Keep the flag on by default\?/);
+  for (const leak of [...LEAKS, 'LEAK-SIDECHAIN']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to Codewhale: a Claude Code session, beside the repository's own AGENTS.md (which Codewhale reads too).
+  await writeClaude(path.join(cw, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  const toCw = await baton(cw, 'cw', ['--user', 'cw', '--machine', 'm1', 'handoff', '--from-session', 'claude-code', '--to', 'codewhale', '--yes', '-m', 'Over to Codewhale.'], repo);
+  assert.equal(toCw.code, 0, toCw.stderr);
+  assert.match(toCw.stdout, /handoff\/main v2 .* by cw\/claude-code@m1 .*\| to: codewhale/);
+  const before = git(cw, 'cw', repo, 'status', '--porcelain');
+  const picked = await baton(cw, 'cw', ['--user', 'cw', '--machine', 'm1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as cw\/codewhale@m1/);
+  assert.match(picked.stdout, /Brief written to \.codewhale\/rules\/baton-handoff\.md for Codewhale \(a project rule read beside your AGENTS\.md and \.codewhale\/rules when Codewhale starts at the top of this repository; listed in \.git\/info\/exclude, so never committed or handed on\)\. This repository's own AGENTS\.md is left as it is: Codewhale reads it too\./);
+  assert.match(picked.stdout, /Next: start a new Codewhale session \(codewhale\) at the top of this repository/);
+  const md = await readFile(path.join(repo, '.codewhale', 'rules', 'baton-handoff.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Codewhale\n/);
+  assert.match(md, /Handoff note from cw\/claude-code@m1:\n\n> Over to Codewhale\./);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  assert.equal(git(cw, 'cw', repo, 'status', '--porcelain'), before, 'the brief is not a change git sees');
+  // The brief never travels: the next handoff's code state does not carry it.
+  const next = await baton(cw, 'cw', ['--user', 'cw', '--machine', 'm1', 'handoff', '--from-session', 'codewhale', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('.codewhale')), next.stdout);
 });

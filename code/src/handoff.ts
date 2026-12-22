@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
-import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, KIMI_CONTEXT, KIMI_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, KIMI_CONTEXT, KIMI_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
@@ -314,12 +314,14 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * Qwen Code sets `QWEN_CODE=1` for the commands its shell tool runs (v0.30.9 `services/shellExecutionService.ts`); Crush
  * sets `CRUSH=1`, `AGENT=crush` and `AI_AGENT=crush` in every shell it starts (v1.1.0 `internal/shell/shell.go`).
  * Kimi CLI sets nothing of its own in its shells' environment (1.52.0 `utils/subprocess_env.py`): `baton resume
- * --agent kimi` names it.
+ * --agent kimi` names it. Codewhale sets `CODEWHALE_AGENT_PROJECT` (the workspace) in every shell its shell tool starts, and
+ * `CODEWHALE_AGENT_POSTURE`, `CODEWHALE_AGENT_THREAD_ID`, `CODEWHALE_AGENT_TURN_ID`, `CODEWHALE_AGENT_TOOL_CALL_ID`
+ * with it (v0.10.5 `tools/shell.rs` `insert_agent_mark_env`).
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
-export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | undefined {
-  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush')[] = [];
+export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | undefined {
+  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale')[] = [];
   if (env.CLAUDECODE === '1') found.push('claude-code');
   if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED) found.push('codex');
   if (env.GEMINI_CLI === '1') found.push('gemini');
@@ -331,6 +333,7 @@ export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code
   if (env.ROO_ACTIVE === 'true') found.push('roo');
   if (env.QWEN_CODE === '1') found.push('qwen');
   if (env.CRUSH === '1' && env.AGENT === 'crush') found.push('crush');
+  if (env.CODEWHALE_AGENT_PROJECT || env.CODEWHALE_AGENT_THREAD_ID) found.push('codewhale');
   return found.length === 1 ? found[0] : undefined;
 }
 
@@ -360,6 +363,12 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // Kimi CLI reads its AGENTS.md files into the system prompt when a session starts; one resumed (--continue,
     // --session) keeps the system prompt it began with (1.52.0 `app.py`), and Kimi CLI sets nothing that tells it ran this.
     return `Next: start a new Kimi CLI session (kimi) in this repository (a session resumed with --continue or --session keeps the system prompt it began with): when the line above says ${KIMI_CONTEXT}, the new session has the brief with its AGENTS.md files. Otherwise tell Kimi CLI "read ${KIMI_FALLBACK}" in your first message. Inside a Kimi CLI session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
+  }
+  if (format === 'codewhale') {
+    // Codewhale loads project rules from `.codewhale/rules/*.md` of the workspace (the folder it starts in), with the
+    // workspace's AGENTS.md / instructions; the prompt is built from that context when a session starts.
+    if (callingAgent(env) === 'codewhale') return `The brief is in Codewhale's project rules now (${CODEWHALE_RULES}, or the file named above): Codewhale reads .codewhale/rules when it builds a session's context, so read the file now or start a new session in this folder.`;
+    return `Next: start a new Codewhale session (codewhale) at the top of this repository (Codewhale reads .codewhale/rules/*.md of the folder it starts in, with its AGENTS.md and instructions): when the line above says ${CODEWHALE_RULES}, the session has the brief. Otherwise tell Codewhale "read ${CODEWHALE_FALLBACK}" in your first message. Inside a Codewhale session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
   }
   if (format === 'opencode') {
     if (callingAgent(env) === 'opencode') return 'The brief is in OpenCode\'s instructions now: AGENTS.md is read again with your next message; a file named in opencode.json is read once OpenCode starts again.';
@@ -1100,6 +1109,78 @@ export async function writeKimiContext(repoDir: string, text: string): Promise<K
     return { file, via: 'file', excluded: await excludeFromGit(repo, KIMI_FALLBACK, why), beside, cut: false };
   }
   throw new Error(`This repository has a ${KIMI_CONTEXT} that Baton did not write (or git tracks it) and a ${KIMI_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
+}
+
+export interface CodewhaleContextResult {
+  /** The file the brief is in ({@link CODEWHALE_RULES}, or {@link CODEWHALE_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** `rules`: `.codewhale/rules/baton-handoff.md`, read as a project rule; `file`: a plain file Codewhale is told to read. */
+  via: 'rules' | 'file';
+  /** The repository's own AGENTS.md at the top (Codewhale reads it too), left as it is. */
+  beside: string[];
+}
+
+/**
+ * Write the brief, in the Codewhale format, where Codewhale reads project context, and keep it out of git (`info/exclude`,
+ * as for the other agents). Codewhale (v0.10.5 `crates/engine/src/project_context.rs`) reads every `.md` file in
+ * `.codewhale/rules/` of the folder it starts in, sorted by filename (at most 50), as project rules beside that folder's
+ * instructions (`AGENTS.md`; `.codewhale/instructions.md` is read only in a folder that has no `AGENTS.md`):
+ * - no `.codewhale/rules/baton-handoff.md` of the person's (none, or one Baton wrote: {@link HANDOFF_MARK} in its first
+ *   lines), and it is within the first 50 `.md` files of the folder's rules: the brief is that file, read beside the
+ *   repository's own AGENTS.md and rules, which stay as they are;
+ * - the person's own (any letter case of the folder or the file, as a case-insensitive disk would read it), a symlinked
+ *   `.codewhale/rules`, or a filename that would fall past Codewhale's 50-file cap: {@link CODEWHALE_FALLBACK}, a plain
+ *   file; the caller says how to have Codewhale read it.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the
+ * brief is printed).
+ */
+export async function writeCodewhaleContext(repoDir: string, text: string): Promise<CodewhaleContextResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for Codewhale (never committed)';
+  const names = await readdir(repo).catch(() => [] as string[]);
+  // AGENTS.md in any letter case: on a case-insensitive disk Codewhale reads any of them.
+  const top = names.find((n) => n.toLowerCase() === 'agents.md');
+  const topText = top ? await readFile(path.join(repo, top), 'utf8').catch(() => undefined) : undefined;
+  const beside = top && topText !== undefined && !ours(topText) ? [top] : [];
+  // `.codewhale/rules/baton-handoff.md` in any letter case of the folder or the file.
+  const ruleDir = names.find((n) => n.toLowerCase() === '.codewhale');
+  const ruleDirPath = path.join(repo, ruleDir ?? '.codewhale');
+  const ruleDirLink = await lstat(ruleDirPath).then((st) => st.isSymbolicLink()).catch(() => false);
+  const rulesPath = path.join(ruleDirPath, 'rules');
+  const rulesLink = await lstat(rulesPath).then((st) => st.isSymbolicLink()).catch(() => false);
+  const entries = ruleDirLink || rulesLink ? [] : await readdir(rulesPath).catch(() => [] as string[]);
+  const existing = entries.find((n) => n.toLowerCase() === 'baton-handoff.md');
+  const md = entries.filter((n) => n.endsWith('.md')).sort();
+  let free = !ruleDirLink && !rulesLink && !(await tracked(repo, CODEWHALE_RULES));
+  if (existing) {
+    const existingText = await readFile(path.join(rulesPath, existing), 'utf8').catch(() => undefined);
+    if ((existingText !== undefined && !ours(existingText)) || (await tracked(repo, `${ruleDir ?? '.codewhale'}/rules/${existing}`))) free = false;
+  }
+  if (free) {
+    // Codewhale loads at most the first 50 `.md` files by filename: a brief past that would not be read.
+    const fileName = existing ?? 'baton-handoff.md';
+    if (md.filter((n) => n < fileName).length >= 50) free = false;
+  }
+  if (free) {
+    const fileName = existing ?? 'baton-handoff.md';
+    const rel = `${ruleDir ?? '.codewhale'}/rules/${fileName}`;
+    const file = path.join(repo, ...rel.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'rules', excluded: await excludeFromGit(repo, rel, why), beside };
+  }
+  const fallback = await readFile(path.join(repo, ...CODEWHALE_FALLBACK.split('/')), 'utf8').catch(() => undefined);
+  if ((fallback === undefined || ours(fallback)) && !(await tracked(repo, CODEWHALE_FALLBACK))) {
+    const file = path.join(repo, ...CODEWHALE_FALLBACK.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'file', excluded: await excludeFromGit(repo, CODEWHALE_FALLBACK, why), beside };
+  }
+  throw new Error(`This repository has a ${CODEWHALE_RULES} that Baton did not write (or git tracks it) and a ${CODEWHALE_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface AiderHandoffResult {

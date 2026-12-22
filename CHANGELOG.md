@@ -56,6 +56,19 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   the brief to `.kimi/AGENTS.md`, read with the AGENTS.md files when a Kimi CLI session starts (`.baton/handoff.md` when
   you have your own), kept out of git. `baton mcp-config --client kimi [--write|--remove]` edits `~/.kimi/mcp.json`
   (`$KIMI_SHARE_DIR/mcp.json`), `"mcpServers"` `{ command, args }`, plain JSON. Kimi CLI draws no MCP Apps views.
+- Codewhale, both ways: `baton handoff --from-session` also reads Codewhale's sessions (one JSON document per terminal
+  session, `~/.codewhale/sessions/<id>.json`; `$CODEWHALE_HOME` moves `~/.codewhale`, `BATON_CODEWHALE_DIR` replaces it,
+  `~/.deepseek/sessions` is read while `~/.codewhale/sessions` is missing; source codewhale-hq/Codewhale v0.10.5,
+  fbfb047, Codewhale not run): `work_state.todos` (or the last `todo_write` call) as the plan, `write` / `edit` /
+  `apply_patch` once not an error, `bash` commands with the shell's closing exit-code line (refused calls left out;
+  background runs, runs moved to the background and runs with no result "outcome not recorded by Codewhale"), and
+  unanswered `request_user_input` calls. Published as `<user>/codewhale`. `baton resume --agent codewhale` writes the
+  brief to `.codewhale/rules/baton-handoff.md`, a project rule read beside AGENTS.md and `.codewhale/rules` when
+  Codewhale starts at the top of the repository (`.baton/handoff.md` when you have your own or the 50-file rules cap
+  would pass it), kept out of git. `baton mcp-config --client codewhale [--write|--remove]` edits
+  `~/.codewhale/mcp.json` (`$CODEWHALE_HOME/mcp.json`, `$CODEWHALE_MCP_CONFIG`), `"servers"` (`"mcpServers"` in a file
+  that uses it; one key only), `{ command, args }`, plain JSON. Codewhale Desktop and `codewhale web` render MCP Apps
+  views; the terminal answers in text.
 - Briefs after a stranger's QA: files a session's successful shell commands wrote (`sed -i`, `perl -i`, `> file`, `tee`, `touch`, `cp` / `mv` targets, `rm`; read from the command line) are listed as "changed by a command", and other uncommitted files in the working tree apart as not traced to the session (`files_untraced`); the preview's heading states the session's own times, as the brief does (not when its file was last written); without `--yes` and without a terminal, the brief is also kept in `.git/baton/review.md` to read; `baton resume` run by a person adds one line saying how to give the AGENTS.md / CLAUDE.md block to the agent.
 - An Agent Skill (`skills/baton/SKILL.md`).
 

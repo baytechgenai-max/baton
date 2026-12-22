@@ -1,6 +1,6 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush and Kimi CLI ones further down), written where those agents keep them (under a
+// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI and Codewhale ones further down), written where those agents keep them (under a
 // sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
 // BATON_CLINE_DIR, BATON_ROO_DIR and BATON_KILO_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
 // opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts, aider-fixtures.ts and roo-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
@@ -835,5 +835,47 @@ export async function writeKimiSession(kimiDir, cwd) {
   await writeFile(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
   await writeFile(path.join(dir, 'state.json'), JSON.stringify({ version: 1, custom_title: null, title_generated: false, wire_mtime: null, todos: [] }, undefined, 2));
   await writeFile(path.join(kimiDir, 'kimi.json'), JSON.stringify({ work_dirs: [{ path: cwd, kaos: 'local', last_session_id: id }] }, undefined, 2));
+  return file;
+}
+
+/**
+ * A short Codewhale saved session for `cwd` under `cwDir` (BATON_CODEWHALE_DIR here, standing in for ~/.codewhale;
+ * Codewhale keeps `sessions/<id>.json`), as Codewhale v0.10.5 saves a terminal session (see code/test/codewhale-fixtures.ts):
+ * a prompt, a todo_write list, an edit of greet.js, two runs of test.js (one fails with exit code 1), a background run
+ * nobody looked at, and a question in the last message.
+ */
+export async function writeCodewhaleSession(cwDir, cwd) {
+  const id = '9c1e5a73-2b4d-4f6a-8e0b-7a6d5c4b3a21';
+  const now = new Date();
+  const text = (t) => ({ type: 'text', text: t });
+  const use = (call, name, input) => ({ type: 'tool_use', id: call, name, input });
+  const result = (call, content, is_error = false) => ({ role: 'user', content: [{ type: 'tool_result', tool_use_id: call, content, ...(is_error ? { is_error: true } : {}) }] });
+  const meta = text('<turn_meta>\nCurrent local date: 2026-12-20\nInput posture: Ask\n</turn_meta>');
+  const messages = [
+    { role: 'user', content: [text('Make greet() ignore spaces around GREETING.'), meta] },
+    { role: 'assistant', content: [use('c1', 'todo_write', { todos: [{ content: 'trim GREETING in greet.js', status: 'completed' }, { content: 'make test.js pass with spaces', status: 'in_progress' }] })] },
+    result('c1', 'Todo list updated (2 items, 50% settled)'),
+    { role: 'assistant', content: [use('c2', 'edit', { path: 'greet.js', edits: [{ oldText: 'process.env.GREETING', newText: 'process.env.GREETING.trim()' }] })] },
+    result('c2', 'Successfully replaced 1 block(s) in greet.js.'),
+    { role: 'assistant', content: [use('c3', 'bash', { command: 'GREETING=hi node test.js' })] },
+    result('c3', '(no output)'),
+    { role: 'assistant', content: [use('c4', 'bash', { command: "GREETING=' hi ' node test.js" })] },
+    result('c4', 'Error: Command exited with code 1', true),
+    { role: 'assistant', content: [use('c5', 'bash', { command: 'npm run e2e', background: true })] },
+    result('c5', 'task_id: shell_5e0c7a21\nkind: bash\nstatus: starting'),
+    { role: 'assistant', content: [text('The test still reads GREETING untrimmed. Should test.js trim GREETING too?')] },
+  ];
+  const doc = {
+    schema_version: 3,
+    metadata: { id, title: 'Fix greet()', created_at: new Date(now.getTime() - 600000).toISOString(), updated_at: now.toISOString(), message_count: messages.length, total_tokens: 0, model: 'deepseek-v3', model_provider: 'deepseek', workspace: cwd, mode: 'agent', cost: {}, cumulative_turn_secs: 12, archived: false, spawn_depth: 0 },
+    messages,
+    system_prompt: null,
+    approval_receipts: [],
+    turn_outcomes: [],
+  };
+  const dir = path.join(cwDir, 'sessions');
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, `${id}.json`);
+  await writeFile(file, JSON.stringify(doc));
   return file;
 }

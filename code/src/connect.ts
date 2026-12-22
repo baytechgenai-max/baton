@@ -253,6 +253,18 @@
  *   Kimi CLI (its terminal, `kimi web`, `kimi vis`, the ACP server for editors) reads a `ui://` resource: the tools
  *   answer in text and the gallery is a link. The agent label is `kimi`, the name a handoff `--to kimi` is addressed to
  *   (and `<user>/kimi` in the roster).
+ * - Codewhale (codewhale-hq/Codewhale, a Rust terminal/web/desktop agent), as read in github.com/codewhale-hq/Codewhale at
+ *   tag v0.10.5 (commit fbfb047); Codewhale was not run here. Its one MCP file: `<codewhale home>/mcp.json`
+ *   (`crates/runtime/src/config/paths.rs` `default_mcp_config_path`, `crates/mcp/src/config.rs` `McpConfig`),
+ *   `<codewhale home>` being `$CODEWHALE_HOME` (an absolute path, `~` expanded; a relative one is refused), else
+ *   `~/.codewhale`; `$CODEWHALE_MCP_CONFIG` (or the legacy `$DEEPSEEK_MCP_CONFIG`) naming an absolute file takes
+ *   precedence (`crates/runtime/src/config.rs` `mcp_config_path`). When `~/.codewhale/mcp.json` does not exist but the
+ *   legacy `~/.deepseek/mcp.json` does, Codewhale reads the legacy file. A project `.codewhale/mcp.json` loads only after
+ *   workspace trust and `/mcp approve <digest>`, so Baton writes the user file only. Top-level `servers` (canonical, what
+ *   `codewhale mcp init` writes) or `mcpServers` (alias); a file holding both fails to parse. Entries `{ command, args,
+ *   env? }` for stdio. Codewhale Desktop and `codewhale web` render SEP-1865 MCP Apps views (`ui://`, `_meta.ui`) in a
+ *   sandboxed host; the terminal TUI does not (docs/MCP.md, v0.10.5). The agent label is `codewhale`, the name a handoff
+ *   `--to codewhale` is addressed to (and `<user>/codewhale` in the roster).
  *
  * The desktop apps (Claude Desktop, VS Code, Cursor) get this Node by its absolute path, since an
  * app started from the Dock or Start menu may not see the shell's PATH; the terminal agents get
@@ -263,7 +275,7 @@ import path from 'node:path';
 import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goose-yaml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -283,6 +295,7 @@ export const CLIENT_NAMES: Record<Client, string> = {
   qwen: 'Qwen Code',
   crush: 'Crush',
   kimi: 'Kimi CLI',
+  codewhale: 'Codewhale',
 };
 /** Clients with a second, user-wide file (`--global`). */
 export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue'];
@@ -597,6 +610,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'kimi':
       // One file for every project (Kimi CLI's share folder): --global is not taken.
       return p.join(kimiConfigDir(p, home, input.project, env), 'mcp.json');
+    case 'codewhale':
+      // One file for every project (Codewhale's home): --global is not taken.
+      return codewhaleConfigFile(p, home, env, options.exists);
   }
 }
 
@@ -631,6 +647,39 @@ export function kimiConfigDir(p: path.PlatformPath, home: string, project: strin
   return env.KIMI_SHARE_DIR ? p.resolve(project, env.KIMI_SHARE_DIR) : p.join(home, '.kimi');
 }
 
+/**
+ * Codewhale's home (`crates/paths/src/lib.rs` `codewhale_home`): `$CODEWHALE_HOME` when it is an absolute path (a leading
+ * `~` expanded), else `~/.codewhale`; a relative `$CODEWHALE_HOME` is refused by Codewhale, so it is ignored here too.
+ */
+export function codewhaleHomeDir(p: path.PlatformPath, home: string, env: Record<string, string | undefined>): string {
+  const value = env.CODEWHALE_HOME?.trim();
+  if (value) {
+    const expanded = value === '~' || value.startsWith('~/') || value.startsWith('~\\') ? p.join(home, ...value.slice(2).split(/[/\\]+/).filter(Boolean)) : value;
+    if (p.isAbsolute(expanded)) return expanded;
+  }
+  return p.join(home, '.codewhale');
+}
+
+/**
+ * Codewhale's MCP file: `$CODEWHALE_MCP_CONFIG` (or the legacy `$DEEPSEEK_MCP_CONFIG`) when it is an absolute path (`~`
+ * expanded; a relative one falls back to the user-global file, `Config::mcp_config_path`), else `<home>/mcp.json`. With
+ * no explicit home or override, a legacy `~/.deepseek/mcp.json` is the file Codewhale reads when `~/.codewhale/mcp.json`
+ * does not exist yet (`exists` says what exists).
+ */
+export function codewhaleConfigFile(p: path.PlatformPath, home: string, env: Record<string, string | undefined>, exists?: (file: string) => boolean): string {
+  const value = env.CODEWHALE_MCP_CONFIG?.trim() || env.DEEPSEEK_MCP_CONFIG?.trim();
+  if (value) {
+    const expanded = value === '~' || value.startsWith('~/') || value.startsWith('~\\') ? p.join(home, ...value.slice(2).split(/[/\\]+/).filter(Boolean)) : value;
+    if (p.isAbsolute(expanded)) return expanded;
+  }
+  const primary = p.join(codewhaleHomeDir(p, home, env), 'mcp.json');
+  if (exists && !env.CODEWHALE_HOME?.trim() && !exists(primary)) {
+    const legacy = p.join(home, '.deepseek', 'mcp.json');
+    if (exists(legacy)) return legacy;
+  }
+  return primary;
+}
+
 /** A config file that does not parse, or holds the entry in a form this does not edit. */
 export class ConfigError extends Error {}
 
@@ -656,7 +705,7 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
     client,
     file: configFile(client, input, options),
     format: client === 'codex' ? 'toml' : client === 'continue' ? 'yaml' : client === 'goose' ? 'goose-yaml' : 'json',
-    key: ownVscodeFile ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'goose' ? 'extensions' : 'mcpServers',
+    key: ownVscodeFile || client === 'codewhale' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'goose' ? 'extensions' : 'mcpServers',
     // The project's .mcp.json is shared with Claude Code, which reads plain JSON: no comments there.
     comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'copilot' || client === 'zed',
     trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed',
@@ -1713,6 +1762,12 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `Kimi CLI reads it when a session starts: start kimi (any folder: the server starts in Kimi CLI's work folder); \`kimi mcp list\` lists ${SERVER_NAME}, \`kimi mcp test ${SERVER_NAME}\` tries it, /mcp shows it in a session.`,
         "Kimi CLI draws no MCP Apps views (its terminal, kimi web, editors over ACP), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
       ].join('\n');
+    case 'codewhale':
+      return [
+        "That is Codewhale's MCP file: it applies to every project (Baton is not tied to one). A project .codewhale/mcp.json loads only after workspace trust and /mcp approve <digest>, so Baton writes the user file.",
+        `Codewhale reads it when it starts: start codewhale (any folder: the server starts in the folder Codewhale runs in); /mcp lists the servers, /mcp reload picks up a change in a running session.`,
+        "Codewhale Desktop and codewhale web draw MCP Apps views (ui://), so Baton's gallery should draw there; the terminal answers in text, with the gallery's link.",
+      ].join('\n');
     case 'copilot':
       return [
         'Start copilot (any folder: the server starts in the folder you run it in); `/mcp` lists the servers, `/mcp reload` picks up a change in a running session.',
@@ -1732,7 +1787,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codewhale' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {
@@ -1776,7 +1831,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
     global: run.global,
     ...(run.vscodeFile ? { vscodeFile: run.vscodeFile } : {}),
     ...(run.editor ? { editor: run.editor } : {}),
-    ...((client === 'cline' || client === 'roo' || client === 'kilo') && action === 'remove' ? { exists: hasEntry } : {}),
+    ...((client === 'cline' || client === 'roo' || client === 'kilo') && action === 'remove' ? { exists: hasEntry } : client === 'codewhale' ? { exists: (file: string) => fs.existsSync(file) } : {}),
   });
   const rootFile = client === 'vscode' && run.vscodeFile === 'root';
   // Cline expands ${env:NAME} in a server's command and arguments.
@@ -1813,6 +1868,21 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   try {
     if (fs.existsSync(t.file) && !fs.statSync(t.file).isFile()) throw new ConfigError('not a file.');
     original = readConfig(t.file);
+    // Codewhale reads one map key: `servers` (its own spelling) or the legacy `mcpServers`; a file holding both fails to parse.
+    if (client === 'codewhale' && original !== null) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(original);
+      } catch {
+        throw new ConfigError('is not valid JSON.');
+      }
+      const record = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+      if (!record) throw new ConfigError('must hold a JSON object.');
+      if ('servers' in record && 'mcpServers' in record) {
+        throw new ConfigError('has both "servers" and "mcpServers"; Codewhale reads a file with exactly one of them. Remove one by hand and run this again.');
+      }
+      if ('mcpServers' in record) t.key = 'mcpServers';
+    }
     if (t.format === 'toml') edit = action === 'write' ? planToml(original, t.entry as StdioEntry) : removeToml(original);
     else if (t.format === 'goose-yaml') {
       // Goose's first run (provider, default extensions) looks for config.yaml: a file made here with only this entry could stand in for it.
