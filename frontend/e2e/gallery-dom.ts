@@ -53,13 +53,19 @@ function fakeSource(opts: MountOptions): Source {
   };
   const body = (a: Artifact): Body => ({ content: opts.bodies?.[a.id] ?? `# ${a.name}\n` });
   const source: Source = {
-    async load(q) {
-      log.calls.push(`load:${q}`);
+    async load(q, by = '') {
+      log.calls.push(by ? `load:${q}|${by}` : `load:${q}`);
       if (loadError) throw new Error(loadError);
       const s = structuredClone(current!);
+      const idMatch = (a: Artifact): boolean => !by || [a.author.user, a.author.agent, a.author.machine].some((v) => v.toLowerCase() === by.toLowerCase());
       if (q) {
         s.artifacts = s.artifacts.filter((a) => a.name.includes(q));
         s.inbox = s.inbox.filter((a) => a.name.includes(q));
+      }
+      if (by) {
+        s.artifacts = s.artifacts.filter(idMatch);
+        s.inbox = s.inbox.filter(idMatch);
+        s.inboxTotal = s.inbox.length;
       }
       return s;
     },

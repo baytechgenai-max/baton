@@ -297,7 +297,7 @@ the view to the server, and the plugin denies those by default; set `allowAppToo
 
 The same gallery opens inside the chat as an MCP App (`baton_gallery`): browse and preview artifacts, see who published what from which agent and machine, and pick up handoffs without leaving the conversation.
 
-The hub's own web UI is the same gallery, opened by an invite link: browse and search, read markdown, diffs, CSV, JSON and images, render HTML and SVG in a sandboxed preview, compare an older version with the latest, download anything, create or revoke public links, pick up handoffs as your own name, and follow the space live.
+The hub's own web UI is the same gallery, opened by an invite link: browse and search, filter by a publisher (user, agent or machine), read markdown, diffs, CSV, JSON and images, render HTML and SVG in a sandboxed preview, compare an older version with the latest, download anything, create or revoke public links, pick up handoffs as your own name, and follow the space live.
 
 | Tool | What it does |
 | --- | --- |

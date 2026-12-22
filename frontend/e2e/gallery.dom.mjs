@@ -63,7 +63,7 @@ let page;
 const problems = [];
 
 before(async () => {
-  browser = await chromium.launch({ channel: 'chrome', headless: true });
+  browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-mock-keychain', '--password-store=basic'] });
 });
 after(async () => {
   await browser?.close();
@@ -256,6 +256,53 @@ test('empty states: each names its one way out, and the action works', async () 
   await page.locator('[data-role="artifact-item"]').waitFor();
   assert.equal(await page.locator('[data-role="search"]').inputValue(), '');
   assert.deepEqual(await calls(), ['load:zzz', 'load:']);
+  noProblems();
+});
+
+test('publisher filter: pick a user, agent or machine, combine with search, clear it, and link to it', async () => {
+  const a1 = artifact(1, { name: 'notes/a.md', author: ALICE });
+  const a2 = artifact(2, { name: 'notes/b.md', author: BOB });
+  const a3 = artifact(3, { name: 'plans/c.md', author: { user: 'carol', agent: 'codex', machine: 'carol-win' } });
+  await mount({ snapshot: snapshot({ artifacts: [a3, a2, a1] }) });
+
+  const filter = page.locator('[data-role="filter-by"]');
+  const optionTexts = await filter.locator('option').allTextContents();
+  assert.deepEqual(optionTexts, ['Anyone', 'alice', 'bob', 'carol', 'claude-code', 'codex', 'alice-mbp', 'bob-linux', 'carol-win']);
+  assert.deepEqual(
+    await filter.locator('optgroup').evaluateAll((g) => g.map((x) => x.getAttribute('label'))),
+    ['Users', 'Agents', 'Machines'],
+  );
+  assert.equal(await filter.inputValue(), '');
+
+  // Pick an agent: only its artifacts stay, the route carries it, and the options stay complete.
+  await filter.selectOption('codex');
+  await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 2);
+  assert.deepEqual(await page.locator('[data-role="artifact-item"]').evaluateAll((l) => l.map((x) => x.getAttribute('data-artifact-id'))), ['art_3', 'art_2']);
+  assert.equal(await filter.inputValue(), 'codex');
+  assert.ok((await calls()).includes('load:|codex'), 'the filter is sent with the load');
+  assert.deepEqual((await page.evaluate(() => window.dom.log.routes)).at(-1), { by: 'codex' });
+  assert.deepEqual(await filter.locator('option').allTextContents(), optionTexts, 'picking one keeps the other choices');
+
+  // A search combines with the filter.
+  await page.locator('[data-role="search"]').fill('bob');
+  await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 1);
+  assert.equal(await page.locator('[data-role="artifact-item"]').getAttribute('data-artifact-id'), 'art_2');
+  await page.locator('[data-role="search"]').fill('');
+
+  // A filter that matches nothing names who is missing and clears back to everyone.
+  await mount({ snapshot: snapshot({ artifacts: [a1, a2] }), route: { by: 'nobody' } });
+  const empty = page.locator('[data-role="empty"][data-state="empty"]');
+  await empty.waitFor();
+  assert.match(await empty.textContent(), /^No artifacts from nobody\./);
+  await empty.locator('[data-action="clear-filter"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 2);
+  assert.equal(await page.locator('[data-role="filter-by"]').inputValue(), '');
+  assert.deepEqual((await page.evaluate(() => window.dom.log.routes)).at(-1), {});
+
+  // A linked filter opens already applied.
+  await mount({ snapshot: snapshot({ artifacts: [a3, a2, a1] }), route: { by: 'alice-mbp' } });
+  assert.equal(await page.locator('[data-role="filter-by"]').inputValue(), 'alice-mbp');
+  assert.deepEqual(await page.locator('[data-role="artifact-item"]').evaluateAll((l) => l.map((x) => x.getAttribute('data-artifact-id'))), ['art_1']);
   noProblems();
 });
 
