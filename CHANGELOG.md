@@ -227,6 +227,29 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   so no `--global`; the dsh home must exist. dsh scrubs `*TOKEN*`/`*KEY*`/`*SECRET*`/`*PASSWORD*` and `DSH_*` from a stdio
   server's environment; Baton's server reads its token from `~/.baton/config.json`. Core dsh draws no MCP Apps views (the
   community `dsh-mcp-apps` plugin does); the tools appear as `mcp__baton__baton_*`. dsh was not run with `--write`.
+- Reasonix, both ways: `baton handoff --from-session` also reads Reasonix's sessions. Reasonix
+  (esengine/DeepSeek-Reasonix, studio v2.61.0, commit cd20bb5, MIT, archived 2026-11-12; source read, Reasonix not run)
+  keeps a session as a JSONL transcript of provider messages at `<state root>/projects/<workspace slug>/sessions/<UTC
+  timestamp>-<model>.jsonl` for a repository (the slug is the workspace path with `/`, `\` and `:` as `-`, lowercased
+  and hashed past 255 bytes on Windows), or at `<state root>/sessions/` with no workspace; the home is `$REASONIX_HOME`
+  else `~/.reasonix` (`%APPDATA%\reasonix` on Windows; `$REASONIX_STATE_HOME` moves the state root; `BATON_REASONIX_DIR`
+  replaces the home). A `<file>.meta` sidecar names the session id and `workspace_root`; older workspace-slug
+  sub-folders of `sessions/` and global files naming the checkout are read too, and superseded branches and
+  `subagent-*.jsonl` files are left out. The native event log `<stem>.events.jsonl` (`replace` / `append` records) is
+  replayed when present; a schema 2 log (Reasonix 1.x) falls back to the `.jsonl` checkpoint. Prompts are the person's
+  words with the host's transient blocks stripped (`raw_content`, else `<workspace>`, `<response-language>`,
+  `<execution-policy>`, ...); host snapshots, synthetic turns and mid-turn steers are not prompts. Tools:
+  `edit_file` / `multi_edit` / `write_file` / `move_file` / `delete_range` / `delete_symbol` / `notebook_edit` (files
+  when the call has no `tool_failure`), `bash` (state and `exitCode` from `tool_execution`; a background start is
+  "outcome not recorded by Reasonix"), `todo_write` (the plan), `ask` (a call with no answer is an open question).
+  Published as `<user>/reasonix`. `baton resume --agent reasonix` (or `--to reasonix`; Reasonix sets
+  `REASONIX_AGENT_CHILD=1` in its tool subprocesses) writes the brief to `REASONIX.md` at the top of the repository,
+  loaded with the repository's AGENTS.md and CLAUDE.md when a session starts (`.baton/handoff.md` when you have a
+  `REASONIX.md` of your own), kept out of git. `baton mcp-config --client reasonix [--write|--remove]` edits the
+  project's `.mcp.json` (`"mcpServers"` `{ command, args }`, Claude Code's file too; Reasonix starts a
+  repository-declared server only once approved with `reasonix mcp enable baton`) or, with `--global`, a `[[plugins]]`
+  entry (`name`, `command`, `args`) in the home's `config.toml` ($REASONIX_HOME/config.toml, else ~/.reasonix/config.toml;
+  other plugins and comments kept), which starts by default. Reasonix draws no MCP Apps views.
 - Janus, both ways: `baton handoff --from-session` also reads Janus's sessions. Janus (janus-sh/Janus v0.3.2, commit
   acf2763, MIT; source read, Janus not run) runs the pi engine (`@earendil-works/pi-coding-agent` 1.6.1) with a front
   package naming it `janus` with config folder `.janus`, so its session files are pi's JSONL under Janus's own agent dir:
