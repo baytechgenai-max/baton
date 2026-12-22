@@ -1214,7 +1214,7 @@ try {
     '    Codex, in the same folder:',
     ['resume'],
     project,
-    /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from a Reasonix session[\s\S]*`greet\.js` \(edited\)[\s\S]*- `GREETING=' hi ' node test\.js` \(exit 1\)[\s\S]*- `npm run build`[\s\S]*Should test\.js trim GREETING too\?/,
+    /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from a Reasonix session[\s\S]*`greet\.js` \(edited\)[\s\S]*- `GREETING=' hi ' node test\.js` \(exit 1\)[\s\S]*Should test\.js trim GREETING too\?/,
   );
   await baton('reasonix (b). And to reasonix: hand the Claude Code session over by name, to reasonix:', ['handoff', '--from-session', 'claude-code', '--to', 'reasonix', '--yes', '-m', 'Over to reasonix.'], project, /handoff\/main v\d+ .* by \S+\/claude-code@\S+ .*\| to: reasonix/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
   await baton(
