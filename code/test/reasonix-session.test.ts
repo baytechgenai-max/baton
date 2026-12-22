@@ -30,6 +30,7 @@ import { findSessions, parseSession, pickSession, readSession } from '../src/ses
 import type { SessionRecord } from '../src/session.js';
 import {
   REASONIX_ID,
+  REASONIX_MODEL,
   REASONIX_SECOND_ID,
   at,
   jsonl,
@@ -420,6 +421,26 @@ test('Reasonix discovery: a global session run in a sub-folder of the checkout c
   } finally {
     await rm(clean, { recursive: true, force: true });
   }
+});
+
+test('Reasonix fork and rewind: a forked branch is listed with its parent; a rewind version (superseded, no id) is hidden', async () => {
+  const { env, repo } = await home('fork');
+  const projectDir = reasonixProjectSessionDir(repo, env);
+  const story = reasonixStory(repo);
+  const parent = await writeReasonixSession(projectDir, repo, { id: 'branch-parent', name: reasonixFileName(16), messages: story.slice(0, 4) });
+  // A fork: a new transcript with its own meta and parent_id, not superseded (save.go SaveSession with OriginalPath).
+  const fork = await writeReasonixSession(projectDir, repo, { id: 'branch-fork', name: reasonixFileName(17), messages: story.slice(0, 5) });
+  await writeFile(`${fork}.meta`, JSON.stringify({ id: 'branch-fork', parent_id: 'branch-parent', created_at: '2026-12-20T10:17:00Z', updated_at: '2026-12-20T10:18:00Z', scope: 'project', workspace_root: repo, model: REASONIX_MODEL }));
+  // A rewind version: <timestamp>-version.jsonl whose meta has parent_id and superseded, and no id (versions.go SaveSupersededVersion).
+  const version = await writeReasonixSession(projectDir, repo, { id: 'unused', name: reasonixFileName(18, 'version'), messages: story.slice(0, 3), meta: false });
+  await writeFile(`${version}.meta`, JSON.stringify({ parent_id: 'branch-parent', superseded: true, created_at: '2026-12-20T10:18:00Z', scope: 'project', workspace_root: repo, model: REASONIX_MODEL, turns: 1, preview: 'x' }));
+  const found = await findReasonixSessions(repo, env);
+  assert.deepEqual(found.map((s) => s.file).sort(), [parent, fork].sort());
+  // Passed directly, the version still reads (it is a whole session), and its id is the file stem.
+  const direct = await pickSession([], version, repo, env);
+  assert.equal(direct.agent, 'reasonix');
+  assert.equal(direct.id, reasonixFileName(18, 'version').slice(0, -'.jsonl'.length));
+  assert.equal((await readSession(direct, env)).prompts.length, 1);
 });
 
 test('Reasonix state root: [storage] state in the home\'s config.toml moves sessions; REASONIX_STATE_HOME wins; malformed TOML is ignored', async () => {
