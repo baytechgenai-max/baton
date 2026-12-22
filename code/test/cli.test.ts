@@ -253,8 +253,8 @@ test('share, history and rm', async () => {
 });
 
 test('helpful errors and config snippet', async () => {
-  // Nine independent runs that write nothing: start them together (each is a Node start-up).
-  const [noToken, unknown, badInvite, help, snippet, codex, vscode, badClient, remote] = await Promise.all([
+  // Ten independent runs that write nothing: start them together (each is a Node start-up).
+  const [noToken, unknown, badInvite, help, snippet, codex, vscode, badClient, remote, badFormat] = await Promise.all([
     // A command that needs a space (with no hub, `ls` and `pull` read the repository's handoffs: local-send.test.ts).
     baton('empty.json', ['whoami']),
     baton('alice.json', ['frobnicate']),
@@ -265,6 +265,8 @@ test('helpful errors and config snippet', async () => {
     baton('alice.json', ['mcp-config', '--client', 'vscode']),
     baton('alice.json', ['mcp-config', '--client', 'emacs']),
     baton('alice.json', ['mcp-config', '--remote', 'https://baton.example/mcp', '--agent', 'claude-web']),
+    // DeepSeek Harness has no brief format (its --client is for mcp-config): resume --format must not offer it.
+    baton('alice.json', ['resume', '--format', 'dsh']),
   ]);
   assert.equal(noToken.code, 1);
   assert.ok(noToken.stderr.includes('baton join'), noToken.stderr);
@@ -276,6 +278,11 @@ test('helpful errors and config snippet', async () => {
 
   assert.equal(help.code, 0);
   assert.ok(help.stdout.includes('Usage: baton <command>'));
+  const formatLine = help.stdout.split('\n').find((l) => l.includes('[--format ')) ?? '';
+  assert.ok(formatLine.includes('janus') && formatLine.includes('reasonix') && !formatLine.includes('dsh'), formatLine);
+  assert.equal(badFormat.code, 1);
+  assert.match(badFormat.stderr, /--format must be .*janus or reasonix\./);
+  assert.ok(!badFormat.stderr.includes('dsh'), badFormat.stderr);
 
   const parsed = JSON.parse(snippet.stdout);
   assert.equal(parsed.mcpServers.baton.command, 'node');
