@@ -140,18 +140,6 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   `.amazonq/rules/baton-handoff.md`, read with the rules in `.amazonq/rules` when a session starts at the top of the
   repository, kept out of git. `baton mcp-config --client amazon-q [--write|--remove]` edits
   `~/.aws/amazonq/mcp.json`, `"mcpServers"` `{ command, args }`, plain JSON. Amazon Q draws no MCP Apps views.
-- Freehand, both ways: `baton handoff --from-session` also reads Freehand's sessions (`~/.freehand/sessions/<id>/transcript.json`,
-  `$FREEHAND_HOME` replacing `~/.freehand`, `BATON_FREEHAND_DIR` replacing both; each session's `session.json` names its working folder;
-  source microsoft/FreeHand commit e8dfbed, no release tag yet, Freehand not run): the three transcript shapes (OpenAI Responses, Chat
-  Completions, Anthropic); the one tool is `bash`, commands with the exit code from `tool_bash`'s closing `[exit N, X.Xs]` line, a timeout
-  `[killed after Ns timeout]` as a failure with no code, calls blocked by a hook, with bad arguments or a bad timeout left out, a Freehand
-  error, an interrupted run, an output with no closing line and a call with no result as "outcome not recorded by Freehand"; files from
-  bash commands; no plan (Freehand has no plan tool); questions from the last answer. Published as `<user>/freehand`. `baton resume
-  --agent freehand` (or `--to freehand`, or `FREEHAND_SESSION` in Freehand's bash shells) writes the brief to `AGENTS.md` at the
-  repository's top when the repository has no instruction file of its own (Freehand reads it into the first message of a new session, in
-  a folder you trust), else `.baton/handoff.md`, kept out of git. `baton mcp-config --client freehand [--write|--remove]` edits
-  `~/.freehand/config.json` (`$FREEHAND_HOME/config.json`), `"mcp_servers"` `{ command, args }`, plain JSON, other settings kept.
-  Freehand draws no MCP Apps views.
 - Codebuff, both ways: `baton handoff --from-session` also reads Codebuff's chats (the Freebuff CLI, CodebuffAI/freebuff
   9d361ed, Codebuff not run: `<config dir>/projects/<basename of the folder>/chats/<id>/chat-messages.json`, `~/.config/manicode`
   or an absolute `$FREEBUFF_CONFIG_DIR`, `BATON_CODEBUFF_DIR` replacing both, `recent-projects.json` for folders inside the
@@ -173,6 +161,19 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   repository's `AGENTS.md` when a session starts (`.baton/handoff.md` when you have your own), kept out of git. `baton
   mcp-config --client deepcode [--write|--remove]` edits `~/.deepcode/settings.json`, `"mcpServers"` `{ command, args }`,
   plain JSON. Deep Code CLI draws no MCP Apps views.
+
+- MiMo Code, both ways: `baton handoff --from-session` also reads MiMo Code's sessions (XiaomiMiMo/MiMo-Code, Xiaomi's fork of
+  OpenCode; `mimocode.db` in its data folder: `$XDG_DATA_HOME/mimocode`, macOS `~/Library/Application Support/mimocode`,
+  Windows `%LOCALAPPDATA%\mimocode`, `$MIMOCODE_HOME/data` when that is absolute; `$MIMOCODE_DB` names another file,
+  `BATON_MIMOCODE_DIR` replaces the folder; source v0.1.18, c76be68, MiMo Code not run): OpenCode 1.x's `session` / `message` /
+  `part` tables read by the shared OpenCode reader with its snake_case inputs, the plan from its `task` table (open /
+  in_progress / blocked / done, abandoned dropped; or its older `todo` table), commands with its bash tool's exit code,
+  unanswered `question` calls and a last question. Published as `<user>/mimocode`. `baton resume --agent mimocode` writes
+  the brief to AGENTS.md (or BATON-HANDOFF.md named in mimocode.json "instructions" when the repository has its own
+  AGENTS.md or CLAUDE.md, as for OpenCode), kept out of git. `baton mcp-config --client mimocode [--write|--remove]` edits
+  `mimocode.json` in the project (or the `mimocode.jsonc` / `.mimocode/` file it has); `--global` writes
+  `~/.config/mimocode/mimocode.jsonc` (`$MIMOCODE_HOME/config`), `"mcp"` `{ type: "local", command: [...], enabled: true }` as
+  OpenCode's, comments and trailing commas kept. MiMo Code draws no MCP Apps views.
 - Briefs after a stranger's QA: files a session's successful shell commands wrote (`sed -i`, `perl -i`, `> file`, `tee`, `touch`, `cp` / `mv` targets, `rm`; read from the command line) are listed as "changed by a command", and other uncommitted files in the working tree apart as not traced to the session (`files_untraced`); the preview's heading states the session's own times, as the brief does (not when its file was last written); without `--yes` and without a terminal, the brief is also kept in `.git/baton/review.md` to read; `baton resume` run by a person adds one line saying how to give the AGENTS.md / CLAUDE.md block to the agent.
 - An Agent Skill (`skills/baton/SKILL.md`).
 

@@ -346,6 +346,18 @@
  *   `npx` arguments itself and starts the server in the folder it runs in (`mcp/mcp-client.ts`: no `cwd`). No `ui://`
  *   resource or MCP Apps support in its source: the tools answer in text and the gallery is a link. The agent label is
  *   `deepcode`, the name a handoff `--to deepcode` is addressed to (and `<user>/deepcode` in the roster).
+ * - MiMo Code (XiaomiMiMo/MiMo-Code, Xiaomi's fork of OpenCode), as read in github.com/XiaomiMiMo/MiMo-Code at tag v0.1.18
+ *   (commit c76be68); MiMo Code was not run here. Its config is OpenCode's with MiMo's names: `mimocode.jsonc` or
+ *   `mimocode.json` (also `config.json` for the global one), key `mcp`, entries `{ type: "local", command: [..], enabled }`
+ *   (packages/cli/src/config/mcp.ts `Local`, `config/config.ts` `mcp`); comments and trailing commas allowed (jsonc-parser,
+ *   `config/parse.ts`). Project files: `mimocode.jsonc` / `mimocode.json` in the project folder, and in `.mimocode/` (all
+ *   found from the folder it starts in up to the top of the checkout are merged; `config/paths.ts` `files`, `directories`).
+ *   Global: `mimocode.jsonc` (or `mimocode.json`) in `MIMOCODE_HOME/config` when `MIMOCODE_HOME` is an absolute path,
+ *   else in `$XDG_CONFIG_HOME/mimocode`, else `~/.config/mimocode` (`packages/shared/src/global.ts`, xdg-basedir: the
+ *   config folder is `~/.config` on every platform; only the data folder follows macOS's Library and Windows's LOCALAPPDATA).
+ *   `mimo mcp` checks that a server connects (README). Nothing in its source reads a `ui://` resource: the tools answer
+ *   in text and the gallery is a link. The agent label is `mimocode`, the name a handoff `--to mimocode` is addressed to
+ *   (and `<user>/mimocode` in the roster).
  *
  * The desktop apps (Claude Desktop, VS Code, Cursor) get this Node by its absolute path, since an
  * app started from the Dock or Start menu may not see the shell's PATH; the terminal agents get
@@ -357,7 +369,7 @@ import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goo
 import { planVibeConfig, removeVibeConfig, VibeTomlError } from './vibe-toml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -386,9 +398,10 @@ export const CLIENT_NAMES: Record<Client, string> = {
   vibe: 'Mistral Vibe',
   'amazon-q': 'Amazon Q Developer CLI',
   deepcode: 'Deep Code CLI',
+  mimocode: 'MiMo Code',
 };
 /** Clients with a second, user-wide file (`--global`). */
-export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue'];
+export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue', 'mimocode'];
 /** Desktop apps that may start a server without the shell's PATH: they get an absolute Node (OpenCode as Cursor). */
 const GUI_CLIENTS: readonly Client[] = ['claude-desktop', 'vscode', 'cursor', 'opencode', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose'];
 /** Platforms Claude Desktop runs on (Linux as a beta). */
@@ -637,13 +650,13 @@ export function clineShownFile(platform: NodeJS.Platform): string {
 }
 
 /** The entry a client gets: the same server and `--agent` the printed snippet has. */
-export function entryFor(client: 'opencode' | 'kilo', input: ConnectInput): OpenCodeEntry;
-export function entryFor(client: Exclude<Client, 'opencode' | 'kilo'>, input: ConnectInput): StdioEntry;
+export function entryFor(client: 'opencode' | 'kilo' | 'mimocode', input: ConnectInput): OpenCodeEntry;
+export function entryFor(client: Exclude<Client, 'opencode' | 'kilo' | 'mimocode'>, input: ConnectInput): StdioEntry;
 export function entryFor(client: Client, input: ConnectInput): StdioEntry | OpenCodeEntry;
 export function entryFor(client: Client, input: ConnectInput): StdioEntry | OpenCodeEntry {
   const command = GUI_CLIENTS.includes(client) ? input.nodeAbsolute : input.node;
   const args = [input.mcp, '--agent', input.agent];
-  if (client === 'opencode' || client === 'kilo') return { type: 'local', command: [command, ...args], enabled: true };
+  if (client === 'opencode' || client === 'kilo' || client === 'mimocode') return { type: 'local', command: [command, ...args], enabled: true };
   if (client === 'copilot') return { type: 'local', command, args, tools: ['*'] };
   // Crush expands $, backquotes and backslashes in both: they are written so they come out as they are.
   if (client === 'crush') return { type: 'stdio', command: crushLiteral(command), args: args.map(crushLiteral) };
@@ -731,6 +744,8 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'deepcode':
       // One file for every project (Deep Code CLI's user settings): --global is not taken.
       return p.join(deepCodeConfigDir(p, home, env), 'settings.json');
+    case 'mimocode':
+      return mimocodeFile(p, options.global ? mimocodeConfigDir(p, home, env) : input.project, options.global === true, options.exists);
   }
 }
 
@@ -856,6 +871,28 @@ export function deepCodeConfigDir(p: path.PlatformPath, home: string, env: Recor
   return env.BATON_DEEPCODE_DIR ? env.BATON_DEEPCODE_DIR : p.join(home, '.deepcode');
 }
 
+/**
+ * MiMo Code's global config folder (`packages/shared/src/global.ts` `resolveMimocodeHome`): `$MIMOCODE_HOME/config` when
+ * `MIMOCODE_HOME` is an absolute path (MiMo Code refuses a relative one), else `$XDG_CONFIG_HOME/mimocode`, else
+ * `~/.config/mimocode` on every platform (xdg-basedir's xdgConfig).
+ */
+export function mimocodeConfigDir(p: path.PlatformPath, home: string, env: Record<string, string | undefined>): string {
+  const root = env.MIMOCODE_HOME;
+  if (root && p.isAbsolute(root)) return p.join(root, 'config');
+  return p.join(env.XDG_CONFIG_HOME || p.join(home, '.config'), 'mimocode');
+}
+
+/**
+ * The file Baton edits for MiMo Code: in a project folder the first that exists of `mimocode.json`, `mimocode.jsonc`,
+ * `.mimocode/mimocode.json` and `.mimocode/mimocode.jsonc`, else `mimocode.json`; the global folder's the first that
+ * exists of `mimocode.jsonc` and `mimocode.json`, else `mimocode.jsonc` (MiMo Code reads and merges all of them;
+ * `config/config.ts` `loadGlobal`, `config/paths.ts`).
+ */
+export function mimocodeFile(p: path.PlatformPath, folder: string, global: boolean, exists: (file: string) => boolean = isFile): string {
+  const names = global ? ['mimocode.jsonc', 'mimocode.json'] : ['mimocode.json', 'mimocode.jsonc', '.mimocode/mimocode.json', '.mimocode/mimocode.jsonc'];
+  return names.map((n) => p.join(folder, ...n.split('/'))).find((file) => exists(file)) ?? p.join(folder, names[0]!);
+}
+
 /** A config file that does not parse, or holds the entry in a form this does not edit. */
 export class ConfigError extends Error {}
 
@@ -881,10 +918,10 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
     client,
     file: configFile(client, input, options),
     format: client === 'codex' || client === 'open-interpreter' ? 'toml' : client === 'vibe' ? 'vibe-toml' : client === 'continue' ? 'yaml' : client === 'goose' ? 'goose-yaml' : 'json',
-    key: ownVscodeFile || client === 'codewhale' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'goose' ? 'extensions' : client === 'freehand' || client === 'vibe' ? 'mcp_servers' : 'mcpServers',
+    key: ownVscodeFile || client === 'codewhale' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' || client === 'mimocode' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'goose' ? 'extensions' : client === 'freehand' || client === 'vibe' ? 'mcp_servers' : 'mcpServers',
     // The project's .mcp.json is shared with Claude Code, which reads plain JSON: no comments there.
-    comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'copilot' || client === 'zed',
-    trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed',
+    comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'mimocode' || client === 'copilot' || client === 'zed',
+    trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed' || client === 'mimocode',
     entry: entryFor(client, input),
     ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : client === 'forge' ? { keep: FORGE_KEEP } : client === 'openhands' ? { keep: OPENHANDS_KEEP } : {}),
   };
@@ -1992,6 +2029,14 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `Deep Code CLI reads it when it starts: start deepcode in any folder (the server starts in the folder deepcode runs in); /mcp lists ${SERVER_NAME} and its tools.`,
         "Deep Code CLI draws no MCP Apps views, so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
       ].join('\n');
+    case 'mimocode':
+      return [
+        global
+          ? "That is MiMo Code's global config file (MIMOCODE_HOME/config when MIMOCODE_HOME is set, else ~/.config/mimocode): it applies to every project (Baton is not tied to one)."
+          : `That is MiMo Code's project config file, read when ${input.project} is the folder MiMo Code starts in (and merged with any mimocode.jsonc / mimocode.json up the tree and in .mimocode/).`,
+        `MiMo Code reads it when it starts: start mimo (or restart it) in this folder; \`mimo mcp\` checks that ${SERVER_NAME} connects, and /mcp shows it in a session.`,
+        "MiMo Code's terminal draws no MCP Apps views, so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
+      ].join('\n');
     case 'copilot':
       return [
         'Start copilot (any folder: the server starts in the folder you run it in); `/mcp` lists the servers, `/mcp reload` picks up a change in a running session.',
@@ -2011,7 +2056,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {

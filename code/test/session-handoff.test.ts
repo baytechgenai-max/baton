@@ -31,6 +31,7 @@ import { VIBE_ID, vibeLegacyStory, vibeUnifiedStory, writeVibeLegacy, writeVibeU
 import { amazonqStoryState, writeAmazonQDb } from './amazonq-fixtures.js';
 import { CODEBUFF_ID, codebuffStory, writeCodebuffChat } from './codebuff-fixtures.js';
 import { DEEPCODE_ID, deepCodeStory, writeDeepCodeSession } from './deepcode-fixtures.js';
+import { MIMOCODE_ID, mimoSql, mimoStory, writeMimoDb } from './mimocode-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -56,7 +57,7 @@ const clients: Client[] = [];
 function homeEnv(home: string, user: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'FORGE_CONFIG', 'INTERPRETER_HOME', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'OPENHANDS_CONVERSATIONS_DIR', 'OPENHANDS_PERSISTENCE_DIR', 'OH_CONVERSATIONS_PATH', 'OH_CANVAS_SAFE_STATE_DIR', 'VIBE_HOME', 'FREEBUFF_CONFIG_DIR', 'NEXT_PUBLIC_CB_ENVIRONMENT', 'FREEHAND_HOME', 'FREEHAND_SESSION'].includes(k)) env[k] = v;
+    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'FORGE_CONFIG', 'INTERPRETER_HOME', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'OPENHANDS_CONVERSATIONS_DIR', 'OPENHANDS_PERSISTENCE_DIR', 'OH_CONVERSATIONS_PATH', 'OH_CANVAS_SAFE_STATE_DIR', 'VIBE_HOME', 'FREEBUFF_CONFIG_DIR', 'NEXT_PUBLIC_CB_ENVIRONMENT', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'MIMOCODE_HOME', 'MIMOCODE_DB', 'MIMOCODE'].includes(k)) env[k] = v;
   }
   return {
     ...env,
@@ -91,6 +92,8 @@ function homeEnv(home: string, user: string): Record<string, string> {
     BATON_CODEBUFF_DIR: path.join(home, 'codebuff-store'),
     // Deep Code CLI's folder (projects, settings.json): never the real ~/.deepcode.
     BATON_DEEPCODE_DIR: path.join(home, '.deepcode'),
+    // MiMo Code's data folder (mimocode.db): never the real ~/.local/share/mimocode or ~/Library/Application Support/mimocode.
+    BATON_MIMOCODE_DIR: path.join(home, 'mimocode-data'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: user,
     GIT_AUTHOR_EMAIL: `${user}@example.invalid`,
@@ -1536,4 +1539,52 @@ test('Deep Code CLI on one machine, no hub: its session handed to Codex as dana/
   const next = await baton(dana, 'dana', ['--user', 'dana', '--machine', 'd1', 'handoff', '--from-session', 'deepcode', '--yes', '--json'], repo);
   assert.equal(next.code, 0, next.stderr);
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('.deepcode')), next.stdout);
+});
+
+test('MiMo Code on one machine, no hub: its session handed to Codex as kim/mimocode with its task plan and exit codes, and a Claude Code session handed to MiMo Code as BATON-HANDOFF.md named in mimocode.json "instructions", beside the repository\'s own AGENTS.md', async () => {
+  const kim = path.join(dir, 'home-kim-mimo');
+  await mkdir(kim, { recursive: true });
+  const repo = await clone(kim, 'kim', 'app-mimo');
+  // MiMo Code's session where it keeps it: mimocode.db in its data folder (BATON_MIMOCODE_DIR is this person's temp folder).
+  const db = await writeMimoDb(path.join(kim, 'mimocode-data'), mimoSql(mimoStory(repo)));
+  assert.ok(db, 'no SQLite writer here');
+
+  const sent = await baton(kim, 'kim', ['--user', 'kim', '--machine', 'k1', 'handoff', '--from-session', 'mimocode', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your MiMo Code session ses_8f3a \(2026-12-21 09:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /- `npm test` \(exit 1\)/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by MiMo Code\):\*\*\n\n- `npm run e2e`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by kim\/mimocode@k1 .*\| to: codex/);
+  const codex = await baton(kim, 'kim', ['--user', 'kim', '--machine', 'k1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as kim\/codex@k1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a MiMo Code session/);
+  assert.match(codex.stdout, /Read PORT in src\/server\.js/);
+  assert.match(codex.stdout, /Wait on the API review/);
+  assert.match(codex.stdout, /- Do you want the old --port flag kept as a fallback\?/);
+  for (const leak of [...LEAKS, 'LEAK-SIDECHAIN']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+  assert.ok(codex.stdout.includes(MIMOCODE_ID.slice(0, 4)), 'the session id is named');
+
+  // And to MiMo Code: a Claude Code session, beside the repository's own AGENTS.md (which MiMo Code reads too).
+  await writeClaude(path.join(kim, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  const toMimo = await baton(kim, 'kim', ['--user', 'kim', '--machine', 'k1', 'handoff', '--from-session', 'claude-code', '--to', 'mimocode', '--yes', '-m', 'Over to MiMo Code.'], repo);
+  assert.equal(toMimo.code, 0, toMimo.stderr);
+  assert.match(toMimo.stdout, /handoff\/main v2 .* by kim\/claude-code@k1 .*\| to: mimocode/);
+  const before = git(kim, 'kim', repo, 'status', '--porcelain');
+  const picked = await baton(kim, 'kim', ['--user', 'kim', '--machine', 'k1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as kim\/mimocode@k1/);
+  assert.match(picked.stdout, /Brief written to BATON-HANDOFF\.md for MiMo Code; listed in \.git\/info\/exclude, so never committed or handed on\. This repository's own AGENTS\.md is left as it is \(a new AGENTS\.md would be read in its place\); BATON-HANDOFF\.md is added to "instructions" in mimocode\.json, so MiMo Code reads it too/);
+  assert.match(picked.stdout, /Next: start MiMo Code \(mimo\) in this folder/);
+  const md = await readFile(path.join(repo, 'BATON-HANDOFF.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for MiMo Code\n/);
+  assert.match(md, /Handoff note from kim\/claude-code@k1:\n\n> Over to MiMo Code\./);
+  assert.deepEqual(JSON.parse(await readFile(path.join(repo, 'mimocode.json'), 'utf8')), { $schema: 'https://mimo.xiaomi.com/mimocode/config.json', instructions: ['BATON-HANDOFF.md'] });
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  assert.equal(git(kim, 'kim', repo, 'status', '--porcelain'), before, 'the brief and config are not changes git sees');
+  // The brief never travels: the next handoff's code state does not carry it.
+  const next = await baton(kim, 'kim', ['--user', 'kim', '--machine', 'k1', 'handoff', '--from-session', 'mimocode', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('mimocode') || f.includes('BATON-HANDOFF')), next.stdout);
 });

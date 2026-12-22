@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
  * run inside Claude Code or Codex as often as in CI; the children they start must not take that
  * agent's name, so the variables are cleared here, once, for every test that starts a program.
  */
-export const AGENT_ENV = ['CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'] as const;
+export const AGENT_ENV = ['CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'MIMOCODE'] as const;
 for (const name of AGENT_ENV) delete process.env[name];
 
 export function programArgs(name: 'cli' | 'mcp'): string[] {

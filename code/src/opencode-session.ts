@@ -61,11 +61,22 @@ import type { FileChange, PlanStep, SessionFile, SessionRecord } from './session
  * closes its output with a `<shell_metadata>` block where OpenCode writes `<bash_metadata>`. So it is read by
  * the same code with a {@link KILO_FLAVOR}: data folder `kilo`, `kilo*.db`, `$KILO_DB`, and `$BATON_KILO_DIR`
  * (ours) for the folder; the sessions are labelled `kilo`.
+ *
+ * MiMo Code (XiaomiMiMo/MiMo-Code, Xiaomi's OpenCode fork) keeps its sessions in the same 1.x tables (`session`,
+ * `message`, `part`) in `mimocode.db`: `$MIMOCODE_HOME/data` when `MIMOCODE_HOME` is an absolute path, else
+ * `$XDG_DATA_HOME/mimocode` (xdg-basedir: on macOS `~/Library/Application Support/mimocode`, on Windows
+ * `%LOCALAPPDATA%\mimocode`, elsewhere `~/.local/share/mimocode`); `$MIMOCODE_DB` names another file (relative to
+ * the data folder) and `$BATON_MIMOCODE_DIR` (ours) replaces the folder. Its tools differ from OpenCode's in their
+ * input keys (snake_case: `file_path`, `old_string`, `new_string`, `patch_text`) and it has no `todowrite`: the plan
+ * is the session's work items in the `task` table (`summary`, `status`: open / in_progress / blocked / done /
+ * abandoned) or, when there are none, its older `todo` table (`content`, `status`). Read in XiaomiMiMo/MiMo-Code
+ * v0.1.18 (c76be68): `packages/cli/src/storage/db.ts`, `session/session.sql.ts`, `task/task.sql.ts`, `tool/*.ts`,
+ * `packages/shared/src/global.ts`; the sessions are labelled `mimocode`.
  */
 
 /** Whose store this is: OpenCode's, or Kilo Code 7's (a fork keeping its sessions in the same shapes). */
 export interface OpenCodeFlavor {
-  agent: 'opencode' | 'kilo';
+  agent: 'opencode' | 'kilo' | 'mimocode';
   label: string;
   /** The folder under the XDG data folder. */
   dir: string;
@@ -78,6 +89,7 @@ export interface OpenCodeFlavor {
 
 export const OPENCODE_FLAVOR: OpenCodeFlavor = { agent: 'opencode', label: 'OpenCode', dir: 'opencode', ourEnv: 'BATON_OPENCODE_DIR', dbPattern: /^opencode.*\.db$/, dbEnv: 'OPENCODE_DB' };
 export const KILO_FLAVOR: OpenCodeFlavor = { agent: 'kilo', label: 'Kilo Code', dir: 'kilo', ourEnv: 'BATON_KILO_DIR', dbPattern: /^kilo.*\.db$/, dbEnv: 'KILO_DB' };
+export const MIMOCODE_FLAVOR: OpenCodeFlavor = { agent: 'mimocode', label: 'MiMo Code', dir: 'mimocode', ourEnv: 'BATON_MIMOCODE_DIR', dbPattern: /^mimocode.*\.db$/, dbEnv: 'MIMOCODE_DB' };
 
 const EDIT = new Set(['edit', 'write', 'multiedit', 'apply_patch', 'patch']);
 const RUN = new Set(['bash', 'shell']);
@@ -126,10 +138,13 @@ export class OpenCodeSession {
   private lastAssistantText = '';
   /** 1.x: the next assistant message holds a command the person ran (`!ls`), not the agent. */
   private personRan = false;
+  /** MiMo Code's tools take snake_case inputs (`file_path`, `old_string`, `patch_text`) and mark new files in its diff. */
+  private readonly mimo: boolean;
 
   constructor(cwd?: string, agent: OpenCodeFlavor['agent'] = 'opencode') {
     this.rec = emptyRecord(agent);
     if (cwd) this.rec.cwd = cwd;
+    this.mimo = agent === 'mimocode';
   }
 
   /** The session's own row or file: id, folder, when it started. */
@@ -257,7 +272,8 @@ export class OpenCodeSession {
     if (t.name === 'apply_patch' || t.name === 'patch') {
       const files = arr(t.meta.files).map(obj);
       if (files.length === 0) {
-        for (const f of patchFiles(typeof t.input.patchText === 'string' ? t.input.patchText : '')) this.file(f.path, f.change);
+        const text = typeof t.input.patchText === 'string' ? t.input.patchText : typeof t.input.patch_text === 'string' ? t.input.patch_text : '';
+        for (const f of patchFiles(text)) this.file(f.path, f.change);
         return;
       }
       for (const f of files) {
@@ -271,13 +287,19 @@ export class OpenCodeSession {
       }
       return;
     }
-    const p = str(t.input.filePath) ?? str(t.input.path);
+    const p = str(t.input.filePath) ?? str(t.input.path) ?? str(t.input.file_path);
     if (!p) return;
     const diff = arr(t.meta.files).map(obj)[0];
     let created = diff?.status === 'added';
     if (t.name === 'write') created ||= t.meta.exists === false || /^Created file\b/.test(t.text);
     // 1.x: an edit with an empty oldString on a file that was empty or missing writes a new one.
-    if (t.name === 'edit' && t.input.oldString === '' && obj(t.meta.filediff).before === '') created = true;
+    // MiMo Code: old_string, and its filediff keeps no `before`; a patch from an empty file starts at -0,0.
+    const old = t.input.oldString ?? t.input.old_string;
+    if (t.name === 'edit' && old === '') {
+      const filediff = obj(t.meta.filediff);
+      const patch = typeof filediff.patch === 'string' ? filediff.patch : typeof t.meta.diff === 'string' ? t.meta.diff : '';
+      if (filediff.before === '' || (this.mimo && /^@@ -0,0 \+/.test(patch.split('\n').find((l) => l.startsWith('@@ ')) ?? ''))) created = true;
+    }
     this.file(p, created ? 'created' : 'edited');
   }
 
@@ -325,7 +347,26 @@ export class OpenCodeSession {
 export function opencodeDir(env: NodeJS.ProcessEnv = process.env, flavor: OpenCodeFlavor = OPENCODE_FLAVOR): string {
   const ours = env[flavor.ourEnv];
   if (ours) return ours;
+  if (flavor.agent === 'mimocode') return mimocodeDataDir(env);
   return path.join(env.XDG_DATA_HOME || path.join(env.HOME || os.homedir(), '.local', 'share'), flavor.dir);
+}
+
+/**
+ * MiMo Code's data folder (XiaomiMiMo/MiMo-Code v0.1.18 `packages/shared/src/global.ts` `resolveMimocodeHome`, on
+ * xdg-basedir 5.1.0): `$BATON_MIMOCODE_DIR` (ours), else `$MIMOCODE_HOME/data` when `MIMOCODE_HOME` is an absolute
+ * path (MiMo Code refuses a relative one), else `mimocode` in `$XDG_DATA_HOME`, else the platform's XDG data folder
+ * (`~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, `~/.local/share` elsewhere).
+ */
+export function mimocodeDataDir(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string {
+  if (env.BATON_MIMOCODE_DIR) return env.BATON_MIMOCODE_DIR;
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const home = env.HOME || (platform === 'win32' ? env.USERPROFILE : undefined) || os.homedir();
+  const root = env.MIMOCODE_HOME;
+  if (root && p.isAbsolute(root)) return p.join(root, 'data');
+  if (env.XDG_DATA_HOME) return p.join(env.XDG_DATA_HOME, 'mimocode');
+  if (platform === 'darwin') return p.join(home, 'Library', 'Application Support', 'mimocode');
+  if (platform === 'win32') return p.join(env.LOCALAPPDATA || p.join(home, 'AppData', 'Local'), 'mimocode');
+  return p.join(home, '.local', 'share', 'mimocode');
 }
 
 /** The SQLite files that may hold sessions: `opencode*.db` (Kilo: `kilo*.db`) in the data folder, and `$OPENCODE_DB` (`$KILO_DB`). */
@@ -465,16 +506,91 @@ async function readDbSession(parser: OpenCodeSession, db: string, id: string, en
   }
 }
 
-/** Read one OpenCode session (a `.json` file of 1.x, or a row in `opencode*.db`). */
+/**
+ * MiMo Code's plan for one session, from its database: the `task` table's work items (ordered as MiMo Code's own
+ * session todo route lists them: by creation, unarchived; `abandoned` dropped like a cancelled to-do), else its older
+ * `todo` table (`position` order; `cancelled` dropped). Undefined when neither table is there or both are empty.
+ */
+async function mimocodePlan(db: string, id: string, tables: Set<string>, env: NodeJS.ProcessEnv): Promise<{ plan: PlanStep[]; tool: string } | undefined> {
+  if (tables.has('task')) {
+    // A database from before cleanup_after is still read (as MiMo Code migrates it on opening; here the column may be gone).
+    const rows = await sqliteQuery(db, 'SELECT summary, status FROM task WHERE session_id = ? AND (cleanup_after IS NULL OR cleanup_after > ?) ORDER BY created_at, id', [id, Date.now()], env).catch(() =>
+      sqliteQuery(db, 'SELECT summary, status FROM task WHERE session_id = ? ORDER BY created_at, id', [id], env),
+    );
+    const plan = rows.flatMap((r): PlanStep[] => {
+      const step = str(r.summary);
+      const status = r.status === 'in_progress' ? 'in_progress' : r.status === 'done' ? 'completed' : r.status === 'abandoned' ? undefined : 'pending';
+      return step && status ? [{ step, status }] : [];
+    });
+    if (plan.length) return { plan, tool: 'task' };
+  }
+  if (tables.has('todo')) {
+    const rows = await sqliteQuery(db, 'SELECT content, status FROM todo WHERE session_id = ? ORDER BY position', [id], env).catch(() => [] as Row[]);
+    const plan = rows.flatMap((r): PlanStep[] => {
+      const step = str(r.content);
+      const status = r.status === 'cancelled' ? undefined : stepStatus(r.status);
+      return step && status ? [{ step, status }] : [];
+    });
+    if (plan.length) return { plan, tool: 'todo' };
+  }
+  return undefined;
+}
+
+/** Read one OpenCode session (a `.json` file of 1.x, a row in `opencode*.db`, Kilo Code's `kilo*.db` or MiMo Code's `mimocode*.db`). */
 export async function readOpenCodeSession(session: SessionFile, env: NodeJS.ProcessEnv = process.env): Promise<SessionRecord> {
-  const parser = new OpenCodeSession(session.cwd, session.agent === 'kilo' ? 'kilo' : 'opencode');
+  const flavor = session.agent === 'kilo' ? KILO_FLAVOR : session.agent === 'mimocode' ? MIMOCODE_FLAVOR : OPENCODE_FLAVOR;
+  const parser = new OpenCodeSession(session.cwd, flavor.agent);
   if (session.file.endsWith('.json')) await readJsonSession(parser, session.file, session.id);
   else await readDbSession(parser, session.file, session.id, env);
   const rec = parser.finish();
   rec.id ||= session.id;
+  if (flavor.agent === 'mimocode' && rec.plan.length === 0 && !session.file.endsWith('.json')) {
+    const tables = await sqliteTables(session.file, env).catch(() => new Set<string>());
+    const fromDb = await mimocodePlan(session.file, session.id, tables, env).catch(() => undefined);
+    if (fromDb) {
+      rec.plan = fromDb.plan;
+      rec.planTool = fromDb.tool;
+    }
+  }
   // With no message times at all, the session ran at least until it was last written.
   if (rec.end === undefined && session.modified > 0) rec.end = session.modified;
   return rec;
+}
+
+/**
+ * Whether a file is MiMo Code's database (`mimocode.db` or `mimocode-<channel>.db`: a SQLite file with a `session` table),
+ * for `--from-session <path to mimocode.db>`.
+ */
+export async function mimocodeDatabaseFile(file: string): Promise<boolean> {
+  if (!/^mimocode.*\.db$/.test(path.basename(file))) return false;
+  let handle: fs.FileHandle | undefined;
+  try {
+    handle = await fs.open(file, 'r');
+    const buf = Buffer.alloc(16);
+    await handle.read(buf, 0, 16, 0);
+    if (!buf.toString('latin1').startsWith('SQLite format 3')) return false;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close();
+  }
+  try {
+    return (await sqliteTables(file, process.env)).has('session');
+  } catch {
+    return false;
+  }
+}
+
+/** The newest top-level session of a `mimocode*.db` given by path. */
+export async function newestMimocodeInDb(file: string, env: NodeJS.ProcessEnv = process.env): Promise<SessionFile | undefined> {
+  const tables = await sqliteTables(file, env);
+  if (!tables.has('session')) return undefined;
+  const rows = await sqliteQuery(file, 'SELECT id, directory, time_created, time_updated FROM session WHERE parent_id IS NULL ORDER BY time_updated DESC, time_created DESC LIMIT 1', [], env);
+  const r = rows[0];
+  const id = str(r?.id);
+  const cwd = str(r?.directory);
+  if (!r || !id || !cwd) return undefined;
+  return { agent: 'mimocode', id, file, modified: num(r.time_updated) ?? num(r.time_created) ?? 0, cwd };
 }
 
 /**

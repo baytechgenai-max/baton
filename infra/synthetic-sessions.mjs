@@ -1,6 +1,6 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter and Deep Code CLI ones further down), written where those agents keep them (under a
+// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter, Deep Code CLI and MiMo Code ones further down), written where those agents keep them (under a
 // sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
 // BATON_CLINE_DIR, BATON_ROO_DIR and BATON_KILO_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
 // opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts, aider-fixtures.ts and roo-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
@@ -1231,5 +1231,67 @@ export async function writeDeepCodeSession(deepcodeDir, cwd) {
   const file = path.join(folder, `${id}.jsonl`);
   await writeFile(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
   await writeFile(path.join(folder, 'sessions-index.json'), JSON.stringify({ version: 1, entries: [{ id, summary: 'GREETING in greet.js', status: 'completed', createTime: new Date(t).toISOString(), updateTime: new Date(t).toISOString() }], originalPath: cwd }, undefined, 2));
+}
+
+/**
+ * A short MiMo Code session (XiaomiMiMo/MiMo-Code, an OpenCode fork) under `dataDir` (BATON_MIMOCODE_DIR here, standing
+ * in for ~/.local/share/mimocode, macOS ~/Library/Application Support/mimocode; MiMo Code keeps `mimocode.db` there, with
+ * OpenCode 1.x's session / message / part tables and its own task table), as MiMo Code v0.1.18 writes it (see
+ * code/test/mimocode-fixtures.ts): a task list (its `task` tool's work items), an edit of greet.js in its snake_case
+ * input, two runs of test.js (one fails with exit 1), a run still going at the end (not recorded), and a question in
+ * the last message. Undefined when no SQLite writer is here.
+ */
+export async function writeMimoCodeSession(dataDir, cwd) {
+  const write = sqliteWriter();
+  if (!write) return undefined;
+  const id = '3c6e9a21-7b4d-4f08-a5e2-9d1c0b8f7e63';
+  const start = Date.now() - 15 * 60_000;
+  let n = 0;
+  const parts = [];
+  let t = start;
+  const at = () => (t += 1000);
+  const part = (mid, p) => parts.push({ id: `prt_${String(++n).padStart(4, '0')}`, message_id: mid, session_id: id, ...p });
+  const tool = (mid, tool, input, { output = '', metadata = {}, status = 'completed', title = tool } = {}) => {
+    const s0 = at();
+    part(mid, { type: 'tool', callID: `call_${n}`, tool, state: { status, input, output, title, metadata, time: { start: s0, end: s0 + 50 } } });
+  };
+  const userMid = 'msg_mimo_0001';
+  const a1 = 'msg_mimo_0002';
+  const a2 = 'msg_mimo_0003';
+  const a3 = 'msg_mimo_0004';
+  part(userMid, { type: 'text', text: 'Make greet() ignore spaces around GREETING.' });
+  part(a1, { type: 'text', text: 'Starting on greet.js.' });
+  tool(a1, 'task', { operation: { action: 'create', summary: 'trim GREETING in greet.js' } }, { output: 'Created T1 (open): trim GREETING in greet.js', metadata: { id: 'T1', status: 'open' } });
+  tool(a1, 'task', { operation: { action: 'done', id: 'T1' } }, { output: 'done → done', metadata: { id: 'T1', status: 'done' } });
+  tool(a1, 'task', { operation: { action: 'start', id: 'T2' } }, { output: 'start → in_progress', metadata: { id: 'T2', status: 'in_progress' } });
+  tool(a1, 'edit', { file_path: path.join(cwd, 'greet.js'), old_string: 'process.env.GREETING', new_string: 'process.env.GREETING?.trim()' }, { output: 'Edit applied successfully.', metadata: { diff: '@@ -1 +1 @@\n-process.env.GREETING\n+process.env.GREETING?.trim()', filediff: { file: path.join(cwd, 'greet.js'), patch: '@@ -1 +1 @@\n-process.env.GREETING\n+process.env.GREETING?.trim()', additions: 1, deletions: 1 }, diagnostics: {} } });
+  tool(a2, 'bash', { command: 'GREETING=hi node test.js', description: 'run test.js' }, { output: 'ok', metadata: { exit: 0, output: 'ok', description: 'run test.js', truncated: false } });
+  tool(a2, 'bash', { command: "GREETING=' hi ' node test.js", description: 'run test.js with spaces' }, { output: 'expected hi', metadata: { exit: 1, output: 'expected hi', description: 'run test.js with spaces', truncated: false } });
+  tool(a3, 'bash', { command: 'npm run e2e', description: 'e2e' }, { status: 'running', output: undefined, title: 'e2e', metadata: {} });
+  part(a3, { type: 'text', text: 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?' });
+  const messages = [
+    { id: userMid, role: 'user', time: { created: start }, agent: 'build' },
+    { id: a1, role: 'assistant', time: { created: start + 1000, completed: start + 3000 }, agent: 'build', modelID: 'mimo-v2', providerID: 'mimo' },
+    { id: a2, role: 'assistant', time: { created: start + 4000, completed: start + 5000 }, agent: 'build', modelID: 'mimo-v2', providerID: 'mimo' },
+    { id: a3, role: 'assistant', time: { created: start + 6000, completed: start + 7000 }, agent: 'build', modelID: 'mimo-v2', providerID: 'mimo' },
+  ];
+  const q = (v) => (v === null || v === undefined ? 'NULL' : typeof v === 'number' ? String(v) : `'${String(v).replaceAll("'", "''")}'`);
+  const json = (v) => q(JSON.stringify(v));
+  await mkdir(dataDir, { recursive: true });
+  const file = path.join(dataDir, 'mimocode.db');
+  write(
+    file,
+    [
+      'CREATE TABLE session (id text PRIMARY KEY, project_id text NOT NULL, workspace_id text, parent_id text, slug text NOT NULL, directory text NOT NULL, title text NOT NULL, version text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);',
+      'CREATE TABLE message (id text PRIMARY KEY, session_id text NOT NULL, agent_id text NOT NULL DEFAULT \'main\', time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);',
+      'CREATE TABLE part (id text PRIMARY KEY, message_id text NOT NULL, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);',
+      'CREATE TABLE task (id text NOT NULL, session_id text NOT NULL, parent_task_id text, status text NOT NULL, summary text NOT NULL, owner text, created_at integer NOT NULL, last_event_at integer NOT NULL, ended_at integer, cleanup_after integer, PRIMARY KEY (session_id, id));',
+      `INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated) VALUES (${q(id)}, 'p1', 'brave-otter', ${q(cwd)}, 'GREETING in greet.js', '0.1.18', ${start}, ${t});`,
+      ...messages.map((m) => `INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (${q(m.id)}, ${q(id)}, ${m.time.created}, ${m.time.updated ?? m.time.created}, ${json({ role: m.role, agent: m.agent, time: m.time, ...(m.modelID ? { modelID: m.modelID, providerID: m.providerID } : {}) })});`),
+      ...parts.map((p, i) => `INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (${q(p.id)}, ${q(p.message_id)}, ${q(id)}, ${start + i}, ${start + i}, ${json(Object.fromEntries(Object.entries(p).filter(([k]) => !['id', 'message_id', 'session_id'].includes(k))))});`),
+      `INSERT INTO task (id, session_id, status, summary, created_at, last_event_at, ended_at) VALUES ('T1', ${q(id)}, 'done', 'trim GREETING in greet.js', ${start + 1000}, ${start + 2000}, ${start + 2000});`,
+      `INSERT INTO task (id, session_id, status, summary, created_at, last_event_at) VALUES ('T2', ${q(id)}, 'in_progress', 'make test.js pass with spaces', ${start + 3000}, ${start + 4000});`,
+    ].join('\n'),
+  );
   return file;
 }

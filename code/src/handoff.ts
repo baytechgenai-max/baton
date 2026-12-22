@@ -328,11 +328,13 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * shell_environment.rs`, tag `rust-v0.0.71`), so there it reads as codex; `baton resume --agent open-interpreter` names it.
  * Amazon Q Developer CLI sets only AWS_EXECUTION_ENV for the commands its shell tool runs
  * (v1.19.7 `cli/chat/tools/mod.rs` `env_vars_with_user_agent`): `baton resume --agent amazon-q` names it.
+ * MiMo Code sets `MIMOCODE=1` (and `AGENT=1`) in its own process (v0.1.18 `packages/cli/src/index.ts`), and its bash
+ * tool's children inherit it.
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
-export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | undefined {
-  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand')[] = [];
+export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | undefined {
+  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode')[] = [];
   if (env.CLAUDECODE === '1') found.push('claude-code');
   if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED) found.push('codex');
   if (env.GEMINI_CLI === '1') found.push('gemini');
@@ -346,6 +348,7 @@ export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code
   if (env.CRUSH === '1' && env.AGENT === 'crush') found.push('crush');
   if (env.CODEWHALE_AGENT_PROJECT || env.CODEWHALE_AGENT_THREAD_ID) found.push('codewhale');
   if (env.FREEHAND_SESSION) found.push('freehand');
+  if (env.MIMOCODE === '1') found.push('mimocode');
   return found.length === 1 ? found[0] : undefined;
 }
 
@@ -424,6 +427,12 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
   if (format === 'opencode') {
     if (callingAgent(env) === 'opencode') return 'The brief is in OpenCode\'s instructions now: AGENTS.md is read again with your next message; a file named in opencode.json is read once OpenCode starts again.';
     return 'Next: start OpenCode in this folder: it reads the brief with its instructions (AGENTS.md, and the files opencode.json names). Delete the file once the work is picked up.';
+  }
+  if (format === 'mimocode') {
+    // MiMo Code freezes a session's system prompt at its first turn (session/prefix-snapshot.ts) and rebuilds it after
+    // compaction: the brief is read when a new session starts; a session already running keeps what it began with.
+    if (callingAgent(env) === 'mimocode') return `The brief is in MiMo Code's instructions now (AGENTS.md, or the file named above): a session keeps the system prompt it started with, so read the file now or start a new session in this folder.`;
+    return `Next: start MiMo Code (mimo) in this folder: it reads the brief with its instructions (AGENTS.md and the files mimocode.json names) when a session starts. Otherwise tell MiMo Code "read ${HANDOFF_FILE}" in your first message. Delete the file once the work is picked up.`;
   }
   if (format === 'vscode') {
     // VS Code collects the instruction files for each request (chatServiceImpl.ts, 1.151.1): a chat already open reads the file with its next message.
@@ -616,6 +625,14 @@ const OPENCODE_CONFIGS = ['opencode.json', 'opencode.jsonc', '.opencode/opencode
  * top, then `.kilo/kilo.json`.
  */
 const KILO_CONFIGS = ['kilo.json', 'kilo.jsonc', '.kilo/kilo.json', '.kilo/kilo.jsonc', 'opencode.json', 'opencode.jsonc', '.opencode/opencode.json', '.opencode/opencode.jsonc'];
+/**
+ * MiMo Code's project config files (a fork of OpenCode; v0.1.18 `packages/cli/src/config/config.ts` `loadGlobal`,
+ * `config/paths.ts` `files` / `directories`): it merges `mimocode.jsonc` and `mimocode.json` from the folder it starts
+ * in up to the top of the checkout, and `mimocode.json` / `mimocode.jsonc` in each `.mimocode/` folder (those up from the
+ * starting folder, the home one, `MIMOCODE_CONFIG_DIR`); `instructions` lists merge across all of them. The ones Baton
+ * makes or changes are `mimocode.json` at the top, then `.mimocode/mimocode.json`.
+ */
+const MIMOCODE_CONFIGS = ['mimocode.json', 'mimocode.jsonc', '.mimocode/mimocode.json', '.mimocode/mimocode.jsonc'];
 
 /**
  * Write the brief, in the OpenCode format, where OpenCode reads instructions, and keep it out of
@@ -638,13 +655,19 @@ const KILO_CONFIGS = ['kilo.json', 'kilo.jsonc', '.kilo/kilo.json', '.kilo/kilo.
  * Kilo Code 7 (`product: 'kilo'`, a fork of OpenCode; v7.10.0 `session/instruction.ts`, which reads AGENTS.md,
  * CLAUDE.md and CONTEXT.md the same way and re-reads them for every step) is written the same way, with
  * `kilo.json` (made with Kilo's `$schema`, else `.kilo/kilo.json`) where OpenCode has `opencode.json`.
+ *
+ * MiMo Code (`product: 'mimocode'`, Xiaomi's fork of OpenCode; v0.1.18 `session/instruction.ts`), likewise: AGENTS.md,
+ * CLAUDE.md and CONTEXT.md stepped up from the starting folder, the first found winning, plus `instructions` in
+ * `mimocode.json` / `.mimocode/mimocode.json` (schema `https://mimo.xiaomi.com/mimocode/config.json`). A `CLAUDE.md`
+ * is read only when the top AGENTS.md is absent or sparse (under 500 characters), so it is treated as the others.
  */
-export async function writeOpenCodeInstructions(repoDir: string, text: string, product: 'opencode' | 'kilo' = 'opencode'): Promise<OpenCodeInstructionsResult> {
+export async function writeOpenCodeInstructions(repoDir: string, text: string, product: 'opencode' | 'kilo' | 'mimocode' = 'opencode'): Promise<OpenCodeInstructionsResult> {
   const kilo = product === 'kilo';
-  const name = kilo ? 'Kilo Code' : 'OpenCode';
-  const known = kilo ? KILO_CONFIGS : OPENCODE_CONFIGS;
-  const editable = kilo ? ['kilo.json', '.kilo/kilo.json'] : ['opencode.json', '.opencode/opencode.json'];
-  const schema = kilo ? 'https://app.kilo.ai/config.json' : 'https://opencode.ai/config.json';
+  const mimo = product === 'mimocode';
+  const name = mimo ? 'MiMo Code' : kilo ? 'Kilo Code' : 'OpenCode';
+  const known = mimo ? MIMOCODE_CONFIGS : kilo ? KILO_CONFIGS : OPENCODE_CONFIGS;
+  const editable = mimo ? ['mimocode.json', '.mimocode/mimocode.json'] : kilo ? ['kilo.json', '.kilo/kilo.json'] : ['opencode.json', '.opencode/opencode.json'];
+  const schema = mimo ? 'https://mimo.xiaomi.com/mimocode/config.json' : kilo ? 'https://app.kilo.ai/config.json' : 'https://opencode.ai/config.json';
   const repo = await topOf(repoDir);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = `The handoff brief \`baton resume\` writes for ${name} (never committed)`;
@@ -690,7 +713,7 @@ export async function writeOpenCodeInstructions(repoDir: string, text: string, p
     if (now.text === undefined) excluded = (await excludeFromGit(repo, rel, `${name} config \`baton resume\` made to load its handoff brief (never committed)`)) && excluded;
     return { file, via: 'instructions', excluded, beside, config: target };
   }
-  const todo = `add "${HANDOFF_FILE}" to "instructions" in ${kilo ? 'kilo.json' : 'opencode.json'} (e.g. "instructions": ["${HANDOFF_FILE}"]), or paste the brief into your first message`;
+  const todo = `add "${HANDOFF_FILE}" to "instructions" in ${mimo ? 'mimocode.json' : kilo ? 'kilo.json' : 'opencode.json'} (e.g. "instructions": ["${HANDOFF_FILE}"]), or paste the brief into your first message`;
   return { file, via: 'instructions', excluded, beside, todo };
 }
 
