@@ -52,7 +52,8 @@ import type { SessionFile, SessionRecord } from './session.js';
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v : undefined);
 
 /** The home folder of the account running Baton (the `HOME`/`USERPROFILE` Qoder CLI would see). */
-const homeOf = (env: NodeJS.ProcessEnv): string => env.HOME || env.USERPROFILE || os.homedir();
+const homeOf = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string =>
+  (platform === 'win32' ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE) || os.homedir();
 
 /**
  * Qoder CLI's user configuration folder: `$BATON_QODER_DIR` when set (Baton's own setting), else `$QODER_CONFIG_DIR`
@@ -63,7 +64,7 @@ export function qoderHome(env: NodeJS.ProcessEnv = process.env, platform: NodeJS
   const p = platform === 'win32' ? path.win32 : path.posix;
   if (str(env.BATON_QODER_DIR)) return p.resolve(env.BATON_QODER_DIR!);
   if (str(env.QODER_CONFIG_DIR)) return p.resolve(env.QODER_CONFIG_DIR!);
-  const base = str(env.QODER_CLI_HOME) ? p.resolve(env.QODER_CLI_HOME!) : homeOf(env);
+  const base = str(env.QODER_CLI_HOME) ? p.resolve(env.QODER_CLI_HOME!) : homeOf(env, platform);
   const name = str(env.QODER_CONFIG_DIR_NAME) ?? '.qoder';
   return p.join(base, name);
 }

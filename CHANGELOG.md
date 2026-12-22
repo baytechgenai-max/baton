@@ -251,6 +251,22 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   repository-declared server only once approved with `reasonix mcp enable baton`) or, with `--global`, a `[[plugins]]`
   entry (`name`, `command`, `args`) in the home's `config.toml` ($REASONIX_HOME/config.toml, else ~/.reasonix/config.toml;
   other plugins, comments, and the baton entry's own keys and sub-tables kept), which starts by default. Reasonix draws no MCP Apps views.
+- Qoder CLI, both ways: `baton handoff --from-session` also reads Qoder CLI's sessions (Alibaba's `qoder` / `qodercli`,
+  npm `@qoder-ai/qodercli` 1.2.3; read in its docs at docs.qoder.com/cli and its published bundle, Qoder CLI not run).
+  A session is Claude Code's JSONL transcript at `<config dir>/projects/<folder>/<session id>.jsonl`, where `<config
+  dir>` is `$QODER_CONFIG_DIR`, else `$QODER_CLI_HOME` (or the home folder) joined with `$QODER_CONFIG_DIR_NAME` or
+  `.qoder` (`~/.qoder` on every platform; `BATON_QODER_DIR` replaces it), and `<folder>` is the project root with every
+  character outside `A-Za-z0-9` as `-` (case kept; over 200 characters, the first 200, `-`, and a base-36 djb2 hash).
+  Beside the transcript sit `<session id>/state.json` (Qoder's own state, some segments encrypted; never read) and
+  `<session id>/subagents/agent-<n>.jsonl` (sub-agent transcripts, not listed). Qoder CLI's tools have Claude Code's
+  names and inputs: `Write` / `Edit` / `NotebookEdit` (`toolUseResult.type` `create` for a new file), `Bash` (its failed
+  result keeps the exit code as `toolUseResult.exitCode`), `TodoWrite`, `AskUserQuestion`, `TaskCreate` / `TaskUpdate`.
+  Published as `<user>/qoder`. `baton resume --agent qoder` (or `--to qoder`; Qoder CLI puts `QODER_CLI=1` in every
+  shell and MCP server it starts) writes the brief to `.qoder/rules/baton-handoff.md`, a project rule read with
+  `AGENTS.md` when a session starts in a trusted workspace (`.baton/handoff.md` when you have your own), kept out of
+  git. `baton mcp-config --client qoder [--write|--remove]` edits the project's `.qoder/settings.local.json` (the
+  default scope of `qoder mcp add`; `"mcpServers"` `{ command, args }`, other settings and entry keys kept) or, with
+  `--global`, `~/.qoder/settings.json` ($QODER_CONFIG_DIR/settings.json). Qoder CLI draws no MCP Apps views.
 - Janus, both ways: `baton handoff --from-session` also reads Janus's sessions. Janus (janus-sh/Janus v0.3.2, commit
   acf2763, MIT; source read, Janus not run) runs the pi engine (`@earendil-works/pi-coding-agent` 1.6.1) with a front
   package naming it `janus` with config folder `.janus`, so its session files are pi's JSONL under Janus's own agent dir:

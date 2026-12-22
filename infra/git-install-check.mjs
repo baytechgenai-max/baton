@@ -85,6 +85,7 @@ const env = {
   BATON_PI_DIR: path.join(scratch, 'pi'),
   BATON_JANUS_DIR: path.join(scratch, 'janus'),
   BATON_REASONIX_DIR: path.join(scratch, 'reasonix'),
+  BATON_QODER_DIR: path.join(scratch, 'qoder'),
   // jcode's home (~/.jcode, $JCODE_HOME): the scratch one, via our own override.
   BATON_JCODE_DIR: path.join(scratch, 'jcode'),
   GIT_CONFIG_GLOBAL: path.join(scratch, 'gitconfig'),

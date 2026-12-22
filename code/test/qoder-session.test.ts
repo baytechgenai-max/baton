@@ -137,6 +137,8 @@ test('Qoder CLI paths: home (QODER_CONFIG_DIR, QODER_CLI_HOME, QODER_CONFIG_DIR_
   assert.equal(qoderHome({ HOME: '/Users/me' }, 'darwin'), path.posix.join('/Users/me', '.qoder'));
   assert.equal(qoderHome({ HOME: '/home/me' }, 'linux'), path.posix.join('/home/me', '.qoder'));
   assert.equal(qoderHome({ USERPROFILE: 'C:\\Users\\me' }, 'win32'), 'C:\\Users\\me\\.qoder');
+  assert.equal(qoderHome({ HOME: '/home/x', USERPROFILE: 'C:\\Users\\me' }, 'win32'), 'C:\\Users\\me\\.qoder');
+  assert.equal(qoderHome({ HOME: '/Users/me', USERPROFILE: 'C:\\Users\\me' }, 'darwin'), path.posix.join('/Users/me', '.qoder'));
   // QODER_CONFIG_DIR wins and is resolved against the working folder (Qoder's si()).
   assert.equal(qoderHome({ HOME: '/Users/me', QODER_CONFIG_DIR: '/var/qoder' }, 'darwin'), '/var/qoder');
   assert.equal(qoderHome({ HOME: '/Users/me', QODER_CONFIG_DIR: 'rel/q' }, 'darwin'), path.resolve('rel/q'));

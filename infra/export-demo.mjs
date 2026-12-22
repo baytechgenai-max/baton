@@ -112,6 +112,7 @@ try {
   // Janus's agent dir (~/.janus/agent, $JANUS_CODING_AGENT_DIR, $JANUS_HOME/agent): the scratch one, via our own override.
   BATON_JANUS_DIR: path.join(sandbox, 'janus'),
   BATON_REASONIX_DIR: path.join(sandbox, 'reasonix'),
+  BATON_QODER_DIR: path.join(sandbox, 'qoder'),
   // jcode's home (~/.jcode, $JCODE_HOME): the scratch one, via our own override.
   BATON_JCODE_DIR: path.join(sandbox, 'jcode'),
     GIT_CONFIG_GLOBAL: path.join(sandbox, 'gitconfig'),
