@@ -261,17 +261,6 @@
  *   projects, ...) are kept. Tools are all this client asks a server for; a `ui://` resource is never read (its terminal,
  *   `freehand web`, the desktop app and `freehand acp`): the tools answer in text and the gallery is a link. The agent
  *   label is `freehand`, the name a handoff `--to freehand` is addressed to (and `<user>/freehand` in the roster).
- * - Freehand (Microsoft's MIT coding agent, github.com/microsoft/FreeHand at commit e8dfbed, 21 Dec 2026, no release tag
- *   yet), as read in its source; Freehand was not run here. Its one MCP file: `<home>/config.json` (`session.py`
- *   `settings_path`, `mcp.py`), `<home>` being `$FREEHAND_HOME` taken as given (`auth.py` `home`: no `~`; a relative path
- *   is from the folder Freehand starts in) or `~/.freehand`; no project file ("There is no project configuration": a
- *   repository cannot add servers). Top-level `mcp_servers`, entries `{ command, args, env? }` for a server started as a
- *   process or `{ url, headers? }` for one over HTTP (`docs/config.md`, `freehand mcp add`); `${NAME}` in env and header
- *   values is read from the environment at each call. Freehand reads the file with `json.loads` and writes it with
- *   `json.dumps(indent=1)`: plain JSON, no comments, no trailing commas, and the other settings in the file (model,
- *   projects, ...) are kept. Tools are all this client asks a server for; a `ui://` resource is never read (its terminal,
- *   `freehand web`, the desktop app and `freehand acp`): the tools answer in text and the gallery is a link. The agent
- *   label is `freehand`, the name a handoff `--to freehand` is addressed to (and `<user>/freehand` in the roster).
  * - Kimi CLI (Moonshot AI's terminal agent), as read in github.com/MoonshotAI/kimi-cli at tag 1.52.0 (9ab1286); Kimi CLI
  *   was not run here. Its one MCP file: `<share>/mcp.json` (`src/kimi_cli/cli/mcp.py` `get_global_mcp_config_file`),
  *   `<share>` being `$KIMI_SHARE_DIR` taken as given (no `~`; a relative path from the current folder) or `~/.kimi`
@@ -348,6 +337,16 @@
  *   environment variable reference; command and args are passed as they are. The agent label is `codebuff`, the name
  *   a handoff `--to codebuff` is addressed to (and `<user>/codebuff` in the roster). Nothing in it reads a `ui://`
  *   resource: the tools answer in text and the gallery is a link.
+ * - Deep Code CLI (lessweb's terminal agent tuned for DeepSeek models, `deepcode`), as read in
+ *   github.com/lessweb/deepcode-cli at tag v0.7.2 (09e1e49); Deep Code CLI was not run here. Its user settings file is
+ *   `~/.deepcode/settings.json` (`packages/core/src/settings.ts` `getUserSettingsPath`; a project `.deepcode/settings.json`
+ *   may also exist, and both are merged by `mergeMcpServers`), top-level `mcpServers`, entries `{ command, args?, env? }`
+ *   (`McpServerConfig`; docs/mcp_en.md). Read with `JSON.parse` (`readSettingsFile`): plain JSON, no comments, no trailing
+ *   commas. The user's `env` block (model, key) and other settings are kept by the splice. Deep Code CLI adds `-y` to
+ *   `npx` arguments itself and starts the server in the folder it runs in (`mcp/mcp-client.ts`: no `cwd`). No `ui://`
+ *   resource or MCP Apps support in its source: the tools answer in text and the gallery is a link. The agent label is
+ *   `deepcode`, the name a handoff `--to deepcode` is addressed to (and `<user>/deepcode` in the roster).
+ *
  * The desktop apps (Claude Desktop, VS Code, Cursor) get this Node by its absolute path, since an
  * app started from the Dock or Start menu may not see the shell's PATH; the terminal agents get
  * `node` when the PATH's `node` is this one.
@@ -358,7 +357,7 @@ import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goo
 import { planVibeConfig, removeVibeConfig, VibeTomlError } from './vibe-toml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -386,6 +385,7 @@ export const CLIENT_NAMES: Record<Client, string> = {
   openhands: 'OpenHands',
   vibe: 'Mistral Vibe',
   'amazon-q': 'Amazon Q Developer CLI',
+  deepcode: 'Deep Code CLI',
 };
 /** Clients with a second, user-wide file (`--global`). */
 export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue'];
@@ -728,9 +728,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'amazon-q':
       // One file for every project (Amazon Q's global MCP config): --global is not taken.
       return p.join(home, '.aws', 'amazonq', 'mcp.json');
-    case 'freehand':
-      // One file for every project (Freehand's home): --global is not taken.
-      return p.join(freehandConfigDir(p, home, input.project, env), 'config.json');
+    case 'deepcode':
+      // One file for every project (Deep Code CLI's user settings): --global is not taken.
+      return p.join(deepCodeConfigDir(p, home, env), 'settings.json');
   }
 }
 
@@ -849,11 +849,11 @@ export function vibeConfigDir(p: path.PlatformPath, home: string, project: strin
 }
 
 /**
- * Freehand's home (`auth.home`): `$FREEHAND_HOME` as given (`Path(value)`: no `~`; a relative path is from the folder
- * Freehand starts in, here the project), else `~/.freehand`.
+ * Deep Code CLI's folder (`~/.deepcode`, where `settings.json` lives). Deep Code CLI has no override of its own;
+ * `$BATON_DEEPCODE_DIR` (Baton's own, for tests and unusual installs) replaces it.
  */
-export function freehandConfigDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
-  return env.FREEHAND_HOME ? p.resolve(project, env.FREEHAND_HOME) : p.join(home, '.freehand');
+export function deepCodeConfigDir(p: path.PlatformPath, home: string, env: Record<string, string | undefined>): string {
+  return env.BATON_DEEPCODE_DIR ? env.BATON_DEEPCODE_DIR : p.join(home, '.deepcode');
 }
 
 /** A config file that does not parse, or holds the entry in a form this does not edit. */
@@ -1950,12 +1950,6 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `Open Interpreter reads it when a session starts: start interpreter (any folder: the server starts in the folder it runs in); /mcp lists ${SERVER_NAME}.`,
         "Open Interpreter is a fork of Codex and keeps its app-server, which handles MCP Apps (ui://) resources: Baton's gallery may draw there as it should in Codex (not tried with Baton).",
       ].join('\n');
-    case 'freehand':
-      return [
-        "That is Freehand's config file: it applies to every project (Baton is not tied to one); your other settings there are kept.",
-        `Freehand reads it when it starts: start a new Freehand session (freehand, or its desktop app: a session already running keeps its tools); \`freehand mcp\` lists ${SERVER_NAME}. Its bash tool reaches an MCP server through \`freehand mcp tools ${SERVER_NAME}\` and \`freehand mcp call ${SERVER_NAME} <tool> '<json>'\`.`,
-        "Freehand draws no MCP Apps views (its terminal, web and desktop interfaces, ACP), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
-      ].join('\n');
     case 'kimi':
       return [
         "That is Kimi CLI's MCP file: it applies to every project (Baton is not tied to one).",
@@ -1992,6 +1986,12 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `Amazon Q reads it when a session starts: start q chat at the top of the folder you work in (the server starts in that folder); \`q mcp list\` lists configured servers, and /mcp shows them in a session.`,
         "Amazon Q draws no MCP Apps views (it is a terminal), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
       ].join('\n');
+    case 'deepcode':
+      return [
+        "That is Deep Code CLI's user settings file: it applies to every project (Baton is not tied to one).",
+        `Deep Code CLI reads it when it starts: start deepcode in any folder (the server starts in the folder deepcode runs in); /mcp lists ${SERVER_NAME} and its tools.`,
+        "Deep Code CLI draws no MCP Apps views, so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
+      ].join('\n');
     case 'copilot':
       return [
         'Start copilot (any folder: the server starts in the folder you run it in); `/mcp` lists the servers, `/mcp reload` picks up a change in a running session.',
@@ -2011,7 +2011,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {

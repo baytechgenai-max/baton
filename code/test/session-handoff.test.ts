@@ -29,8 +29,8 @@ import { forgeRows, writeForgeDb } from './forge-fixtures.js';
 import { OPENHANDS_ID, openhandsStory, writeOpenHandsConversation } from './openhands-fixtures.js';
 import { VIBE_ID, vibeLegacyStory, vibeUnifiedStory, writeVibeLegacy, writeVibeUnified } from './vibe-fixtures.js';
 import { amazonqStoryState, writeAmazonQDb } from './amazonq-fixtures.js';
-import { FREEHAND_ID, freehandStory, writeFreehandSession } from './freehand-fixtures.js';
 import { CODEBUFF_ID, codebuffStory, writeCodebuffChat } from './codebuff-fixtures.js';
+import { DEEPCODE_ID, deepCodeStory, writeDeepCodeSession } from './deepcode-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -89,6 +89,8 @@ function homeEnv(home: string, user: string): Record<string, string> {
     FREEHAND_HOME: path.join(home, 'freehand-home'),
     // Codebuff's config folder (projects/<folder>/chats): never the real ~/.config/manicode.
     BATON_CODEBUFF_DIR: path.join(home, 'codebuff-store'),
+    // Deep Code CLI's folder (projects, settings.json): never the real ~/.deepcode.
+    BATON_DEEPCODE_DIR: path.join(home, '.deepcode'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: user,
     GIT_AUTHOR_EMAIL: `${user}@example.invalid`,
@@ -1491,87 +1493,47 @@ test('Amazon Q Developer CLI on one machine, no hub: its session handed to Codex
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.endsWith('.amazonq/rules/baton-handoff.md')), next.stdout);
 });
 
-test('Freehand on one machine, no hub: its session handed to Codex as freehand/freehand with its exit codes, and a Claude Code session handed to Freehand as AGENTS.md (the repository has none of its own), kept out of git', async () => {
-  const who = path.join(dir, 'home-freehand');
-  await mkdir(who, { recursive: true });
-  const repo = await clone(who, 'freehand', 'app');
-  // Freehand's session where it keeps them: <home>/sessions/<id>/transcript.json (FREEHAND_HOME is this person's temp folder).
-  await writeFreehandSession(path.join(who, 'freehand-home'), repo, FREEHAND_ID, freehandStory(repo));
+test('Deep Code CLI on one machine, no hub: its session handed to Codex as dana/deepcode with its plan and exit codes, and a Claude Code session handed to Deep Code CLI as .deepcode/AGENTS.md kept out of git, beside the repository\'s own AGENTS.md', async () => {
+  const dana = path.join(dir, 'home-dana');
+  await mkdir(dana, { recursive: true });
+  const repo = await clone(dana, 'dana', 'app');
+  // Deep Code CLI's session where it keeps them: ~/.deepcode/projects/<project code>/<id>.jsonl (BATON_DEEPCODE_DIR is this person's temp home).
+  await writeDeepCodeSession(path.join(dana, '.deepcode'), repo, DEEPCODE_ID, deepCodeStory(repo));
 
-  const sent = await baton(who, 'freehand', ['--user', 'freehand', '--machine', 'f1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  const sent = await baton(dana, 'dana', ['--user', 'dana', '--machine', 'd1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
   assert.equal(sent.code, 0, sent.stderr);
-  assert.match(sent.stderr, /Brief from your Freehand session 20261220 \(2026-12-20 10:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /Brief from your Deep Code CLI session 9b3e7c1a \(2026-12-20 10:00 to [^)]+ UTC\), for codex:/);
   assert.match(sent.stderr, /- `GREETING=' hi ' node test\.js` \(exit 1\)/);
-  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Freehand\):\*\*\n\n- `node flaky\.js`\n- `npm run lint -- --fix`\n- `echo hi`\n- `npm run serve`/);
-  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by freehand\/freehand@f1 .*\| to: codex/);
-  const codex = await baton(who, 'freehand', ['--user', 'freehand', '--machine', 'f1', 'resume'], repo);
+  assert.match(sent.stderr, /- `npm run build` \(exit 2\)/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Deep Code CLI\):\*\*\n\n- `npm run lint -- --fix`\n- `npm run serve`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by dana\/deepcode@d1 .*\| to: codex/);
+  const codex = await baton(dana, 'dana', ['--user', 'dana', '--machine', 'd1', 'resume'], repo);
   assert.equal(codex.code, 0, codex.stderr);
-  assert.match(codex.stdout, /Pickup recorded as freehand\/codex@f1/);
-  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Freehand session/);
-  assert.match(codex.stdout, /- `GREETING=' hi ' node test\.js` \(exit 1\)/);
-  assert.match(codex.stdout, /- Should test\.js trim GREETING too\?/);
-  for (const leak of [...LEAKS, 'LEAK-USER-AGENTS', 'LEAK-PROJECT-AGENTS', 'LEAK-STATUS', 'LEAK-SUMMARY']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
-
-  // And to Freehand: a Claude Code session. The repository has no AGENTS.md of its own, so the brief goes to AGENTS.md.
-  await writeClaude(path.join(who, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
-  const toFreehand = await baton(who, 'freehand', ['--user', 'freehand', '--machine', 'f1', 'handoff', '--from-session', 'claude-code', '--to', 'freehand', '--yes', '-m', 'Over to Freehand.'], repo);
-  assert.equal(toFreehand.code, 0, toFreehand.stderr);
-  assert.match(toFreehand.stdout, /handoff\/main v2 .* by freehand\/claude-code@f1 .*\| to: freehand/);
-  const before = git(who, 'freehand', repo, 'status', '--porcelain');
-  const picked = await baton(who, 'freehand', ['--user', 'freehand', '--machine', 'f1', 'resume'], repo);
-  assert.equal(picked.code, 0, picked.stderr);
-  assert.match(picked.stdout, /Pickup recorded as freehand\/freehand@f1/);
-  assert.match(picked.stdout, /Brief written to AGENTS\.md for Freehand \([^)]*; listed in \.git\/info\/exclude, so never committed or handed on\)\./);
-  assert.match(picked.stdout, /Next: start a new Freehand session \(freehand\) in this repository, in a folder you trust/);
-  const md = await readFile(path.join(repo, 'AGENTS.md'), 'utf8');
-  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Freehand\n/);
-  assert.match(md, /Handoff note from freehand\/claude-code@f1:\n\n> Over to Freehand\./);
-  assert.equal(git(who, 'freehand', repo, 'status', '--porcelain'), before, 'the brief is not a change git sees');
-  // The brief never travels: the next handoff's code state does not carry it.
-  const next = await baton(who, 'freehand', ['--user', 'freehand', '--machine', 'f1', 'handoff', '--from-session', 'freehand', '--yes', '--json'], repo);
-  assert.equal(next.code, 0, next.stderr);
-  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f === 'AGENTS.md' || f.includes('.baton')), next.stdout);
-});
-
-test('Codebuff on one machine, no hub: its chat handed to Codex as cody/codebuff with its plan and exit codes, and a Claude Code session handed to Codebuff as AGENTS.md kept out of git', async () => {
-  const cody = path.join(dir, 'home-cody');
-  await mkdir(cody, { recursive: true });
-  const repo = await clone(cody, 'cody', 'app');
-  // Codebuff's chat where it keeps them: <config dir>/projects/<basename of the folder>/chats/<id>/chat-messages.json (BATON_CODEBUFF_DIR is this person's temp folder).
-  await writeCodebuffChat(path.join(cody, 'codebuff-store'), repo, CODEBUFF_ID, codebuffStory(repo));
-
-  const sent = await baton(cody, 'cody', ['--user', 'cody', '--machine', 'c1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
-  assert.equal(sent.code, 0, sent.stderr);
-  assert.match(sent.stderr, /Brief from your Codebuff session 2026-12- \(2026-12-20 10:00 UTC\), for codex:/);
-  assert.match(sent.stderr, /- `GREETING=" hi " node test\.js` \(exit 1\)/);
-  assert.match(sent.stderr, /- `npm run legacy` \(exit 2\)/);
-  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Codebuff\):\*\*\n\n- `npm run lint`\n- `node test\.js`\n- `npm run build`\n- `npm run e2e`\n- `node slow\.js`\n- `npm run spawnerr`/);
-  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by cody\/codebuff@c1 .*\| to: codex/);
-  const codex = await baton(cody, 'cody', ['--user', 'cody', '--machine', 'c1', 'resume'], repo);
-  assert.equal(codex.code, 0, codex.stderr);
-  assert.match(codex.stdout, /Pickup recorded as cody\/codex@c1/);
-  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Codebuff session/);
-  assert.match(codex.stdout, /\[pending\] run the tests/);
-  assert.match(codex.stdout, /- Do we keep the flag on by default\?/);
+  assert.match(codex.stdout, /Pickup recorded as dana\/codex@d1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Deep Code CLI session/);
+  assert.match(codex.stdout, /\[in_progress\] trim GREETING/);
+  assert.match(codex.stdout, /- Keep the flag on by default\?/);
   for (const leak of [...LEAKS, 'LEAK-SIDECHAIN']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
 
-  // And to Codebuff: a Claude Code session, written as the project's AGENTS.md (read into the system prompt when a chat starts).
-  await writeClaude(path.join(cody, '.claude'), repo, SESSION, claudeSession(repo));
-  const toCodebuff = await baton(cody, 'cody', ['--user', 'cody', '--machine', 'c1', 'handoff', '--from-session', 'claude-code', '--to', 'codebuff', '--yes', '-m', 'Over to Codebuff.'], repo);
-  assert.equal(toCodebuff.code, 0, toCodebuff.stderr);
-  assert.match(toCodebuff.stdout, /handoff\/main v2 .* by cody\/claude-code@c1 .*\| to: codebuff/);
-  const before = git(cody, 'cody', repo, 'status', '--porcelain');
-  const picked = await baton(cody, 'cody', ['--user', 'cody', '--machine', 'c1', 'resume'], repo);
+  // And to Deep Code CLI: a Claude Code session, beside the repository's own AGENTS.md (which stays as it is).
+  await writeClaude(path.join(dana, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  const toDc = await baton(dana, 'dana', ['--user', 'dana', '--machine', 'd1', 'handoff', '--from-session', 'claude-code', '--to', 'deepcode', '--yes', '-m', 'Over to Deep Code CLI.'], repo);
+  assert.equal(toDc.code, 0, toDc.stderr);
+  assert.match(toDc.stdout, /handoff\/main v2 .* by dana\/claude-code@d1 .*\| to: deepcode/);
+  const before = git(dana, 'dana', repo, 'status', '--porcelain');
+  const picked = await baton(dana, 'dana', ['--user', 'dana', '--machine', 'd1', 'resume'], repo);
   assert.equal(picked.code, 0, picked.stderr);
-  assert.match(picked.stdout, /Pickup recorded as cody\/codebuff@c1/);
-  assert.match(picked.stdout, /Brief written to AGENTS\.md for Codebuff \([^)]*; listed in \.git\/info\/exclude, so never committed or handed on\)\./);
-  assert.match(picked.stdout, /Next: start a new Codebuff chat \(freebuff\) in this repository \(a chat resumed from its saved state keeps the system prompt it began with\): when the line above says AGENTS\.md/);
-  const md = await readFile(path.join(repo, 'AGENTS.md'), 'utf8');
-  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Codebuff\n/);
-  assert.match(md, /Handoff note from cody\/claude-code@c1:\n\n> Over to Codebuff\./);
-  assert.equal(git(cody, 'cody', repo, 'status', '--porcelain'), before, 'the brief is not a change git sees');
+  assert.match(picked.stdout, /Pickup recorded as dana\/deepcode@d1/);
+  assert.match(picked.stdout, /Brief written to \.deepcode\/AGENTS\.md for Deep Code CLI \([^)]*; listed in \.git\/info\/exclude, so never committed or handed on\)\. This repository's own AGENTS\.md is left as it is\./);
+  assert.match(picked.stdout, /Next: start a new Deep Code CLI session \(deepcode\) at the top of this repository/);
+  const md = await readFile(path.join(repo, '.deepcode', 'AGENTS.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Deep Code CLI\n/);
+  assert.match(md, /Handoff note from dana\/claude-code@d1:\n\n> Over to Deep Code CLI\./);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  assert.equal(git(dana, 'dana', repo, 'status', '--porcelain'), before, 'the brief is not a change git sees');
   // The brief never travels: the next handoff's code state does not carry it.
-  const next = await baton(cody, 'cody', ['--user', 'cody', '--machine', 'c1', 'handoff', '--from-session', 'codebuff', '--yes', '--json'], repo);
+  const next = await baton(dana, 'dana', ['--user', 'dana', '--machine', 'd1', 'handoff', '--from-session', 'deepcode', '--yes', '--json'], repo);
   assert.equal(next.code, 0, next.stderr);
-  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('AGENTS.md')), next.stdout);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('.deepcode')), next.stdout);
 });

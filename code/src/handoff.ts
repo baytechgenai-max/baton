@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, FREEHAND_CONTEXT, FREEHAND_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
 /**
@@ -317,7 +317,9 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * --agent kimi` names it. Codewhale sets `CODEWHALE_AGENT_PROJECT` (the workspace) in every shell its shell tool starts, and
  * `CODEWHALE_AGENT_POSTURE`, `CODEWHALE_AGENT_THREAD_ID`, `CODEWHALE_AGENT_TURN_ID`, `CODEWHALE_AGENT_TOOL_CALL_ID`
  * with it (v0.10.5 `tools/shell.rs` `insert_agent_mark_env`). Freehand sets `FREEHAND_SESSION` (the session folder) for the
- * commands its bash tool runs (commit e8dfbed `runtime/agent.py` `tool_bash`): that names it. Forge sets nothing of its own in its shells either
+ * commands its bash tool runs (commit e8dfbed `runtime/agent.py` `tool_bash`): that names it. Deep Code CLI sets nothing of
+ * its own either (v0.7.2 `common/shell-utils.ts` `buildShellEnv`: only `SHELL` and `GIT_EDITOR`): `baton resume --agent
+ * deepcode` names it. Forge sets nothing of its own in its shells either
  * (v2.14.0 `crates/forge_infra/src/executor.rs` adds only colour variables): `baton resume --agent forge` names it. OpenHands sets nothing of its own in its shells either (SDK
  * 1.73.1 `terminal/env.py`): `baton resume --agent openhands` names it.
  * Mistral Vibe sets nothing that tells it ran a shell either (v3.2.7 `_shell_tools.py`
@@ -413,11 +415,11 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // (ConversationState::new, ContextManager::from_agent); a running session does not read them again.
     return `Next: start a new Amazon Q Developer CLI session (q chat) at the top of this repository (it loads the rules in .amazonq/rules when a session starts; a running session does not read them again): when the line above says ${AMAZONQ_RULES}, the new session has the brief with its rules. Inside a session already running, tell Amazon Q "read ${AMAZONQ_RULES}". Delete the file once the work is picked up.`;
   }
-  if (format === 'freehand') {
-    // Freehand reads project AGENTS.md files into the first message of a new session, only in a folder the person trusted;
-    // one resumed with -c or --resume keeps the first message it began with (e8dfbed `session.py` `context_block`, `control.py` `fresh`).
-    if (callingAgent(env) === 'freehand') return `The brief is in Freehand's context files now (${FREEHAND_CONTEXT}, or the file named above): Freehand reads them into the first message of a new session, so read the file now, or start a new session in this folder.`;
-    return `Next: start a new Freehand session (freehand) in this repository, in a folder you trust (Freehand loads project AGENTS.md files only there; a session resumed with -c or --resume keeps the first message it began with): when the line above says ${FREEHAND_CONTEXT}, the new session has the brief with its AGENTS.md files. Otherwise tell Freehand "read ${FREEHAND_FALLBACK}" in your first message. Inside a Freehand session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
+  if (format === 'deepcode') {
+    // Deep Code CLI reads `.deepcode/AGENTS.md` (else AGENTS.md) into the system prompt when a session is created
+    // (v0.7.2 `initializeSession`), from the folder it starts in; a session resumed with --resume or --last keeps the
+    // system prompt it began with, and Deep Code CLI sets nothing that tells it ran this.
+    return `Next: start a new Deep Code CLI session (deepcode) at the top of this repository (a session resumed with --resume or --last keeps the system prompt it began with): when the line above says ${DEEPCODE_CONTEXT}, the new session has the brief as its project instructions (read instead of the repository's AGENTS.md). Otherwise tell Deep Code CLI "read ${DEEPCODE_FALLBACK}" in your first message. Inside a Deep Code CLI session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
   }
   if (format === 'opencode') {
     if (callingAgent(env) === 'opencode') return 'The brief is in OpenCode\'s instructions now: AGENTS.md is read again with your next message; a file named in opencode.json is read once OpenCode starts again.';
@@ -1566,85 +1568,64 @@ export async function writeVibeContext(repoDir: string, text: string): Promise<V
   throw new Error(`This repository has a ${VIBE_CONTEXT} that Baton did not write (or git tracks it) and a ${VIBE_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
-export interface FreehandContextResult {
-  /** The file the brief is in ({@link FREEHAND_CONTEXT}, or {@link FREEHAND_FALLBACK}). */
+export interface DeepCodeContextResult {
+  /** The file the brief is in ({@link DEEPCODE_CONTEXT}, or {@link DEEPCODE_FALLBACK}). */
   file: string;
   /** Its path is listed in `.git/info/exclude`. */
   excluded: boolean;
-  /** `agents`: `AGENTS.md` at the top of the checkout, read into the first message of a new session in a folder you trust; `file`: a plain file Freehand is told to read. */
+  /** `agents`: `.deepcode/AGENTS.md`, read into the system prompt when a session starts; `file`: a plain file Deep Code CLI is told to read. */
   via: 'agents' | 'file';
-  /** The repository's own instruction files at the top (AGENTS.md, or the fallback names Freehand reads instead), left as they are. */
+  /** The repository's own AGENTS.md at the top, left as it is. */
   beside: string[];
 }
 
-/** The instruction file names Freehand reads in a folder without AGENTS.md, from `instruction_fallbacks` in its config.json; default `CLAUDE.md` (`session.py`). */
-async function freehandFallbacks(env: NodeJS.ProcessEnv): Promise<string[]> {
-  const fallback = ['CLAUDE.md'];
-  try {
-    const data: unknown = JSON.parse(await readFile(path.join(freehandHomeDir(env), 'config.json'), 'utf8'));
-    const raw = data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>).instruction_fallbacks : undefined;
-    if (!Array.isArray(raw)) return fallback;
-    const names: string[] = [];
-    for (const n of raw) {
-      // Freehand's own filter: plain, visible file names only.
-      if (typeof n === 'string' && n && path.basename(n) === n && !n.startsWith('.') && !n.includes('\\') && !names.includes(n)) names.push(n);
-    }
-    return names;
-  } catch {
-    return fallback;
-  }
-}
-
 /**
- * Write the brief, in the Freehand format, where Freehand reads project context, and keep it out of git (`info/exclude`,
- * as for the other agents). Freehand (commit e8dfbed `session.py` `project_files`, `context_block`) reads, in each folder
- * from the repository's top (the git root) down to the folder a session starts in, the first of `AGENTS.md` and the names
- * in its `instruction_fallbacks` setting (default `CLAUDE.md`), into the first message of a new session as a
- * `<context>` block, and only in a folder the person trusted (`project_instructions` in the session's `config.json`):
- * - the repository has no instruction file of its own at the top (none, or an `AGENTS.md` Baton wrote: {@link HANDOFF_MARK}
- *   in its first lines): the brief is `AGENTS.md` there, read beside any AGENTS.md in deeper folders, which stay as they
- *   are. It is not written over a repository's own CLAUDE.md (or other fallback file): writing AGENTS.md would hide it;
- * - the repository has one of its own: {@link FREEHAND_FALLBACK}, a plain file; the caller says how to have Freehand read it.
- * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the brief
- * is printed).
+ * Write the brief, in the Deep Code CLI format, where Deep Code CLI reads project context, and keep it out of git
+ * (`info/exclude`, as for the other agents). Deep Code CLI (v0.7.2 `packages/core/src/session.ts`
+ * `loadProjectAgentInstructions`) reads the first non-empty of `<project root>/.deepcode/AGENTS.md`,
+ * `<project root>/AGENTS.md` and `~/.deepcode/AGENTS.md` into the system prompt when a session is created:
+ * - no `.deepcode/AGENTS.md` of the person's (none, or one Baton wrote: {@link HANDOFF_MARK} in its first lines): the
+ *   brief is that file, read instead of the repository's AGENTS.md, which stays as it is;
+ * - the person's own (any letter case of the folder or the file, as a case-insensitive disk would read it):
+ *   {@link DEEPCODE_FALLBACK}, a plain file; the caller says how to have Deep Code CLI read it.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the
+ * brief is printed).
  */
-export async function writeFreehandContext(repoDir: string, text: string, env: NodeJS.ProcessEnv = process.env): Promise<FreehandContextResult> {
+export async function writeDeepCodeContext(repoDir: string, text: string): Promise<DeepCodeContextResult> {
   const repo = await topOf(repoDir);
   const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
-  const why = 'The handoff brief `baton resume` writes for Freehand (never committed)';
+  const why = 'The handoff brief `baton resume` writes for Deep Code CLI (never committed)';
   const names = await readdir(repo).catch(() => [] as string[]);
-  const fallbacks = await freehandFallbacks(env);
-  const agentsFiles = names.filter((n) => n.toLowerCase() === FREEHAND_CONTEXT.toLowerCase());
-  const beside: string[] = [];
-  for (const n of names) {
-    if (agentsFiles.includes(n)) continue;
-    if (!fallbacks.some((f) => f.toLowerCase() === n.toLowerCase())) continue;
-    const own = await readFile(path.join(repo, n), 'utf8').catch(() => undefined);
-    if (own !== undefined && !ours(own)) beside.push(n);
+  const top = ['AGENTS.md', 'agents.md'].find((n) => names.includes(n));
+  const topText = top ? await readFile(path.join(repo, top), 'utf8').catch(() => undefined) : undefined;
+  const beside = top && topText !== undefined && !ours(topText) ? [top] : [];
+  // `.deepcode/AGENTS.md` in any letter case: on a case-insensitive disk Deep Code CLI reads any of them.
+  const locals: string[] = [];
+  for (const d of names.filter((n) => n.toLowerCase() === '.deepcode')) {
+    for (const f of await readdir(path.join(repo, d)).catch(() => [] as string[])) if (f.toLowerCase() === 'agents.md') locals.push(`${d}/${f}`);
   }
-  for (const n of agentsFiles) {
-    const own = await readFile(path.join(repo, n), 'utf8').catch(() => undefined);
-    if (own !== undefined && !ours(own)) beside.push(n);
+  let free = !(await tracked(repo, DEEPCODE_CONTEXT));
+  for (const rel of locals) {
+    const existing = await readFile(path.join(repo, ...rel.split('/')), 'utf8').catch(() => undefined);
+    if ((existing !== undefined && !ours(existing)) || (await tracked(repo, rel))) free = false;
   }
-  let agentsFree = beside.length === 0;
-  if (await tracked(repo, FREEHAND_CONTEXT)) agentsFree = false;
-  for (const n of agentsFiles) if (await tracked(repo, n)) agentsFree = false;
-  if (agentsFree) {
+  if (free) {
     // Where a file of another letter case is ours already, it is the one rewritten (a case-insensitive disk has one file).
-    const rel = agentsFiles.includes(FREEHAND_CONTEXT) ? FREEHAND_CONTEXT : (agentsFiles[0] ?? FREEHAND_CONTEXT);
-    const file = path.join(repo, rel);
+    const rel = locals[0] ?? DEEPCODE_CONTEXT;
+    const file = path.join(repo, ...rel.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, body);
     return { file, via: 'agents', excluded: await excludeFromGit(repo, rel, why), beside };
   }
-  const existing = await readFile(path.join(repo, ...FREEHAND_FALLBACK.split('/')), 'utf8').catch(() => undefined);
-  if ((existing === undefined || ours(existing)) && !(await tracked(repo, FREEHAND_FALLBACK))) {
-    const file = path.join(repo, ...FREEHAND_FALLBACK.split('/'));
+  const existing = await readFile(path.join(repo, ...DEEPCODE_FALLBACK.split('/')), 'utf8').catch(() => undefined);
+  if ((existing === undefined || ours(existing)) && !(await tracked(repo, DEEPCODE_FALLBACK))) {
+    const file = path.join(repo, ...DEEPCODE_FALLBACK.split('/'));
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, body);
-    return { file, via: 'file', excluded: await excludeFromGit(repo, FREEHAND_FALLBACK, why), beside };
+    return { file, via: 'file', excluded: await excludeFromGit(repo, DEEPCODE_FALLBACK, why), beside };
   }
-  throw new Error(`This repository has a ${FREEHAND_CONTEXT} (or a fallback instruction file) that Baton did not write (or git tracks it) and a ${FREEHAND_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
+  throw new Error(`This repository has a ${DEEPCODE_CONTEXT} that Baton did not write (or git tracks it) and a ${DEEPCODE_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface AiderHandoffResult {

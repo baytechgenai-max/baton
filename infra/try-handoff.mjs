@@ -102,6 +102,10 @@
 //  Amazon Q (a). baton handoff --from-session amazon-q, then baton resume: its todo_list plan and exit codes, for Codex
 //  Amazon Q (b). baton handoff --from-session claude-code --to amazon-q, then baton resume: the brief written as
 //      .amazonq/rules/baton-handoff.md (read with the rules when an Amazon Q session starts), kept out of git
+// and Deep Code CLI (projects/<project code>/<id>.jsonl under the sandbox's BATON_DEEPCODE_DIR, standing in for ~/.deepcode):
+//  Deep Code CLI (a). baton handoff --from-session deepcode, then baton resume: its UpdatePlan plan and exit codes, for Codex
+//  Deep Code CLI (b). baton handoff --from-session claude-code --to deepcode, then baton resume: the brief written as
+//      .deepcode/AGENTS.md (its project instructions, read instead of AGENTS.md when a session starts), kept out of git
 //  27. baton handoff --from-session codex ...  now published to the hub's space
 //  28. baton resume handoff/main               in a separate clone (another machine): rebuilt
 // Nothing touches your ~/.baton, ~/.claude, ~/.codex, ~/.cursor, ~/.gemini, ~/.local/share/opencode, ~/.copilot, Cline's
@@ -115,7 +119,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeGooseSession, writeKiloSession, writeOpenCodeSession, writeRooTask, writeVscodeChat, writeZedThread, writeContinueSession, writeQwenSession, writeCrushSession, writeKimiSession, writeAmazonQSession, writeCodebuffSession, writeCodewhaleSession, writeFreehandSession, writeForgeSession, writeVibeSession, writeOpenInterpreterRollout, canZstd } from './synthetic-sessions.mjs';
+import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeGooseSession, writeKiloSession, writeOpenCodeSession, writeRooTask, writeVscodeChat, writeZedThread, writeContinueSession, writeQwenSession, writeCrushSession, writeKimiSession, writeAmazonQSession, writeCodebuffSession, writeCodewhaleSession, writeFreehandSession, writeForgeSession, writeVibeSession, writeOpenInterpreterRollout, writeDeepCodeSession, canZstd } from './synthetic-sessions.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cliAt = process.argv.indexOf('--cli');
@@ -172,8 +176,8 @@ const env = {
   INTERPRETER_HOME: path.join(sandbox, 'openinterpreter'),
   // Amazon Q Developer CLI's data folder (<data dir>/amazon-q, holding data.sqlite3): the sandbox's, via our own override.
   BATON_AMAZONQ_DIR: path.join(sandbox, 'amazonq'),
-  // Freehand's home (~/.freehand, $FREEHAND_HOME): the sandbox's, via our own override.
-  BATON_FREEHAND_DIR: path.join(sandbox, 'freehand'),
+  // Deep Code CLI's folder (~/.deepcode): the sandbox's, via our own override.
+  BATON_DEEPCODE_DIR: path.join(sandbox, 'deepcode'),
   // Aider's home folder (its ~/.aider.conf.yml is looked at before Baton makes a config in the project): the sandbox's.
   BATON_AIDER_HOME: path.join(sandbox, 'aider-home'),
   // A scratch identity for the scratch project's commits; your own git config is not read or changed.
@@ -891,6 +895,36 @@ try {
     throw new Error('The Freehand brief is not in .baton/handoff.md, git sees it, or AGENTS.md changed.');
   }
 
+  // Deep Code CLI: projects/<project code>/<id>.jsonl under BATON_DEEPCODE_DIR (plain JSONL: any Node reads it).
+  await writeDeepCodeSession(path.join(sandbox, 'deepcode'), project);
+  console.log(`\n   (Deep Code CLI works on in ${path.basename(project)}/: its session is projects/<project code>/<id>.jsonl in ~/.deepcode, here under BATON_DEEPCODE_DIR.)`);
+  await baton(
+    'Deep Code CLI (a). Deep Code CLI stops. `--from-session deepcode` names it (to Codex by default); its UpdatePlan list and each command\'s exit code travel:',
+    ['handoff', '--from-session', 'deepcode', '--yes', '-m', 'Over to Codex: GREETING=" hi " still fails.'],
+    project,
+    /handoff\/main v\d+ .* by \S+\/deepcode@\S+ .*\| to: codex/,
+    { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' },
+  );
+  await baton(
+    '    Codex, in the same folder:',
+    ['resume'],
+    project,
+    /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from a Deep Code CLI session[\s\S]*\[in_progress\] make test\.js pass with spaces[\s\S]*`greet\.js` \(edited\)[\s\S]*- `GREETING=' hi ' node test\.js` \(exit 1\)[\s\S]*outcome not recorded by Deep Code CLI[\s\S]*`npm run e2e`[\s\S]*Should test\.js trim GREETING too\?/,
+  );
+  await baton('Deep Code CLI (b). And to Deep Code CLI: hand the Claude Code session over by name, to Deep Code CLI:', ['handoff', '--from-session', 'claude-code', '--to', 'deepcode', '--yes', '-m', 'Over to Deep Code CLI.'], project, /handoff\/main v\d+ .* by \S+\/claude-code@\S+ .*\| to: deepcode/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+  await baton(
+    '    Deep Code CLI, in the same folder (or `baton resume --agent deepcode`): the brief is .deepcode/AGENTS.md, its project instructions read instead of the project\'s AGENTS.md when a session starts, which stays as it is',
+    ['resume'],
+    project,
+    /as \S+\/deepcode@[\s\S]*Brief written to \.deepcode\/AGENTS\.md for Deep Code CLI[\s\S]*own AGENTS\.md is left as it is[\s\S]*# Handoff from a Claude Code session, for Deep Code CLI/,
+    { headOnly: 12, then: 'the brief itself, as written to .deepcode/AGENTS.md' },
+  );
+  const deepcodeMd = await readFile(path.join(project, '.deepcode', 'AGENTS.md'), 'utf8');
+  const deepcodeSeen = await git(project, 'status', '--porcelain', '--untracked-files=all');
+  if (!deepcodeMd.startsWith('<!-- baton-handoff:') || !deepcodeMd.includes('# Handoff from a Claude Code session, for Deep Code CLI') || /\.deepcode/.test(deepcodeSeen) || !(await readFile(path.join(project, 'AGENTS.md'), 'utf8')).startsWith('# How we work here')) {
+    throw new Error('The Deep Code CLI brief is not in .deepcode/AGENTS.md, git sees it, or AGENTS.md changed.');
+  }
+
   // A teammate's machine needs a hub. `baton up --local` (this machine only) stands in for `baton up`.
   console.log('\nFor a teammate or another machine you need a hub; you would leave this running in another terminal\n(`baton up` for the LAN; here `--local`, so nothing listens beyond 127.0.0.1):\n  $ baton up --local');
   hub = spawn(process.execPath, [cli, 'up', '--local', '--port', '0', '--mcp-port', '0', '--data', path.join(sandbox, 'hub'), '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -922,7 +956,7 @@ try {
   console.log(
     [
       '',
-      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor, Gemini CLI to Claude Code, Codex to Gemini CLI and Gemini CLI to Codex, OpenCode to Claude Code and Codex to OpenCode, Copilot CLI to Codex and Claude Code to Copilot CLI, Cline to Codex and Claude Code to Cline, Aider to Codex and Claude Code to Aider, Roo Code to Codex and Claude Code to Roo Code, Kilo Code to Codex and Claude Code to Kilo Code${zed ? ', Zed to Codex and Claude Code to Zed' : ' (Zed skipped: its threads need Node 22.15 or later to read)'}${goose ? ', Goose to Codex and Claude Code to Goose' : ' (Goose skipped: no SQLite reader here)'}, Continue to Codex and Claude Code to Continue, Qwen Code to Codex and Claude Code to Qwen Code${crush ? ', Crush to Codex and Claude Code to Crush' : ' (Crush skipped: no SQLite reader here)'}, Kimi CLI to Codex and Claude Code to Kimi CLI${amazonq ? ', Amazon Q to Codex and Claude Code to Amazon Q' : ' (Amazon Q skipped: no SQLite reader here)'}, Open Interpreter to Claude Code and Claude Code to Open Interpreter, Codebuff to Codex and Claude Code to Codebuff, Codewhale to Codex and Claude Code to Codewhale, Freehand to Codex and Claude Code to Freehand, Forge to Codex and Claude Code to Forge, OpenHands to Codex and Claude Code to OpenHands, Mistral Vibe to Codex and Claude Code to Mistral Vibe with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
+      `Done in ${seconds} s: Claude Code to Codex (in place and in a worktree) and back to Claude Code, Cursor to Codex and Codex to Cursor, Gemini CLI to Claude Code, Codex to Gemini CLI and Gemini CLI to Codex, OpenCode to Claude Code and Codex to OpenCode, Copilot CLI to Codex and Claude Code to Copilot CLI, Cline to Codex and Claude Code to Cline, Aider to Codex and Claude Code to Aider, Roo Code to Codex and Claude Code to Roo Code, Kilo Code to Codex and Claude Code to Kilo Code${zed ? ', Zed to Codex and Claude Code to Zed' : ' (Zed skipped: its threads need Node 22.15 or later to read)'}${goose ? ', Goose to Codex and Claude Code to Goose' : ' (Goose skipped: no SQLite reader here)'}, Continue to Codex and Claude Code to Continue, Qwen Code to Codex and Claude Code to Qwen Code${crush ? ', Crush to Codex and Claude Code to Crush' : ' (Crush skipped: no SQLite reader here)'}, Kimi CLI to Codex and Claude Code to Kimi CLI${amazonq ? ', Amazon Q to Codex and Claude Code to Amazon Q' : ' (Amazon Q skipped: no SQLite reader here)'}, Open Interpreter to Claude Code and Claude Code to Open Interpreter, Codebuff to Codex and Claude Code to Codebuff, Codewhale to Codex and Claude Code to Codewhale, Freehand to Codex and Claude Code to Freehand, Forge to Codex and Claude Code to Forge, OpenHands to Codex and Claude Code to OpenHands, Mistral Vibe to Codex and Claude Code to Mistral Vibe, Deep Code CLI to Codex and Claude Code to Deep Code CLI with no hub, then to a teammate's clone through a hub; each pickup checked byte for byte.`,
       '',
       'Your turn, with your own project (after `npm link -w code` puts baton and baton-mcp on your PATH;',
       `without it, run alias baton="node '${cli}'" in each terminal, or type that path;`,
@@ -930,9 +964,9 @@ try {
       '  in the folder Claude Code worked in:       baton handoff --from-session',
       '  Codex, in the same folder or a worktree:   baton resume',
       '  and back: the same two commands; the newest session (Claude Code, Codex, Open Interpreter, Cursor, Gemini CLI, OpenCode, Copilot CLI,',
-      '  Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Open Interpreter or Amazon Q Developer CLI) is the one handed off, or name it: --from-session cursor (or claude-code, codex, open-interpreter, gemini, opencode,',
-      '  copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazon-q; Open Interpreter with --from-session open-interpreter; Amazon Q with --from-session amazon-q). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Open Interpreter and Amazon Q Developer CLI pick up with: baton resume --agent cursor',
-      '  (or --agent gemini, opencode, copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe; Open Interpreter with --agent open-interpreter; Amazon Q with --agent amazon-q)',
+      '  Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter or Deep Code CLI) is the one handed off, or name it: --from-session cursor (or claude-code, codex, open-interpreter, gemini, opencode,',
+      '  copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazon-q, deepcode; Open Interpreter with --from-session open-interpreter; Amazon Q with --from-session amazon-q). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter and Deep Code CLI pick up with: baton resume --agent cursor',
+      '  (or --agent gemini, opencode, copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, deepcode; Open Interpreter with --agent open-interpreter; Amazon Q with --agent amazon-q)',
       '  For a teammate\'s machine: `baton up --for <name>` once, then the same two commands.',
     ].join('\n'),
   );

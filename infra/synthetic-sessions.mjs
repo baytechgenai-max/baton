@@ -1,6 +1,6 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI and Open Interpreter ones further down), written where those agents keep them (under a
+// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Open Interpreter and Deep Code CLI ones further down), written where those agents keep them (under a
 // sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
 // BATON_CLINE_DIR, BATON_ROO_DIR and BATON_KILO_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
 // opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts, aider-fixtures.ts and roo-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
@@ -1177,4 +1177,59 @@ export async function writeAmazonQSession(amazonqDir, cwd) {
   const db = path.join(amazonqDir, 'data.sqlite3');
   write(db, ['CREATE TABLE conversations (key TEXT PRIMARY KEY, value TEXT);', `INSERT INTO conversations (key, value) VALUES (${q(cwd)}, ${q(JSON.stringify(state))});`].join('\n'));
   return db;
+}
+
+/** Deep Code CLI's project folder name for a root (`getProjectCode`, v0.7.2): `/` and `\` to `-`, `:` removed; a long root is the base name cut to 47, `-`, and a SHA-256 prefix. */
+function deepCodeProjectCode(root) {
+  const legacy = root.replace(/[\\/]/g, '-').replace(/:/g, '');
+  if (legacy.length <= 64) return legacy;
+  const resolved = path.resolve(root);
+  const input = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  const hash = createHash('sha256').update(input, 'utf8').digest('hex').slice(0, 16);
+  const base = path.basename(resolved).replace(/[^A-Za-z0-9._-]/g, '-').replace(/-+/g, '-').replace(/^[-.]+|[-.]+$/g, '');
+  return `${base.slice(0, 47).replace(/[-.]+$/g, '') || 'project'}-${hash}`;
+}
+
+/**
+ * A short Deep Code CLI session for `cwd` under `deepcodeDir` (BATON_DEEPCODE_DIR here, standing in for ~/.deepcode;
+ * Deep Code CLI keeps `projects/<project code>/<id>.jsonl` and `sessions-index.json`), as Deep Code CLI 0.7.2's
+ * session writer stores it (see code/test/deepcode-fixtures.ts): one SessionMessage per line, tool results as the
+ * JSON text `{ ok, name, output?, error?, metadata? }`. A markdown plan (UpdatePlan), an edit of greet.js, two runs
+ * of test.js (one fails with exit 1), a background run nobody saw end, and a question in the last message.
+ */
+export async function writeDeepCodeSession(deepcodeDir, cwd) {
+  const id = '7d4c2b90-1e3f-4a5b-8c6d-9f0e1a2b3c4d';
+  let t = Date.now() - 6 * 60_000;
+  let n = 0;
+  const msg = (role, extra) => {
+    n += 1;
+    const at = new Date((t += 5000)).toISOString();
+    return { id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, sessionId: id, role, content: null, contentParams: null, messageParams: null, compacted: false, visible: false, createTime: at, updateTime: at, ...extra };
+  };
+  const call = (cid, name, args) => ({ id: cid, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+  const tool = (cid, payload) => msg('tool', { content: JSON.stringify(payload, null, 2), visible: true, messageParams: { tool_call_id: cid } });
+  const plan = '- [x] trim GREETING in greet.js\n- [>] make test.js pass with spaces';
+  const lines = [
+    msg('system', { content: 'You are a helpful software engineer assistant.' }),
+    msg('user', { content: 'Make greet() ignore spaces around GREETING.', visible: true, meta: { userPrompt: { text: 'Make greet() ignore spaces around GREETING.' } } }),
+    msg('assistant', { messageParams: { tool_calls: [call('c1', 'UpdatePlan', { plan })] }, meta: { asThinking: true } }),
+    tool('c1', { ok: true, name: 'UpdatePlan', output: 'Plan updated.', metadata: { plan } }),
+    msg('assistant', { messageParams: { tool_calls: [call('c2', 'read', { file_path: path.join(cwd, 'greet.js') })] }, meta: { asThinking: true } }),
+    tool('c2', { ok: true, name: 'read', output: 'module.exports = () => process.env.GREETING;', metadata: { snippet: { id: 's1', filePath: path.join(cwd, 'greet.js'), startLine: 1, endLine: 1 } } }),
+    msg('assistant', { messageParams: { tool_calls: [call('c3', 'edit', { snippet_id: 's1', old_string: 'process.env.GREETING', new_string: 'process.env.GREETING.trim()' })] }, meta: { asThinking: true } }),
+    tool('c3', { ok: true, name: 'edit', output: 'Replaced 1 occurrence(s) in greet.js.', metadata: { file_path: path.join(cwd, 'greet.js'), replaced_count: 1 } }),
+    msg('assistant', { messageParams: { tool_calls: [call('c4', 'bash', { command: 'GREETING=hi node test.js', sideEffects: ['read-in-cwd'] })] }, meta: { asThinking: true } }),
+    tool('c4', { ok: true, name: 'bash', output: 'ok', metadata: { exitCode: 0, signal: null, cwd, truncated: false } }),
+    msg('assistant', { messageParams: { tool_calls: [call('c5', 'bash', { command: "GREETING=' hi ' node test.js", sideEffects: ['read-in-cwd'] })] }, meta: { asThinking: true } }),
+    tool('c5', { ok: false, name: 'bash', output: 'not ok', error: 'Command failed with exit code 1.', metadata: { exitCode: 1, signal: null, cwd, truncated: false } }),
+    msg('assistant', { messageParams: { tool_calls: [call('c6', 'bash', { command: 'npm run e2e', sideEffects: ['read-in-cwd'], run_in_background: true })] }, meta: { asThinking: true } }),
+    tool('c6', { ok: true, name: 'bash', output: 'Command running in background with ID: bg-5e0c7a21.', metadata: { runInBackground: true, backgroundTaskId: 'bg-5e0c7a21', cwd } }),
+    msg('assistant', { content: 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?', visible: true }),
+  ];
+  const folder = path.join(deepcodeDir, 'projects', deepCodeProjectCode(cwd));
+  await mkdir(folder, { recursive: true });
+  const file = path.join(folder, `${id}.jsonl`);
+  await writeFile(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  await writeFile(path.join(folder, 'sessions-index.json'), JSON.stringify({ version: 1, entries: [{ id, summary: 'GREETING in greet.js', status: 'completed', createTime: new Date(t).toISOString(), updateTime: new Date(t).toISOString() }], originalPath: cwd }, undefined, 2));
+  return file;
 }

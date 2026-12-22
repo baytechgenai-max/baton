@@ -22,8 +22,8 @@ import { findForgeSessions, forgeDatabaseFile, newestForgeInDb, readForgeSession
 import { findOpenHandsSessions, openhandsConversationAt, readOpenHandsSession } from './openhands-session.js';
 import { findVibeSessions, parseVibeMessages, readVibeSession, vibeSessionAt } from './vibe-session.js';
 import { AMAZONQ_DB, amazonqDatabaseFile, findAmazonQSessions, newestAmazonQInDb, readAmazonQSession } from './amazonq-session.js';
-import { findFreehandSessions, freehandTranscriptFile, parseFreehandSession, readFreehandSession } from './freehand-session.js';
 import { codebuffChatFile, findCodebuffSessions, parseCodebuffSession, readCodebuffSession } from './codebuff-session.js';
+import { deepCodeSessionFile, findDeepCodeSessions, parseDeepCodeSession, readDeepCodeSession } from './deepcode-session.js';
 
 /**
  * Reading a coding agent's own session record, for a handoff brief.
@@ -89,11 +89,11 @@ import { codebuffChatFile, findCodebuffSessions, parseCodebuffSession, readCodeb
  * and its older one-object `.json` files (as listed at {@link GeminiSession}).
  */
 
-export type SessionAgent = 'claude-code' | 'codex' | 'open-interpreter' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'cline' | 'aider' | 'roo' | 'kilo' | 'zed' | 'vscode' | 'goose' | 'continue' | 'qwen' | 'crush' | 'kimi' | 'codebuff' | 'codewhale' | 'freehand' | 'forge' | 'openhands' | 'vibe' | 'amazon-q';
+export type SessionAgent = 'claude-code' | 'codex' | 'open-interpreter' | 'cursor' | 'gemini' | 'opencode' | 'copilot' | 'cline' | 'aider' | 'roo' | 'kilo' | 'zed' | 'vscode' | 'goose' | 'continue' | 'qwen' | 'crush' | 'kimi' | 'codebuff' | 'codewhale' | 'freehand' | 'forge' | 'openhands' | 'vibe' | 'amazon-q' | 'deepcode';
 
-export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'open-interpreter', 'cursor', 'gemini', 'opencode', 'copilot', 'cline', 'aider', 'roo', 'kilo', 'zed', 'vscode', 'goose', 'continue', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q'];
+export const SESSION_AGENTS: readonly SessionAgent[] = ['claude-code', 'codex', 'open-interpreter', 'cursor', 'gemini', 'opencode', 'copilot', 'cline', 'aider', 'roo', 'kilo', 'zed', 'vscode', 'goose', 'continue', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode'];
 
-export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', 'open-interpreter': 'Open Interpreter', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI', cline: 'Cline', aider: 'Aider', roo: 'Roo Code', kilo: 'Kilo Code', zed: 'Zed', vscode: 'Copilot Chat in VS Code', goose: 'Goose', continue: 'Continue', qwen: 'Qwen Code', crush: 'Crush', kimi: 'Kimi CLI', codebuff: 'Codebuff', codewhale: 'Codewhale', freehand: 'Freehand', forge: 'Forge', openhands: 'OpenHands', vibe: 'Mistral Vibe', 'amazon-q': 'Amazon Q Developer CLI' };
+export const AGENT_LABEL: Record<SessionAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', 'open-interpreter': 'Open Interpreter', cursor: 'Cursor', gemini: 'Gemini CLI', opencode: 'OpenCode', copilot: 'Copilot CLI', cline: 'Cline', aider: 'Aider', roo: 'Roo Code', kilo: 'Kilo Code', zed: 'Zed', vscode: 'Copilot Chat in VS Code', goose: 'Goose', continue: 'Continue', qwen: 'Qwen Code', crush: 'Crush', kimi: 'Kimi CLI', codebuff: 'Codebuff', codewhale: 'Codewhale', freehand: 'Freehand', forge: 'Forge', openhands: 'OpenHands', vibe: 'Mistral Vibe', 'amazon-q': 'Amazon Q Developer CLI', deepcode: 'Deep Code CLI' };
 
 export type StepStatus = 'pending' | 'in_progress' | 'completed';
 
@@ -1175,8 +1175,8 @@ export function parseSession(agent: SessionAgent, text: string, cwd?: string): S
   // Mistral Vibe: the text is a Vibe 2.0+ messages.jsonl (a Unified session folder is read by readSession).
   if (agent === 'vibe') return parseVibeMessages(text, cwd);
   if (agent === 'amazon-q') throw new Error('An Amazon Q Developer CLI session is a row of its data.sqlite3, not one file of text: read it with readSession.');
-  // Freehand: the text is one session's transcript.json.
-  if (agent === 'freehand') return parseFreehandSession(text, cwd);
+  // Deep Code CLI: the text is one session's <session id>.jsonl (one JSON message per line).
+  if (agent === 'deepcode') return parseDeepCodeSession(text, cwd);
   if (agent === 'copilot') return parseCopilotSession(text, cwd);
   // Cline: the text is the task's api_conversation_history.json (its ui_messages.json, with times, is read by readSession).
   if (agent === 'cline') return parseClineSession(text, cwd);
@@ -1563,8 +1563,8 @@ export async function findSessions(root: string | string[], env: NodeJS.ProcessE
   // Amazon Q Developer CLI: the conversations table of <data dir>/amazon-q/data.sqlite3, keyed by the folder it ran in.
   const amazonq = await findAmazonQSessions(roots, env);
   found.push(...amazonq.sessions);
-  // Freehand: <home>/sessions/<id>/transcript.json (~/.freehand, FREEHAND_HOME), each session.json naming its folder.
-  found.push(...(await findFreehandSessions(roots, env)));
+  // Deep Code CLI: <home>/.deepcode/projects/<project code>/<session id>.jsonl, sessions-index.json naming the folder.
+  found.push(...(await findDeepCodeSessions(roots, env)));
   const list: SessionList = found.sort((a, b) => b.modified - a.modified);
   const why = { opencode: opencode.unreadable, cline: cline.unreadable, kilo: kilo.unreadable, zed: zed.unreadable, goose: goose.unreadable, crush: crush.unreadable, forge: forge.unreadable, 'amazon-q': amazonq.unreadable };
   const by = Object.entries(why).filter((e): e is [SessionAgent, string] => !!e[1]);
@@ -1669,14 +1669,12 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
       const freehand = await freehandTranscriptFile(file);
       if (freehand) return { agent: 'freehand', id: freehand.id, file, modified: info.mtimeMs, cwd: freehand.cwd ?? path.resolve(root) };
     }
-    // A Freehand session: transcript.json in <home>/sessions/<id>/ beside its session.json.
-    if (w.endsWith('.json')) {
-      const freehand = await freehandTranscriptFile(file);
-      if (freehand) return { agent: 'freehand', id: freehand.id, file, modified: info.mtimeMs, cwd: freehand.cwd ?? path.resolve(root) };
-    }
     // A Qwen Code session: its .jsonl log (Claude Code's keys, Gemini's content), or an older Gemini-format file with `qwen` messages.
     const qwen = await qwenSessionFile(file);
     if (qwen) return { agent: 'qwen', id: qwen.id ?? path.basename(file).replace(/\.jsonl?$/, ''), file, modified: info.mtimeMs, cwd: qwen.cwd ?? path.resolve(root) };
+    // A Deep Code CLI session: its <session id>.jsonl log, the project folder from sessions-index.json beside it.
+    const dc = w.endsWith('.jsonl') ? await deepCodeSessionFile(file) : undefined;
+    if (dc) return { agent: 'deepcode', id: dc.id, file, modified: info.mtimeMs, cwd: dc.cwd ?? path.resolve(root) };
     const gemini = await isGeminiFile(file);
     if (gemini) return { agent: 'gemini', id: gemini.id ?? path.basename(file).replace(/\.jsonl?$/, ''), file, modified: info.mtimeMs, cwd: path.resolve(root) };
     if (w.endsWith('.json')) {
@@ -1718,7 +1716,9 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
     const why = agent ? sessions.unreadableBy?.[agent] : sessions.unreadable;
     const unreadable = why ? ` ${why}` : '';
     throw new Error(
-        `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Open Interpreter, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Open Interpreter or Amazon Q Developer CLI'} session found for ${path.basename(root)}.${unreadable} ` +
+        `No ${agent ? AGENT_LABEL[agent] : 'Claude Code, Codex, Open Interpreter, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Open Interpreter, Amazon Q Developer CLI or Deep Code CLI'} session found for ${path.basename(root)}.${unreadable} ` +
+        'Sessions are read from ~/.claude/projects, ~/.codex/sessions, ~/.openinterpreter/sessions (Open Interpreter), ~/.cursor/projects, ~/.copilot/session-state, ~/.gemini/tmp and ~/.local/share/opencode, the Cline task folders (VS Code globalStorage/saoudrizwan.claude-dev, ~/.cline/data), the Roo Code and Kilo Code ones (globalStorage/rooveterinaryinc.roo-cline, kilocode.kilo-code), Kilo 7 in ~/.local/share/kilo, the threads/threads.db of Zed, the chatSessions folders in the workspaceStorage of VS Code (Code, Insiders, VSCodium), the sessions/sessions.db of Goose (~/.local/share/goose), ~/.continue/sessions, ~/.qwen/projects (Qwen Code), the .crush/crush.db of Crush (or the data dir its projects.json lists), ~/.kimi/sessions (Kimi CLI), the conversations table of ~/.local/share/amazon-q/data.sqlite3 (Amazon Q Developer CLI; ~/Library/Application Support/amazon-q on macOS), ~/.codewhale/sessions (Codewhale), ~/.config/manicode/projects/<folder>/chats (Codebuff, FREEBUFF_CONFIG_DIR), ~/.freehand/sessions (Freehand), ~/.forge/.forge.db (Forge; FORGE_CONFIG or the legacy ~/forge moves it), ~/.openhands/conversations and Agent Canvas folders (OpenHands), ~/.vibe/logs/session (Mistral Vibe), ~/.deepcode/projects (Deep Code CLI) and the repository .aider.chat.history.md (or CLAUDE_CONFIG_DIR / CODEX_HOME / INTERPRETER_HOME / BATON_OI_DIR / BATON_CURSOR_DIR / GEMINI_CLI_HOME / XDG_DATA_HOME / COPILOT_HOME / BATON_CLINE_DIR / BATON_ROO_DIR / BATON_KILO_DIR / BATON_ZED_DIR / BATON_VSCODE_DIR / BATON_GOOSE_DIR / GOOSE_PATH_ROOT / CONTINUE_GLOBAL_DIR / QWEN_HOME / QWEN_RUNTIME_DIR / BATON_QWEN_DIR / CRUSH_DATA_DIR / CRUSH_GLOBAL_DATA / BATON_CRUSH_DIR / KIMI_SHARE_DIR / BATON_KIMI_DIR / BATON_AMAZONQ_DIR / CODEWHALE_HOME / BATON_CODEWHALE_DIR / FREEHAND_HOME / BATON_FREEHAND_DIR / BATON_CODEBUFF_DIR / FREEBUFF_CONFIG_DIR / FORGE_CONFIG / BATON_FORGE_DIR / OPENHANDS_CONVERSATIONS_DIR / OPENHANDS_PERSISTENCE_DIR / OH_CONVERSATIONS_PATH / OH_CANVAS_SAFE_STATE_DIR / BATON_OPENHANDS_DIR / VIBE_HOME / BATON_VIBE_DIR / BATON_DEEPCODE_DIR / AIDER_CHAT_HISTORY_FILE); run this in the folder the agent ran in, or pass --from-session <path to a .jsonl file, a Gemini CLI .json one, a Cline, Roo Code or Kilo Code task api_conversation_history.json, an Aider .aider.chat.history.md, the threads.db of Zed, a VS Code chatSessions .jsonl or .json file, the sessions.db of Goose, a Continue ~/.continue/sessions/<id>.json, a Qwen Code ~/.qwen/projects/<folder>/chats/<id>.jsonl, the crush.db of Crush, a Kimi CLI ~/.kimi/sessions/<folder>/<id>/wire.jsonl, a Codewhale ~/.codewhale/sessions/<id>.json, a Freehand ~/.freehand/sessions/<id>/transcript.json, a Codebuff chat's chat-messages.json, the .forge.db of Forge, an OpenHands conversation folder or one of its events/event-*.json files, an Open Interpreter rollout (same as Codex\'s), Amazon Q Developer CLI\'s data.sqlite3, or a Mistral Vibe session folder (its CURRENT or meta.json) or messages.jsonl, or a Deep Code CLI ~/.deepcode/projects/<folder>/<id>.jsonl.',
+
     );
   }
   if (w === 'latest' || agent) return pool[0]!;
@@ -1748,7 +1748,7 @@ export async function readSession(session: SessionFile, env: NodeJS.ProcessEnv =
   if (session.agent === 'openhands') return readOpenHandsSession(session);
   if (session.agent === 'vibe') return readVibeSession(session);
   if (session.agent === 'amazon-q') return readAmazonQSession(session, env);
-  if (session.agent === 'freehand') return readFreehandSession(session);
+  if (session.agent === 'deepcode') return readDeepCodeSession(session);
   if (session.agent === 'copilot') return readCopilotSession(session, env);
   if (session.agent === 'cline') return readClineSession(session);
   if (session.agent === 'aider') return readAiderSession(session);

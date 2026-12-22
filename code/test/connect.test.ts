@@ -220,17 +220,17 @@ function fixture(client: Client, stale: boolean): { text: string; keep: string[]
         text: `{\n  "mcpServers": {\n    "other": {\n      "type": "stdio",\n      "command": "other-server",\n      "args": ["--flag"],\n      "timeout": 120000,\n      "disabled": false\n    }${stale ? `,\n    "baton": {\n      "command": "node",\n      "args": [${old}]\n    }` : ''}\n  }\n}\n`,
         keep: ['      "command": "other-server",', '      "disabled": false'],
       };
-    case 'freehand':
-      // Freehand's config.json: plain JSON (read with json.loads), its other settings beside "mcp_servers" and a stdio server.
-      return {
-        text: `{\n "provider": "openai-responses",\n "model": "gpt-6.1-sol",\n "projects": {\n  "/p": "trusted"\n },\n "mcp_servers": {\n  "other": {\n   "command": "other-server",\n   "args": [\n    "--flag"\n   ],\n   "env": {\n    "NAME": "café"\n   }\n  }${stale ? `,\n  "baton": {\n   "command": "node",\n   "args": [${old}]\n  }` : ''}\n }\n}\n`,
-        keep: [' "provider": "openai-responses",', ' "model": "gpt-6.1-sol",', ' "projects": {', '   "env": {', '    "NAME": "café"'],
-      };
     case 'codebuff':
       // Codebuff's ~/.agents/mcp.json: plain JSON (checked by zod), "mcpServers", entries { command, args, env? }.
       return {
         text: `{\n  "mcpServers": {\n    "other": {\n      "command": "other-server",\n      "args": ["--flag"],\n      "env": {\n        "NAME": "café"\n      }\n    }${stale ? `,\n    "baton": { "command": "node", "args": [${old}] }` : ''}\n  }\n}\n`,
         keep: ['      "command": "other-server",', '        "NAME": "café"'],
+      };
+    case 'deepcode':
+      // Deep Code CLI's ~/.deepcode/settings.json: plain JSON (read with JSON.parse), an env block and other settings beside mcpServers.
+      return {
+        text: `{\n  "env": {\n    "MODEL": "deepseek-v4-pro",\n    "API_KEY": "sk-test-not-real"\n  },\n  "thinkingEnabled": true,\n  "mcpServers": {\n    "other": {\n      "command": "other-server",\n      "args": ["--flag"],\n      "env": { "NAME": "café" }\n    }${stale ? `,\n    "baton": {\n      "command": "node",\n      "args": [${old}]\n    }` : ''}\n  }\n}\n`,
+        keep: ['  "env": {', '    "MODEL": "deepseek-v4-pro",', '    "API_KEY": "sk-test-not-real"', '  "thinkingEnabled": true,', '      "command": "other-server",', '      "env": { "NAME": "café" }'],
       };
     case 'vscode':
     case 'cursor':
@@ -495,6 +495,11 @@ test('the files are where each client reads them, inside the temporary HOME, APP
   assert.equal(configFile('codebuff', mac, { home: '/h', env: {}, global: true }), path.posix.join('/h', '.agents', 'mcp.json'), 'one file for every project');
   assert.equal(configFile('codebuff', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.agents', 'mcp.json'));
   assert.equal(configFile('codebuff', win, { home: 'C:\\Users\\u', env: { FREEBUFF_CONFIG_DIR: 'D:\\m' } }), path.win32.join('C:\\Users\\u', '.agents', 'mcp.json'), 'the config dir is not the MCP file');
+  // Deep Code CLI: ~/.deepcode/settings.json; BATON_DEEPCODE_DIR (Baton's own) replaces ~/.deepcode; one file for every project.
+  assert.equal(configFile('deepcode', mac, { home: '/h', env: {} }), path.posix.join('/h', '.deepcode', 'settings.json'));
+  assert.equal(configFile('deepcode', linux, { home: '/h', env: { BATON_DEEPCODE_DIR: '/d' } }), path.posix.join('/d', 'settings.json'));
+  assert.equal(configFile('deepcode', mac, { home: '/h', env: {}, global: true }), path.posix.join('/h', '.deepcode', 'settings.json'), 'one file for every project');
+  assert.equal(configFile('deepcode', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.deepcode', 'settings.json'));
   // Qwen Code: ~/.qwen/settings.json; QWEN_HOME replaces ~/.qwen itself (~ is the home folder, a relative one is from the project).
   assert.equal(configFile('qwen', mac, opts), path.posix.join('/h', '.qwen', 'settings.json'));
   assert.equal(configFile('qwen', linux, { ...opts, env: { QWEN_HOME: '/q' } }), path.posix.join('/q', 'settings.json'));
@@ -568,6 +573,8 @@ test('the entries: the printed server and agent; an absolute Node for the deskto
   assert.deepEqual(entryFor('amazon-q', input), { command: 'node', args });
   // Codebuff: the standard { command, args } in "mcpServers"; a terminal agent, so `node`.
   assert.deepEqual(entryFor('codebuff', input), { command: 'node', args });
+  // Deep Code CLI: { command, args } (its McpServerConfig); a terminal agent, so `node`.
+  assert.deepEqual(entryFor('deepcode', input), { command: 'node', args });
   assert.deepEqual(entryFor('crush', { ...input, mcp: '/c/$HOME/co`de/mcp.js' }), { type: 'stdio', command: 'node', args: ['/c/\\$HOME/co\\`de/mcp.js', '--agent', 'x'] });
   assert.deepEqual(entryFor('opencode', input), { type: 'local', command: ['/n/bin/node', ...args], enabled: true });
   // Copilot CLI: its own type word, all tools, a terminal agent so `node` (its token is never in it).
@@ -1757,6 +1764,7 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['vibe', []],
     ['amazon-q', []],
     ['codebuff', []],
+    ['deepcode', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // Goose's config.yaml must exist (its own first run makes it): a minimal one, as `goose configure` leaves it.
   const goose = configFile('goose', { platform: process.platform, project: c.project }, { home: c.home, env: c.env });
@@ -1794,6 +1802,12 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
   const kimiEntry = (JSON.parse(kimiText) as { mcpServers: { baton: Record<string, unknown> } }).mcpServers.baton;
   assert.deepEqual(Object.keys(kimiEntry).sort(), ['args', 'command']);
   assert.deepEqual((kimiEntry.args as string[]).slice(1), ['--agent', 'kimi'], 'the label matches the handoff label <user>/kimi');
+  // Deep Code CLI's user settings.json, <home>/.deepcode/settings.json: plain JSON, { command, args }.
+  const dcText = readFileSync(path.join(c.home, '.deepcode', 'settings.json'), 'utf8');
+  assert.ok(!/\/\/|\/\*|,\s*[}\]]/.test(dcText), 'no comments, no trailing commas');
+  const dcEntry = (JSON.parse(dcText) as { mcpServers: { baton: Record<string, unknown> } }).mcpServers.baton;
+  assert.deepEqual(Object.keys(dcEntry).sort(), ['args', 'command']);
+  assert.deepEqual((dcEntry.args as string[]).slice(1), ['--agent', 'deepcode'], 'the label matches the handoff label <user>/deepcode');
   // Freehand's one file, <home>/.freehand/config.json: plain JSON (read with json.loads), "mcp_servers", { command, args }.
   const freehandText = readFileSync(path.join(c.home, '.freehand', 'config.json'), 'utf8');
   assert.ok(!/\/\/|\/\*|,\s*[}\]]/.test(freehandText), 'no comments, no trailing commas');
@@ -1910,7 +1924,7 @@ test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --
 
 test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
   const c = cliSandbox();
-  const [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazonq] = await Promise.all(['claude-code', 'codex', 'open-interpreter', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazonq, deepcode] = await Promise.all(['claude-code', 'codex', 'open-interpreter', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode'].map((client) => baton(c, ['mcp-config', '--client', client])));
   const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
   const args = (agent: string) => [mcp, '--agent', agent];
   // Byte for byte what mcp-config printed before --write existed.
@@ -1978,7 +1992,10 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.equal(amazonq.code, 0, amazonq.stderr);
   assert.deepEqual(JSON.parse(amazonq.stdout), { mcpServers: { baton: { command: 'node', args: args('amazon-q') } } });
   assert.match(amazonq.stderr, /Merge this into "mcpServers" in .*amazonq[\\/]mcp\.json .*plain JSON.*q mcp add --name baton --command node --args '.*' --args '--agent' --args 'amazon-q'; or run this again with --write\. Amazon Q answers in text: the gallery is a link\./);
-  for (const r of [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazonq]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  assert.equal(deepcode.code, 0, deepcode.stderr);
+  assert.deepEqual(JSON.parse(deepcode.stdout), { mcpServers: { baton: { command: 'node', args: args('deepcode') } } });
+  assert.match(deepcode.stderr, /Merge this into "mcpServers" in .*\.deepcode[\\/]settings\.json \(plain JSON\), or run this again with --write\. Deep Code CLI answers in text: the gallery is a link\./);
+  for (const r of [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazonq, deepcode]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.deepEqual(readdirSync(c.project), []);
 });
 

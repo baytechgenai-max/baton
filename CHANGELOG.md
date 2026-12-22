@@ -162,6 +162,17 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   the root `AGENTS.md` Codebuff reads into its system prompt when a chat starts (`.baton/handoff.md` when you have your own
   `AGENTS.md` or `CLAUDE.md`), kept out of git. `baton mcp-config --client codebuff [--write|--remove]` edits
   `~/.agents/mcp.json`, `"mcpServers"` `{ command, args }`, plain JSON. Codebuff draws no MCP Apps views.
+- Deep Code CLI, both ways: `baton handoff --from-session` also reads Deep Code CLI's sessions
+  (`~/.deepcode/projects/<project code>/<session id>.jsonl`, one JSON message per line, and `sessions-index.json` naming
+  the project folder; `BATON_DEEPCODE_DIR` replaces `~/.deepcode`; source lessweb/deepcode-cli v0.7.2, 09e1e49, Deep
+  Code CLI not run): plan from `UpdatePlan`'s markdown task list, files from `write` / `edit`, commands with `bash`'s
+  exit code, a timeout or signal without one, background runs from their completion system message, or "outcome not
+  recorded by Deep Code CLI" for a background run nobody saw end or a call with no result; refused and invalid calls
+  left out; unanswered `AskUserQuestion` calls and a last question. Published as `<user>/deepcode`. `baton resume
+  --agent deepcode` writes the brief to `.deepcode/AGENTS.md`, Deep Code CLI's project instructions, read instead of the
+  repository's `AGENTS.md` when a session starts (`.baton/handoff.md` when you have your own), kept out of git. `baton
+  mcp-config --client deepcode [--write|--remove]` edits `~/.deepcode/settings.json`, `"mcpServers"` `{ command, args }`,
+  plain JSON. Deep Code CLI draws no MCP Apps views.
 - Briefs after a stranger's QA: files a session's successful shell commands wrote (`sed -i`, `perl -i`, `> file`, `tee`, `touch`, `cp` / `mv` targets, `rm`; read from the command line) are listed as "changed by a command", and other uncommitted files in the working tree apart as not traced to the session (`files_untraced`); the preview's heading states the session's own times, as the brief does (not when its file was last written); without `--yes` and without a terminal, the brief is also kept in `.git/baton/review.md` to read; `baton resume` run by a person adds one line saying how to give the AGENTS.md / CLAUDE.md block to the agent.
 - An Agent Skill (`skills/baton/SKILL.md`).
 
