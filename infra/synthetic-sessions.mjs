@@ -1015,10 +1015,13 @@ export async function writeVibeSession(vibeDir, cwd) {
  * results Forge's element text. A to-do list (todo_write, sent as changes), a write of NOTES.md, a patch of greet.js,
  * two runs of test.js (one fails with exit 1), and a question in the last message.
  */
-export async function writeForgeSession(baseDir, cwd) {
+export async function writeForgeSession(baseDir, cwd, distDir) {
   const write = sqliteWriter();
   if (!write) return undefined;
-  const { forgeWorkspaceId } = await import(new URL('../code/dist/forge-session.js', import.meta.url).href);
+  // The workspace hash comes from the built baton; try-handoff passes the folder of the build it runs (`--cli`),
+  // since a checkout that was never built has no code/dist of its own (the git-install check).
+  const moduleUrl = distDir ? pathToFileURL(path.join(distDir, 'forge-session.js')).href : new URL('../code/dist/forge-session.js', import.meta.url).href;
+  const { forgeWorkspaceId } = await import(moduleUrl);
   const id = '2f4c5e6a-1b2d-4c3e-8f9a-0b1c2d3e4f5a';
   const el = (name, attrs, body = '') => {
     const keys = Object.keys(attrs);

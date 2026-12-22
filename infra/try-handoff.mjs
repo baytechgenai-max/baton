@@ -850,7 +850,7 @@ try {
     throw new Error('The Codewhale brief is not in .codewhale/rules/baton-handoff.md, git sees it, or AGENTS.md changed.');
   }
   // Forge: .forge.db under BATON_FORGE_DIR (SQLite: needs a writer to make the session).
-  const forge = await writeForgeSession(path.join(sandbox, 'forge'), project);
+  const forge = await writeForgeSession(path.join(sandbox, 'forge'), project, path.dirname(cli));
   if (!forge) {
     console.log('\nForge (a) and (b): skipped. Forge keeps its sessions in SQLite, and neither Node\'s sqlite (22.13 or later) nor the sqlite3 command is here to write or read one.');
   } else {
