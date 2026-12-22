@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, REASONIX_CONTEXT, REASONIX_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, REASONIX_CONTEXT, REASONIX_FALLBACK, QODER_RULES, QODER_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 import { freehandHomeDir } from './freehand-session.js';
 
@@ -340,11 +340,13 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * two name Janus, not pi.
  * Reasonix sets `REASONIX_AGENT_CHILD=1` in every shell and tool subprocess its host starts (studio v2.61.0
  * `internal/base/secrets/redact.go` `AgentChildEnv`), so it names Reasonix and nothing else.
+ * Qoder CLI puts `QODER_CLI=1` in the environment of every shell it starts (`beforeSanitization` in
+ * `@qoder-ai/qodercli` 1.2.3) and of every MCP server it launches, so it names Qoder CLI and nothing else.
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
-export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode' | 'janus' | 'reasonix' | undefined {
-  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode' | 'janus' | 'reasonix')[] = [];
+export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode' | 'janus' | 'reasonix' | 'qoder' | undefined {
+  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode' | 'janus' | 'reasonix' | 'qoder')[] = [];
   if (env.CLAUDECODE === '1') found.push('claude-code');
   if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED) found.push('codex');
   if (env.GEMINI_CLI === '1') found.push('gemini');
@@ -364,6 +366,7 @@ export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code
   else if (env.PI_CODING_AGENT === 'true') found.push('pi');
   if (env.JCODE_SESSION_ID) found.push('jcode');
   if (env.REASONIX_AGENT_CHILD === '1') found.push('reasonix');
+  if (env.QODER_CLI === '1') found.push('qoder');
   return found.length === 1 ? found[0] : undefined;
 }
 
@@ -416,6 +419,12 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // keeps the context it began with.
     if (callingAgent(env) === 'reasonix') return `The brief is in Reasonix's project instructions now (${REASONIX_CONTEXT}, or the file named above): Reasonix reads it when a session starts, so read the file now or start a new session in this folder.`;
     return `Next: start a new Reasonix session (reasonix) at the top of this repository (Reasonix loads ${REASONIX_CONTEXT} with AGENTS.md and CLAUDE.md when a session starts): when the line above says ${REASONIX_CONTEXT}, the session has the brief. Otherwise tell Reasonix "read ${REASONIX_FALLBACK}" in your first message. Delete the file once the work is picked up.`;
+  }
+  if (format === 'qoder') {
+    // Qoder CLI loads the project's rules (.qoder/rules/**/*.md) and AGENTS.md when a session starts, in a trusted
+    // workspace (@qoder-ai/qodercli 1.2.3, docs.qoder.com/cli/memory); a running session keeps the context it began with.
+    if (callingAgent(env) === 'qoder') return `The brief is in Qoder CLI's project rules now (${QODER_RULES}, or the file named above): Qoder CLI reads .qoder/rules when a session starts, so read the file now or start a new session in this folder.`;
+    return `Next: start a new Qoder CLI session (qoder) at the top of this repository and trust the folder when it asks (Qoder CLI reads .qoder/rules and AGENTS.md only in a trusted workspace): when the line above says ${QODER_RULES}, the session has the brief. Otherwise tell Qoder CLI "read ${QODER_FALLBACK}" in your first message. Delete the file once the work is picked up.`;
   }
   if (format === 'codebuff') {
     // Codebuff reads the root AGENTS.md (or CLAUDE.md) into the system prompt when a chat starts; a chat resumed from
@@ -1958,6 +1967,73 @@ export async function writeReasonixContext(repoDir: string, text: string): Promi
     return { file, via: 'file', excluded: await excludeFromGit(repo, REASONIX_FALLBACK, why) };
   }
   throw new Error(`This repository has a ${REASONIX_CONTEXT} that Baton did not write (or git tracks it) and a ${REASONIX_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
+}
+
+export interface QoderContextResult {
+  /** The file the brief is in ({@link QODER_RULES}, or {@link QODER_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** `rules`: `.qoder/rules/baton-handoff.md`, read as a project rule; `file`: a plain file Qoder CLI is told to read. */
+  via: 'rules' | 'file';
+  /** The repository's own AGENTS.md at the top (Qoder CLI reads it too), left as it is. */
+  beside: string[];
+}
+
+/**
+ * Write the brief, in the Qoder CLI format, where Qoder CLI reads project rules, and keep it out of git
+ * (`info/exclude`, as for the other agents). Qoder CLI (`@qoder-ai/qodercli` 1.2.3; docs.qoder.com/cli/memory) loads
+ * every `.md` under `<project>/.qoder/rules/` (searched recursively; a rule with no loading frontmatter is always
+ * active) and the project's `AGENTS.md` (the `context.fileName` setting, default AGENTS.md), `AGENTS.local.md` and
+ * `AGENTS.override.md`, searched upward to the project root, into the context of a session started in a trusted
+ * workspace:
+ * - no `.qoder/rules/baton-handoff.md` of the person's (none, or one Baton wrote: {@link HANDOFF_MARK} in its first
+ *   lines): the brief is that file, read beside the repository's own rules and AGENTS.md, which stay as they are;
+ * - the person's own (any letter case of the folder or the file, as a case-insensitive disk would read it), or a
+ *   symlinked `.qoder` or `.qoder/rules`: {@link QODER_FALLBACK}, a plain file; the caller says how to have Qoder CLI
+ *   read it.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the
+ * brief is printed).
+ */
+export async function writeQoderContext(repoDir: string, text: string): Promise<QoderContextResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for Qoder CLI (never committed)';
+  const names = await readdir(repo).catch(() => [] as string[]);
+  // AGENTS.md in any letter case: on a case-insensitive disk Qoder CLI reads any of them.
+  const top = names.find((n) => n.toLowerCase() === 'agents.md');
+  const topText = top ? await readFile(path.join(repo, top), 'utf8').catch(() => undefined) : undefined;
+  const beside = top && topText !== undefined && !ours(topText) ? [top] : [];
+  // `.qoder/rules/baton-handoff.md` in any letter case of the folder or the file.
+  const ruleDir = names.find((n) => n.toLowerCase() === '.qoder');
+  const ruleDirPath = path.join(repo, ruleDir ?? '.qoder');
+  const ruleDirLink = await lstat(ruleDirPath).then((st) => st.isSymbolicLink()).catch(() => false);
+  const rulesPath = path.join(ruleDirPath, 'rules');
+  const rulesLink = await lstat(rulesPath).then((st) => st.isSymbolicLink()).catch(() => false);
+  const entries = ruleDirLink || rulesLink ? [] : await readdir(rulesPath).catch(() => [] as string[]);
+  const existing = entries.find((n) => n.toLowerCase() === 'baton-handoff.md');
+  let free = !ruleDirLink && !rulesLink && !(await tracked(repo, QODER_RULES));
+  if (existing) {
+    const existingText = await readFile(path.join(rulesPath, existing), 'utf8').catch(() => undefined);
+    if ((existingText !== undefined && !ours(existingText)) || (await tracked(repo, `${ruleDir ?? '.qoder'}/rules/${existing}`))) free = false;
+  }
+  if (free) {
+    const fileName = existing ?? 'baton-handoff.md';
+    const rel = `${ruleDir ?? '.qoder'}/rules/${fileName}`;
+    const file = path.join(repo, ...rel.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'rules', excluded: await excludeFromGit(repo, rel, why), beside };
+  }
+  const fallback = await readFile(path.join(repo, ...QODER_FALLBACK.split('/')), 'utf8').catch(() => undefined);
+  if ((fallback === undefined || ours(fallback)) && !(await tracked(repo, QODER_FALLBACK))) {
+    const file = path.join(repo, ...QODER_FALLBACK.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'file', excluded: await excludeFromGit(repo, QODER_FALLBACK, why), beside };
+  }
+  throw new Error(`This repository has a ${QODER_RULES} that Baton did not write (or git tracks it) and a ${QODER_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface AiderHandoffResult {

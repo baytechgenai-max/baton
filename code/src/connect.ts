@@ -352,6 +352,18 @@
  *   MCP Apps views (its terminal and desktop answer in text): the tools answer in text and the gallery is a link. The
  *   agent label is `reasonix`, the name a handoff `--to reasonix` is addressed to (and `<user>/reasonix` in the roster).
  *
+ * - Qoder CLI (Alibaba's terminal agent, `qoder` / `qodercli`, npm `@qoder-ai/qodercli` 1.2.3; docs.qoder.com/cli), as
+ *   read in its docs and published bundle; Qoder CLI was not run here. Its user settings file `~/.qoder/settings.json`
+ *   (under `$QODER_CONFIG_DIR` when set, else `$QODER_CLI_HOME` or the home folder joined with `$QODER_CONFIG_DIR_NAME`
+ *   or `.qoder`; `si` in the bundle) holds `mcpServers` for every project (`docs.qoder.com/cli/mcp-reference`). Its
+ *   project files: `.qoder/settings.local.json` (`mcpServers`, the default scope of `qoder mcp add`, loaded only in a
+ *   trusted folder), `.qoder/settings.json` (`mcpServers`) and `.mcp.json` (`mcpServers`), both project-level files
+ *   requiring approval (`mcp.enableAllProjectMcpServers` or `mcp.enabledProjectMcpServers`). Baton writes the user
+ *   settings file with `--global`, and the default-scope `.qoder/settings.local.json` for a project. Top-level
+ *   `mcpServers`, entries `{ command, args, env?, cwd? }`, plain JSON, other fields kept. Qoder CLI draws no MCP Apps
+ *   views (its terminal answers in text): the tools answer in text and the gallery is a link. The agent label is
+ *   `qoder`, the name a handoff `--to qoder` is addressed to (and `<user>/qoder` in the roster).
+ *
  * - Amazon Q Developer CLI (AWS's terminal agent, `q`, github.com/aws/amazon-q-developer-cli), as read at tag v1.19.7
  *   (cf39ab6); Amazon Q was not run here. Its global MCP file: `~/.aws/amazonq/mcp.json` (`crates/chat-cli/src/util/paths.rs`
  *   `global::MCP_CONFIG`, `src/cli/mcp.rs` default scope); a project `.amazonq/mcp.json`
@@ -417,7 +429,7 @@ import { planVibeConfig, removeVibeConfig, VibeTomlError } from './vibe-toml.js'
 import { DshYamlError, planDshPatch, removeDshPatch } from './dsh-yaml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp', 'pi', 'jcode', 'janus', 'reasonix', 'dsh'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp', 'pi', 'jcode', 'janus', 'reasonix', 'qoder', 'dsh'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -453,9 +465,10 @@ export const CLIENT_NAMES: Record<Client, string> = {
   dsh: 'DeepSeek Harness',
   janus: 'Janus',
   reasonix: 'Reasonix',
+  qoder: 'Qoder CLI',
 };
 /** Clients with a second, user-wide file (`--global`). */
-export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue', 'mimocode', 'pi', 'jcode', 'janus', 'reasonix'];
+export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue', 'mimocode', 'pi', 'jcode', 'janus', 'reasonix', 'qoder'];
 /** Desktop apps that may start a server without the shell's PATH: they get an absolute Node (OpenCode as Cursor). */
 const GUI_CLIENTS: readonly Client[] = ['claude-desktop', 'vscode', 'cursor', 'opencode', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'dsh'];
 /** Platforms Claude Desktop runs on (Linux as a beta). */
@@ -533,6 +546,8 @@ export const PI_KEEP = ['enabled', 'exposure', 'toolExposure', 'timeout', 'proto
 export const JCODE_KEEP = ['env', 'shared', 'type', 'headers', 'enabled', 'disabled', 'timeout_secs'] as const;
 /** Reasonix's entry keys that are the user's (PluginEntry / mcpServerSpec): not a difference, kept on update. */
 export const REASONIX_KEEP = ['env', 'type', 'auto_start', 'load', 'startup_timeout_seconds', 'call_timeout_seconds', 'tool_timeout_seconds', 'disabled_tools', 'alwaysLoad', 'always_load', 'concurrency', 'headers', 'url'] as const;
+/** Qoder CLI's entry keys that are the user's (docs.qoder.com/cli/mcp-reference: the fields a server entry takes): not a difference, kept on update. */
+export const QODER_KEEP = ['type', 'env', 'cwd', 'timeout', 'description', 'trust', 'includeTools', 'excludeTools', 'disabled', 'alwaysAllow', 'protocolVersion', 'oauth', 'qoder_url'] as const;
 
 /** The file VS Code's entry goes in: its own `.vscode/mcp.json` (its docs: deprecated, removed February 2027) or the project's `.mcp.json`. */
 export type VscodeFile = 'vscode' | 'root';
@@ -825,6 +840,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'reasonix':
       // The project's .mcp.json (Claude Code's file, read at the workspace root); with --global the Reasonix home's config.toml ([[plugins]]).
       return options.global ? p.join(reasonixHomeDir(p, home, input.project, env), 'config.toml') : p.join(input.project, '.mcp.json');
+    case 'qoder':
+      // The user settings.json under the Qoder home for every project; the project's .qoder/settings.local.json (the default scope of `qoder mcp add`, read in a trusted folder).
+      return options.global ? p.join(qoderHomeDir(p, home, input.project, env), 'settings.json') : p.join(input.project, '.qoder', 'settings.local.json');
   }
 }
 
@@ -1060,6 +1078,20 @@ export function reasonixHomeDir(p: path.PlatformPath, home: string, project: str
   return p.join(home, '.reasonix');
 }
 
+/**
+ * Qoder CLI's user configuration folder (`si` in `@qoder-ai/qodercli` 1.2.3; docs.qoder.com/cli/sessions): `$BATON_QODER_DIR`
+ * (Baton's own, for tests), else `$QODER_CONFIG_DIR` (resolved against the project), else `$QODER_CLI_HOME` (resolved;
+ * the home folder when unset) joined with `$QODER_CONFIG_DIR_NAME` when set, else `.qoder`. The same on every platform
+ * (Windows too: `~/.qoder`, not `%APPDATA%`).
+ */
+export function qoderHomeDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
+  const raw = env.BATON_QODER_DIR?.trim() || env.QODER_CONFIG_DIR?.trim();
+  if (raw) return p.isAbsolute(raw) ? raw : p.resolve(project, raw);
+  const base = env.QODER_CLI_HOME?.trim();
+  const baseDir = base ? (p.isAbsolute(base) ? base : p.resolve(project, base)) : home;
+  return p.join(baseDir, env.QODER_CONFIG_DIR_NAME?.trim() || '.qoder');
+}
+
 /** A config file that does not parse, or holds the entry in a form this does not edit. */
 /** DeepSeek Harness home: $DSH_HOME (blank is unset, ~ expanded, a relative one from the project), else ~/.dsh (resolveDshHome). */
 export function dshHomeDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
@@ -1099,7 +1131,7 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
     comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'mimocode' || client === 'copilot' || client === 'zed',
     trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed' || client === 'mimocode',
     entry: entryFor(client, input),
-    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : client === 'forge' ? { keep: FORGE_KEEP } : client === 'openhands' ? { keep: OPENHANDS_KEEP } : client === 'pi' ? { keep: PI_KEEP } : client === 'jcode' ? { keep: JCODE_KEEP } : client === 'reasonix' ? { keep: REASONIX_KEEP } : {}),
+    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : client === 'forge' ? { keep: FORGE_KEEP } : client === 'openhands' ? { keep: OPENHANDS_KEEP } : client === 'pi' ? { keep: PI_KEEP } : client === 'jcode' ? { keep: JCODE_KEEP } : client === 'reasonix' ? { keep: REASONIX_KEEP } : client === 'qoder' ? { keep: QODER_KEEP } : {}),
   };
 }
 
@@ -2322,6 +2354,14 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `Reasonix reads its MCP servers when a session starts: start reasonix in ${global ? 'any folder' : 'this folder'}; \`reasonix mcp list\` lists them and /mcp in a session shows or reconnects them.`,
         "Reasonix does not render MCP Apps views (its terminal and desktop answer in text), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
       ].join('\n');
+    case 'qoder':
+      return [
+        global
+          ? "That is Qoder CLI's user settings.json under its home folder ($QODER_CONFIG_DIR, else $QODER_CLI_HOME or ~/.qoder; ~/.qoder by default): its mcpServers apply to every project (Baton is not tied to one)."
+          : `That is the project's .qoder/settings.local.json, the default scope of \`qoder mcp add\`: Qoder CLI loads it only in a folder you trust (start qoder in ${input.project} and trust it when it asks).`,
+        `Qoder CLI reads its MCP servers when a session starts: start qoder in ${global ? 'any folder' : 'this folder'}; \`qoder mcp list\` lists them and /mcp in a session shows or reconnects them.`,
+        "Qoder CLI does not draw MCP Apps views (its terminal answers in text), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
+      ].join('\n');
     case 'kimi':
       return [
         "That is Kimi CLI's MCP file: it applies to every project (Baton is not tied to one).",
@@ -2403,7 +2443,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json), continue (~/.continue/mcpServers/), pi (~/.pi/agent/mcp.json), jcode (~/.jcode/mcp.json, $JCODE_HOME/mcp.json), janus (~/.janus/agent/mcp.json, $JANUS_HOME/agent/mcp.json), reasonix (~/.reasonix/config.toml, $REASONIX_HOME/config.toml) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' || client === 'omp' || client === 'janus' || client === 'dsh' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json), continue (~/.continue/mcpServers/), pi (~/.pi/agent/mcp.json), jcode (~/.jcode/mcp.json, $JCODE_HOME/mcp.json), janus (~/.janus/agent/mcp.json, $JANUS_HOME/agent/mcp.json), reasonix (~/.reasonix/config.toml, $REASONIX_HOME/config.toml), qoder (~/.qoder/settings.json, $QODER_CONFIG_DIR/settings.json) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' || client === 'omp' || client === 'janus' || client === 'dsh' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {
