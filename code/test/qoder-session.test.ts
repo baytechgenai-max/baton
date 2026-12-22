@@ -141,7 +141,7 @@ test('Qoder CLI paths: home (QODER_CONFIG_DIR, QODER_CLI_HOME, QODER_CONFIG_DIR_
   assert.equal(qoderHome({ HOME: '/Users/me', USERPROFILE: 'C:\\Users\\me' }, 'darwin'), path.posix.join('/Users/me', '.qoder'));
   // QODER_CONFIG_DIR wins and is resolved against the working folder (Qoder's si()).
   assert.equal(qoderHome({ HOME: '/Users/me', QODER_CONFIG_DIR: '/var/qoder' }, 'darwin'), '/var/qoder');
-  assert.equal(qoderHome({ HOME: '/Users/me', QODER_CONFIG_DIR: 'rel/q' }, 'darwin'), path.resolve('rel/q'));
+  assert.equal(qoderHome({ HOME: '/Users/me', QODER_CONFIG_DIR: 'rel/q' }, 'darwin'), path.posix.resolve('rel/q'));
   // QODER_CLI_HOME is the base folder; QODER_CONFIG_DIR_NAME its name.
   assert.equal(qoderHome({ HOME: '/Users/me', QODER_CLI_HOME: '/opt/qcli' }, 'darwin'), path.posix.join('/opt/qcli', '.qoder'));
   assert.equal(qoderHome({ HOME: '/Users/me', QODER_CLI_HOME: '/opt/qcli', QODER_CONFIG_DIR_NAME: '.qoder-alt' }, 'darwin'), path.posix.join('/opt/qcli', '.qoder-alt'));
