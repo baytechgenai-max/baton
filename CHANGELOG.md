@@ -217,6 +217,16 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   with jcode's own `"servers"` key is edited under `"servers"`, since jcode fails to parse a file holding both). jcode
   draws no MCP Apps views. A `bash` timeout on jcode's Unix detached foreground path (its message lacks "(not killed)")
   counts as outcome not recorded, like the in-process one.
+- DeepSeek Harness (`dsh`) as an `mcp-config` client: `baton mcp-config --client dsh [--write|--remove]` edits the home-level
+  user patch layer, `$DSH_HOME/cordis.patch.yml` (`~/.dsh/cordis.patch.yml`; `$DSH_HOME` resolved as dsh's `resolveDshHome`
+  does: blank is unset, `~` expanded, a relative value from the working folder), which dsh applies over every profile
+  (`apps/cli/README.md` "Profiles"). The patch is a top-level YAML list; Baton appends `- insert:` with one
+  `@deepseek-ai/dsh-mcp-client` row (`serverName: baton`, `transport: stdio`, `command` this Node by its absolute path,
+  `args`; `packages/mcp/mcp-client/README.md`, `docs/user/guide/mcp-memory.md`), keeping comments and other rows (a `[]`
+  template line is replaced, and put back on `--remove`; a file Baton made is deleted again). One file for every profile,
+  so no `--global`; the dsh home must exist. dsh scrubs `*TOKEN*`/`*KEY*`/`*SECRET*`/`*PASSWORD*` and `DSH_*` from a stdio
+  server's environment; Baton's server reads its token from `~/.baton/config.json`. Core dsh draws no MCP Apps views (the
+  community `dsh-mcp-apps` plugin does); the tools appear as `mcp__baton__baton_*`. dsh was not run with `--write`.
 - Briefs after a stranger's QA: files a session's successful shell commands wrote (`sed -i`, `perl -i`, `> file`, `tee`, `touch`, `cp` / `mv` targets, `rm`; read from the command line) are listed as "changed by a command", and other uncommitted files in the working tree apart as not traced to the session (`files_untraced`); the preview's heading states the session's own times, as the brief does (not when its file was last written); without `--yes` and without a terminal, the brief is also kept in `.git/baton/review.md` to read; `baton resume` run by a person adds one line saying how to give the AGENTS.md / CLAUDE.md block to the agent.
 - An Agent Skill (`skills/baton/SKILL.md`).
 

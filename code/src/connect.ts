@@ -390,9 +390,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goose-yaml.js';
 import { planVibeConfig, removeVibeConfig, VibeTomlError } from './vibe-toml.js';
+import { DshYamlError, planDshPatch, removeDshPatch } from './dsh-yaml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp', 'pi', 'jcode'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp', 'pi', 'jcode', 'dsh'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -425,11 +426,12 @@ export const CLIENT_NAMES: Record<Client, string> = {
   omp: 'oh-my-pi',
   pi: 'pi',
   jcode: 'jcode',
+  dsh: 'DeepSeek Harness',
 };
 /** Clients with a second, user-wide file (`--global`). */
 export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue', 'mimocode', 'pi', 'jcode'];
 /** Desktop apps that may start a server without the shell's PATH: they get an absolute Node (OpenCode as Cursor). */
-const GUI_CLIENTS: readonly Client[] = ['claude-desktop', 'vscode', 'cursor', 'opencode', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose'];
+const GUI_CLIENTS: readonly Client[] = ['claude-desktop', 'vscode', 'cursor', 'opencode', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'dsh'];
 /** Platforms Claude Desktop runs on (Linux as a beta). */
 const CLAUDE_DESKTOP_PLATFORMS: readonly NodeJS.Platform[] = ['darwin', 'win32', 'linux'];
 
@@ -786,6 +788,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'jcode':
       // The project's .jcode/mcp.json (McpConfig::load_for_dir, before .mcp.json and .claude/mcp.json); with --global the jcode home's mcp.json ($JCODE_HOME/mcp.json), for every project.
       return options.global ? p.join(jcodeConfigDir(p, home, input.project, env), 'mcp.json') : p.join(input.project, '.jcode', 'mcp.json');
+    case 'dsh':
+      // The home-level user patch layer, $DSH_HOME/cordis.patch.yml, applied over every dsh profile: --global is not taken.
+      return p.join(dshHomeDir(p, home, input.project, env), 'cordis.patch.yml');
   }
 }
 
@@ -972,13 +977,22 @@ export function jcodeConfigDir(p: path.PlatformPath, home: string, project: stri
 }
 
 /** A config file that does not parse, or holds the entry in a form this does not edit. */
+/** DeepSeek Harness home: $DSH_HOME (blank is unset, ~ expanded, a relative one from the project), else ~/.dsh (resolveDshHome). */
+export function dshHomeDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
+  const raw = env.DSH_HOME?.trim();
+  if (!raw) return p.join(home, '.dsh');
+  if (raw === '~') return home;
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) return p.join(home, raw.slice(2));
+  return p.isAbsolute(raw) ? raw : p.resolve(project, raw);
+}
+
 export class ConfigError extends Error {}
 
 export interface Target {
   client: Client;
   file: string;
   /** `yaml` is Continue's block file (Baton's own, written whole), `goose-yaml` Goose's config.yaml (goose-yaml.ts), `vibe-toml` Mistral Vibe's config.toml (vibe-toml.ts). */
-  format: 'json' | 'toml' | 'yaml' | 'goose-yaml' | 'vibe-toml';
+  format: 'json' | 'toml' | 'yaml' | 'goose-yaml' | 'vibe-toml' | 'dsh-yaml';
   /** The object that holds the servers: `servers` for VS Code's own file, `mcp` for OpenCode, `extensions` for Goose, `mcp_servers` for Freehand and Mistral Vibe, `mcpServers` for the other files (the project's `.mcp.json` too). */
   key: string;
   /** JSON with `//` and `/* *\/` comments allowed (VS Code's own file, Cursor, Gemini CLI, Qwen Code, OpenCode, Copilot CLI, Kilo Code, Zed read them). */
@@ -995,7 +1009,7 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
   return {
     client,
     file: configFile(client, input, options),
-    format: client === 'codex' || client === 'open-interpreter' ? 'toml' : client === 'vibe' ? 'vibe-toml' : client === 'continue' ? 'yaml' : client === 'goose' ? 'goose-yaml' : 'json',
+    format: client === 'codex' || client === 'open-interpreter' ? 'toml' : client === 'vibe' ? 'vibe-toml' : client === 'continue' ? 'yaml' : client === 'goose' ? 'goose-yaml' : client === 'dsh' ? 'dsh-yaml' : 'json',
     key: ownVscodeFile || client === 'codewhale' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' || client === 'mimocode' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'goose' ? 'extensions' : client === 'freehand' || client === 'vibe' ? 'mcp_servers' : 'mcpServers',
     // The project's .mcp.json is shared with Claude Code, which reads plain JSON: no comments there.
     comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'mimocode' || client === 'copilot' || client === 'zed',
@@ -2142,6 +2156,12 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         'Start copilot (any folder: the server starts in the folder you run it in); `/mcp` lists the servers, `/mcp reload` picks up a change in a running session.',
         "Copilot CLI is a terminal, so Baton's gallery does not draw there: the tools still answer in text.",
       ].join('\n');
+    case 'dsh':
+      return [
+        "That is DeepSeek Harness's home patch layer ($DSH_HOME/cordis.patch.yml): it is applied over every dsh profile on this machine (web, desktop, headless, acp, sdk), so Baton is there in each.",
+        "Restart dsh (or reload its configuration where the profile watches the patch file: dsh-hmr); the tools are then mcp__baton__baton_publish, mcp__baton__baton_fetch and the rest.",
+        "Core dsh draws no MCP Apps views, so Baton's gallery does not draw there: the tools answer in text, with the gallery's link. The community dsh-mcp-apps plugin renders MCP Apps views (allowAppToolCalls 'allow' or 'approve' lets the gallery call back).",
+      ].join('\n');
     default:
       return `Start ${CLIENT_NAMES[client]} (restart it if it is running); the Baton tools are then available.`;
   }
@@ -2156,7 +2176,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json), continue (~/.continue/mcpServers/), pi (~/.pi/agent/mcp.json), jcode (~/.jcode/mcp.json, $JCODE_HOME/mcp.json) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' || client === 'omp' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json), continue (~/.continue/mcpServers/), pi (~/.pi/agent/mcp.json), jcode (~/.jcode/mcp.json, $JCODE_HOME/mcp.json) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' || client === 'omp' || client === 'dsh' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {
@@ -2174,6 +2194,13 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   if (client === 'open-interpreter' && run.env.INTERPRETER_HOME && !fs.existsSync(run.env.INTERPRETER_HOME)) {
     say(`INTERPRETER_HOME is ${run.env.INTERPRETER_HOME}, which does not exist (Open Interpreter refuses it too). Nothing changed.`);
     return 1;
+  }
+  if (client === 'dsh') {
+    const dshHome = dshHomeDir(run.input.platform === 'win32' ? path.win32 : path.posix, run.home, run.input.project, run.env);
+    if (!fs.existsSync(dshHome) || !fs.statSync(dshHome).isDirectory()) {
+      say(`DeepSeek Harness home (${dshHome}${run.env.DSH_HOME?.trim() ? ' (DSH_HOME)' : ''}) does not exist. Run dsh once (dsh web, or dsh headless) so it creates its home, then run this again. Nothing changed.`);
+      return 1;
+    }
   }
   const platformPath = run.input.platform === 'win32' ? path.win32 : path.posix;
   if (client === 'continue' && run.global) {
@@ -2290,6 +2317,13 @@ export async function runConnect(run: ConnectRun): Promise<number> {
         if (error instanceof YamlError) throw new ConfigError(error.message);
         throw error;
       }
+    } else if (t.format === 'dsh-yaml') {
+      try {
+        edit = action === 'write' ? planDshPatch(original, t.entry as StdioEntry, SERVER_NAME) : removeDshPatch(original, SERVER_NAME);
+      } catch (error) {
+        if (error instanceof DshYamlError) throw new ConfigError(error.message);
+        throw error;
+      }
     } else if (t.format === 'yaml') edit = action === 'write' ? planContinueYaml(original, t.entry as StdioEntry) : removeContinueYaml(original);
     else {
       const options = { comments: t.comments, key: t.key, trailingCommas: t.trailingCommas, ...(t.keep ? { keep: t.keep } : {}) };
@@ -2366,8 +2400,8 @@ export async function runConnect(run: ConnectRun): Promise<number> {
       say(`Claude Code's command finished, but ${t.file} does not hold the change shown above.${copy ? ` The original is in ${copy}.` : ''}`);
       return 1;
     }
-  } else if (client === 'continue' && action === 'remove') {
-    // Continue's block file is Baton's own: removing the entry removes the file (the backup has it).
+  } else if (action === 'remove' && (client === 'continue' || (client === 'dsh' && edit.text === ''))) {
+    // Continue's block file is Baton's own, and a dsh patch file Baton made is too: removing the entry removes the file (the backup has it).
     fs.rmSync(t.file);
   } else {
     // Copilot CLI keeps its file private (mode 0600); a file made here is too.
@@ -2375,7 +2409,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   }
 
   if (action === 'remove') {
-    say(`Removed Baton from ${label} (${t.file}${client === 'continue' ? ', Baton\'s own block file: deleted' : ''}).`);
+    say(`Removed Baton from ${label} (${t.file}${client === 'continue' ? ', Baton\'s own block file: deleted' : client === 'dsh' && original !== null && edit.text === '' ? ', the patch file Baton made: deleted' : ''}).`);
     if (client === 'roo' && run.global) {
       const files = rooFiles(platformPath, run.input.platform, run.home, run.env);
       for (const [editor, file] of Object.entries(files).filter(([, file]) => file !== t.file && hasEntry(file))) say(`${file} has a baton entry too: run this again with --editor ${editor} to take it out.`);

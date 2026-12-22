@@ -31,6 +31,7 @@ import {
   type RooEditor,
 } from '../src/connect.js';
 import { GOOSE_DESCRIPTION } from '../src/goose-yaml.js';
+import { dshEntryLines, planDshPatch, removeDshPatch } from '../src/dsh-yaml.js';
 import { programArgs } from './entry.js';
 
 const roots: string[] = [];
@@ -289,7 +290,7 @@ function assertEntry(s: Sandbox, client: Client, text: string): void {
 
 // Claude Desktop does not run on every platform Node does. Continue (a YAML block file of Baton's own) and Goose (YAML, a
 // config.yaml that must exist) have their own tests below.
-const here = CLIENTS.filter((c) => (c !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) && c !== 'continue' && c !== 'goose');
+const here = CLIENTS.filter((c) => (c !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) && c !== 'continue' && c !== 'goose' && c !== 'dsh');
 
 for (const client of here) {
   test(`${client}: a new file, then a re-run changes nothing, then --remove undoes it`, async () => {
@@ -564,6 +565,15 @@ test('the files are where each client reads them, inside the temporary HOME, APP
   assert.equal(configFile('jcode', win, opts), path.win32.join('C:\\p', '.jcode', 'mcp.json'));
   assert.equal(configFile('jcode', win, { home: 'C:\\Users\\u', env: {}, global: true }), path.win32.join('C:\\Users\\u', '.jcode', 'mcp.json'));
   assert.equal(configFile('jcode', win, { ...opts, global: true, env: { JCODE_HOME: 'D:\\jh' } }), path.win32.join('D:\\jh', 'mcp.json'));
+  // DeepSeek Harness: the home patch layer $DSH_HOME/cordis.patch.yml (default ~/.dsh/cordis.patch.yml); one file for every profile.
+  assert.equal(configFile('dsh', mac, { home: '/h', env: {} }), path.posix.join('/h', '.dsh', 'cordis.patch.yml'));
+  assert.equal(configFile('dsh', linux, { home: '/h', env: { DSH_HOME: '/dsh' } }), path.posix.join('/dsh', 'cordis.patch.yml'));
+  assert.equal(configFile('dsh', linux, { home: '/h', env: { DSH_HOME: '  ' } }), path.posix.join('/h', '.dsh', 'cordis.patch.yml'), 'blank DSH_HOME is unset');
+  assert.equal(configFile('dsh', linux, { home: '/h', env: { DSH_HOME: '~/d' } }), path.posix.join('/h', 'd', 'cordis.patch.yml'));
+  assert.equal(configFile('dsh', linux, { home: '/h', env: { DSH_HOME: 'rel/d' } }), path.posix.join('/p', 'rel', 'd', 'cordis.patch.yml'), 'a relative DSH_HOME is from the cwd');
+  assert.equal(configFile('dsh', mac, { home: '/h', env: {}, global: true }), path.posix.join('/h', '.dsh', 'cordis.patch.yml'), 'one file for every profile');
+  assert.equal(configFile('dsh', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.dsh', 'cordis.patch.yml'));
+  assert.equal(configFile('dsh', win, { home: 'C:\\Users\\u', env: { DSH_HOME: 'D:\\dsh' } }), path.win32.join('D:\\dsh', 'cordis.patch.yml'));
   // Qwen Code: ~/.qwen/settings.json; QWEN_HOME replaces ~/.qwen itself (~ is the home folder, a relative one is from the project).
   assert.equal(configFile('qwen', mac, opts), path.posix.join('/h', '.qwen', 'settings.json'));
   assert.equal(configFile('qwen', linux, { ...opts, env: { QWEN_HOME: '/q' } }), path.posix.join('/q', 'settings.json'));
@@ -647,6 +657,8 @@ test('the entries: the printed server and agent; an absolute Node for the deskto
   assert.deepEqual(entryFor('pi', input), { command: 'node', args });
   // jcode: { command, args }, plain JSON under "mcpServers" (type defaults to stdio); a terminal agent, so `node`.
   assert.deepEqual(entryFor('jcode', input), { command: 'node', args });
+  // DeepSeek Harness: a row started by the harness (dsh Desktop may not see the shell's PATH), so this Node by its absolute path; plain command and args.
+  assert.deepEqual(entryFor('dsh', input), { command: '/n/bin/node', args });
   assert.deepEqual(entryFor('crush', { ...input, mcp: '/c/$HOME/co`de/mcp.js' }), { type: 'stdio', command: 'node', args: ['/c/\\$HOME/co\\`de/mcp.js', '--agent', 'x'] });
   assert.deepEqual(entryFor('opencode', input), { type: 'local', command: ['/n/bin/node', ...args], enabled: true });
   // Copilot CLI: its own type word, all tools, a terminal agent so `node` (its token is never in it).
@@ -1451,6 +1463,121 @@ test('jcode: an mcp.json jcode itself wrote (key "servers") is edited under "ser
 });
 
 // ---------------------------------------------------------------------------------------------
+// DeepSeek Harness: the home patch layer ($DSH_HOME/cordis.patch.yml), a YAML list with one inserted dsh-mcp-client row.
+
+test('dsh: the home patch layer parsed by a strict YAML subset check; plan/remove keep comments and other rows', () => {
+  const entry = { command: '/n/bin/node', args: ['/c/mcp.js', '--agent', 'dsh'] };
+  const row = dshEntryLines(entry).join('\n');
+  // A template file with comments and []: the [] is replaced, the comments stay; remove puts [] back byte for byte.
+  const tpl = '# Your patch layer\n# second line\n[]\n';
+  const added = planDshPatch(tpl, entry);
+  assert.equal(added.status, 'add');
+  assert.equal(added.text, '# Your patch layer\n# second line\n' + row + '\n');
+  assert.equal(planDshPatch(added.text, entry).status, 'same');
+  const updated = planDshPatch(added.text, { command: '/other/node', args: ['/o/mcp.js', '--agent', 'dsh'] });
+  assert.equal(updated.status, 'update');
+  assert.match(updated.text, /command: '\/other\/node'/);
+  const back = removeDshPatch(updated.text);
+  assert.equal(back.status, 'remove');
+  assert.equal(back.text, tpl);
+
+  // Other rows and comments keep their bytes; Baton's row is appended after a blank line and cut cleanly.
+  const other = "# mine\n- id: tool-a\n  disabled: false\n- insert:\n    - id: memory\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: memorix\n        transport: stdio\n        command: memorix\n        args: [serve]\n";
+  const both = planDshPatch(other, entry);
+  assert.equal(both.status, 'add');
+  assert.ok(both.text.startsWith(other + '\n'), 'other rows untouched');
+  assert.ok(both.text.includes(row));
+  assert.equal(removeDshPatch(both.text).text, other, 'byte for byte back');
+  assert.equal(removeDshPatch('[]\n').status, 'absent');
+  // Not a plain block list: refused, not guessed.
+  assert.throws(() => planDshPatch('[ { id: x } ]\n', entry), /not a plain block-style YAML list/);
+  assert.throws(() => planDshPatch('key: value\n', entry), /not a plain block-style YAML list/);
+  assert.throws(() => planDshPatch('\t- id: x\n', entry), /tab in the indentation/);
+  assert.throws(() => planDshPatch('[]\n- id: x\n', entry), /mixes "\[\]" with other entries/);
+});
+
+test('dsh: --write adds the inserted @deepseek-ai/dsh-mcp-client row to $DSH_HOME/cordis.patch.yml in a temp HOME; re-run is a no-op; --remove deletes the file Baton made; the whole flow is in text', async () => {
+  const s = sandbox('dsh');
+  const dshHome = path.join(s.home, '.dsh');
+  const file = fileOf(s, 'dsh');
+  assert.equal(file, path.join(dshHome, 'cordis.patch.yml'));
+  // No dsh home: refused, nothing is created.
+  const missing = await run(s, 'dsh', 'write');
+  assert.equal(missing.code, 1);
+  assert.match(missing.out, /DeepSeek Harness home \(.*\.dsh\) does not exist/);
+  assert.equal(existsSync(file), false);
+  mkdirSync(dshHome);
+  const first = await run(s, 'dsh', 'write');
+  assert.equal(first.code, 0, first.out);
+  const written = readFileSync(file, 'utf8');
+  assert.equal(written, dshEntryLines(entryFor('dsh', s.input)).join('\n') + '\n');
+  assert.ok(written.includes("name: '@deepseek-ai/dsh-mcp-client'"));
+  assert.ok(written.includes('transport: stdio'));
+  assert.ok(written.includes(`command: '${entryFor('dsh', s.input).command}'`));
+  assert.ok(written.includes("args: ['" + s.input.mcp + "', '--agent', 'dsh']"));
+  assert.ok(!written.includes('token'), 'no token in the patch');
+  assert.equal(first.out.includes('+    - id: mcp-baton'), true, 'the diff is shown');
+  const again = await run(s, 'dsh', 'write');
+  assert.equal(again.code, 0);
+  assert.match(again.out, /already has this baton entry in .* nothing to change/);
+  assert.equal(readFileSync(file, 'utf8'), written);
+  const rm = await run(s, 'dsh', 'remove');
+  assert.equal(rm.code, 0, rm.out);
+  assert.match(rm.out, /the patch file Baton made: deleted/);
+  assert.equal(existsSync(file), false, 'a file Baton made is removed again');
+  assert.match((await run(s, 'dsh', 'remove')).out, /does not exist: nothing to remove/);
+
+  // A profile template (comments + []) is an existing file: the rows go in place of [], and --remove gives it back byte for byte.
+  const tpl = '# Your patch layer for this dsh profile.\n[]\n';
+  writeFileSync(file, tpl);
+  const intoTpl = await run(s, 'dsh', 'write');
+  assert.equal(intoTpl.code, 0, intoTpl.out);
+  assert.equal(readFileSync(file, 'utf8'), '# Your patch layer for this dsh profile.\n' + dshEntryLines(entryFor('dsh', s.input)).join('\n') + '\n');
+  const out = await run(s, 'dsh', 'remove');
+  assert.equal(out.code, 0, out.out);
+  assert.equal(readFileSync(file, 'utf8'), tpl);
+
+  // Other user rows are kept; shell-quoting: a path with a quote is escaped for YAML.
+  const keep = "- id: tool-session-control\n  disabled: false\n";
+  writeFileSync(file, keep);
+  const quoted = sandbox('dsh');
+  mkdirSync(path.join(quoted.home, '.dsh'));
+  const tricky = { ...quoted.input, mcp: "/c/o'neil/mcp.js" };
+  const w = await run(quoted, 'dsh', 'write', { input: tricky });
+  assert.equal(w.code, 0, w.out);
+  const trickyText = readFileSync(fileOf(quoted, 'dsh'), 'utf8');
+  assert.ok(trickyText.includes("args: ['/c/o''neil/mcp.js', '--agent', 'dsh']"), trickyText);
+  const kept = await run(s, 'dsh', 'write');
+  assert.equal(kept.code, 0, kept.out);
+  assert.ok(readFileSync(file, 'utf8').startsWith(keep), 'the other row keeps its bytes');
+  // --global is not taken (one file for every profile).
+  const g = await run(s, 'dsh', 'write', { global: true });
+  assert.equal(g.code, 1);
+  assert.match(g.out, /has one config file for every project/);
+  // A broken file is refused and left as it is.
+  writeFileSync(file, '[ { id: x } ]\n');
+  const bad = await run(s, 'dsh', 'write');
+  assert.equal(bad.code, 1);
+  assert.match(bad.out, /not a plain block-style YAML list/);
+  assert.equal(readFileSync(file, 'utf8'), '[ { id: x } ]\n');
+});
+
+test('dsh: $DSH_HOME moves the home patch layer; dsh Home need not be ~/.dsh', async () => {
+  const s = sandbox('dsh');
+  const alt = path.join(s.root, 'custom-dsh');
+  mkdirSync(alt);
+  const env = { ...s.env, DSH_HOME: alt };
+  const r = await run(s, 'dsh', 'write', { env });
+  assert.equal(r.code, 0, r.out);
+  assert.equal(existsSync(path.join(alt, 'cordis.patch.yml')), true);
+  assert.equal(existsSync(path.join(s.home, '.dsh')), false);
+  // A set DSH_HOME that does not exist is refused by name.
+  const nope = await run(s, 'dsh', 'write', { env: { ...s.env, DSH_HOME: path.join(s.root, 'nope') } });
+  assert.equal(nope.code, 1);
+  assert.match(nope.out, /DSH_HOME/);
+});
+
+// ---------------------------------------------------------------------------------------------
 // Continue: a block file of Baton's own (.continue/mcpServers/baton.yaml), written whole.
 
 test("continue: the project's .continue/mcpServers/baton.yaml, or with --global the one in ~/.continue (an absolute $CONTINUE_GLOBAL_DIR); posix and win32 built their own way", () => {
@@ -1967,10 +2094,13 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['omp', []],
     ['pi', []],
     ['pi', ['--global']],
+    ['dsh', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // Goose's config.yaml must exist (its own first run makes it): a minimal one, as `goose configure` leaves it.
   const goose = configFile('goose', { platform: process.platform, project: c.project }, { home: c.home, env: c.env });
   put(goose, 'GOOSE_PROVIDER: openai\nGOOSE_MODEL: gpt-4o\nextensions: {}\n');
+  // DeepSeek Harness's home must exist (run dsh once first): an empty one.
+  mkdirSync(configFile('dsh', { platform: process.platform, project: c.project }, { home: c.home, env: c.env }).replace(/[\\/]cordis\.patch\.yml$/, ''), { recursive: true });
   // One at a time: two clients' files may not be written together, but each run is one Node start-up.
   for (const [client, flags] of targets) {
     const r = await baton(c, ['mcp-config', '--client', client, ...flags, '--write', '--yes']);
