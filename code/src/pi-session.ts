@@ -85,19 +85,22 @@ interface Call {
 export interface PiOptions {
   /** Entry ids that are already in the session this one was forked or cloned from (`parentSession`): skipped, they ran there. */
   copied?: ReadonlySet<string>;
+  /** The agent whose engine format this is: pi itself, or a fork of the pi engine that keeps the same session files (Janus). */
+  agent?: 'pi' | 'janus';
 }
 
 /**
  * A pi session, one JSONL entry at a time: {@link line} for each line of its session file, then {@link finish}.
  */
 export class PiSession {
-  readonly rec = emptyRecord('pi');
+  readonly rec: SessionRecord;
   private readonly copied: ReadonlySet<string>;
   private readonly calls = new Map<string, Call>();
   private readonly order: Call[] = [];
   private lastAssistantText = '';
 
   constructor(cwd?: string, options: PiOptions = {}) {
+    this.rec = emptyRecord(options.agent ?? 'pi');
     if (cwd) this.rec.cwd = cwd;
     this.copied = options.copied ?? new Set();
   }
@@ -471,7 +474,8 @@ async function entryIds(file: string): Promise<Set<string>> {
 export async function readPiSession(session: SessionFile): Promise<SessionRecord> {
   const header = await piHeader(session.file);
   const copied = header?.parentSession ? await entryIds(header.parentSession).catch(() => new Set<string>()) : new Set<string>();
-  const parser = new PiSession(session.cwd, { copied });
+  // Janus runs the pi engine (with its own name): its session files are pi's, read the same way.
+  const parser = new PiSession(session.cwd, { copied, agent: session.agent === 'janus' ? 'janus' : 'pi' });
   await eachLine(session.file, (line) => void parser.line(line));
   const rec = parser.finish();
   rec.id ||= session.id;
