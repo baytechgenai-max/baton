@@ -522,7 +522,7 @@ test('Qoder CLI edge cases: an empty or junk-only session reads as an empty reco
     assert.deepEqual(fromRel.map((s) => s.id), [relId]);
     assert.equal(fromRel[0]!.file, relFile);
     assert.equal((await qoderSessionAt(relFile, renv))?.id, relId);
-    assert.equal(configFile('qoder', { platform: 'darwin', project: rel }, { home: h, env: renv, global: true }), path.join(rel, 'relq', 'settings.json'));
+    assert.equal(configFile('qoder', { platform: process.platform, project: rel }, { home: h, env: renv, global: true }), path.join(rel, 'relq', 'settings.json'));
   } finally {
     process.chdir(cwd0);
   }
