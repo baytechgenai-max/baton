@@ -267,7 +267,7 @@ test('publisher filter: pick a user, agent or machine, combine with search, clea
 
   const filter = page.locator('[data-role="filter-by"]');
   const optionTexts = await filter.locator('option').allTextContents();
-  assert.deepEqual(optionTexts, ['Anyone', 'alice', 'bob', 'carol', 'claude-code', 'codex', 'alice-mbp', 'bob-linux', 'carol-win']);
+  assert.deepEqual(optionTexts, ['Anyone', 'carol', 'bob', 'alice', 'codex', 'claude-code', 'carol-win', 'bob-linux', 'alice-mbp']);
   assert.deepEqual(
     await filter.locator('optgroup').evaluateAll((g) => g.map((x) => x.getAttribute('label'))),
     ['Users', 'Agents', 'Machines'],
@@ -284,7 +284,7 @@ test('publisher filter: pick a user, agent or machine, combine with search, clea
   assert.deepEqual(await filter.locator('option').allTextContents(), optionTexts, 'picking one keeps the other choices');
 
   // A search combines with the filter.
-  await page.locator('[data-role="search"]').fill('bob');
+  await page.locator('[data-role="search"]').fill('notes');
   await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 1);
   assert.equal(await page.locator('[data-role="artifact-item"]').getAttribute('data-artifact-id'), 'art_2');
   await page.locator('[data-role="search"]').fill('');
