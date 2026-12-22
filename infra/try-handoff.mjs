@@ -82,10 +82,14 @@
 //  Forge (a). baton handoff --from-session forge, then baton resume: its todo_write list and exit codes, for Codex
 //  Forge (b). baton handoff --from-session claude-code --to forge, then baton resume: the project has an AGENTS.md of its own,
 //      which Forge reads with the git root's, so the brief is .baton/handoff.md (else AGENTS.md), kept out of git
+// and OpenHands (a conversation folder under the sandbox's BATON_OPENHANDS_DIR, standing in for ~/.openhands/conversations):
+//  OpenHands (a). baton handoff --from-session openhands, then baton resume: its task_tracker plan and exit codes, for Codex
+//  OpenHands (b). baton handoff --from-session claude-code --to openhands, then baton resume: the brief written as
+//      .openhands/skills/baton-handoff.md (a project skill OpenHands loads with AGENTS.md when a conversation starts), beside the project's AGENTS.md, kept out of git
 //  27. baton handoff --from-session codex ...  now published to the hub's space
 //  28. baton resume handoff/main               in a separate clone (another machine): rebuilt
 // Nothing touches your ~/.baton, ~/.claude, ~/.codex, ~/.cursor, ~/.gemini, ~/.local/share/opencode, ~/.copilot, Cline's
-// VS Code or ~/.cline folders, Roo Code's, Kilo Code's, Zed's, Goose's, Continue's, Qwen Code's, Crush's, Kimi CLI's, Codewhale's, Freehand's or Forge's folders (VS Code globalStorage, ~/.vscode-mock, ~/.local/share/kilo, Zed's data folder, ~/.local/share/goose, ~/.forge), ~/.aider.conf.yml or git config, and nothing listens beyond 127.0.0.1.
+// VS Code or ~/.cline folders, Roo Code's, Kilo Code's, Zed's, Goose's, Continue's, Qwen Code's, Crush's, Kimi CLI's, Codewhale's, Freehand's, Forge's or OpenHands's folders (VS Code globalStorage, ~/.vscode-mock, ~/.local/share/kilo, Zed's data folder, ~/.local/share/goose, ~/.forge), ~/.aider.conf.yml or git config, and nothing listens beyond 127.0.0.1.
 //
 //   npm run build && npm run try          (add -- --keep to keep the sandbox and print its path)
 //   node infra/try-handoff.mjs --cli <cli.js>   the same with another build of `baton`, such as the one
@@ -142,6 +146,8 @@ const env = {
   BATON_FREEHAND_DIR: path.join(sandbox, 'freehand'),
   // Forge's base folder (~/.forge, legacy ~/forge, $FORGE_CONFIG): the sandbox's, via our own override.
   BATON_FORGE_DIR: path.join(sandbox, 'forge'),
+  // OpenHands's conversation folders (~/.openhands/conversations, Agent Canvas's): the sandbox's, via our own override.
+  BATON_OPENHANDS_DIR: path.join(sandbox, 'openhands'),
   // Aider's home folder (its ~/.aider.conf.yml is looked at before Baton makes a config in the project): the sandbox's.
   BATON_AIDER_HOME: path.join(sandbox, 'aider-home'),
   // A scratch identity for the scratch project's commits; your own git config is not read or changed.
@@ -154,7 +160,7 @@ const env = {
 };
 // BATON_* would point at your own hub; CLAUDECODE / CODEX_* / GEMINI_CLI / OPENCODE / COPILOT_CLI say which agent runs the command
 // (when you run this inside one), and the try plays every agent itself.
-for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'FORGE_CONFIG', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION']) delete env[name];
+for (const name of ['BATON_HUB', 'BATON_TOKEN', 'BATON_PIN', 'BATON_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'GEMINI_CLI', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_CLI', 'XDG_STATE_HOME', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'FORGE_CONFIG', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'OPENHANDS_CONVERSATIONS_DIR', 'OPENHANDS_PERSISTENCE_DIR', 'OH_CONVERSATIONS_PATH', 'OH_CANVAS_SAFE_STATE_DIR']) delete env[name];
 
 let hub;
 async function cleanup() {
@@ -803,6 +809,36 @@ try {
     throw new Error('The Freehand brief is not in .baton/handoff.md, git sees it, or AGENTS.md changed.');
   }
 
+  // OpenHands: <conversations>/<id hex>/ with base_state.json and events/event-*.json under BATON_OPENHANDS_DIR.
+  await writeOpenHandsSession(path.join(sandbox, 'openhands'), project);
+  console.log(`\n   (OpenHands works on in ${path.basename(project)}/: its conversation is <id hex>/events/event-*.json in ~/.openhands/conversations, here under BATON_OPENHANDS_DIR.)`);
+  await baton(
+    'OpenHands (a). OpenHands stops. `--from-session openhands` names it (to Codex by default); its task_tracker list and each command\'s exit code travel:',
+    ['handoff', '--from-session', 'openhands', '--yes', '-m', 'Over to Codex: GREETING=" hi " still fails.'],
+    project,
+    /handoff\/main v\d+ .* by \S+\/openhands@\S+ .*\| to: codex/,
+    { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' },
+  );
+  await baton(
+    '    Codex, in the same folder:',
+    ['resume'],
+    project,
+    /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from an OpenHands session[\s\S]*\[in_progress\] make test\.js pass with spaces[\s\S]*`greet\.js` \(edited\)[\s\S]*- `GREETING=' hi ' node test\.js` \(exit 1\)[\s\S]*outcome not recorded by OpenHands[\s\S]*`npm run serve`[\s\S]*Should test\.js trim GREETING too\?/,
+  );
+  await baton('OpenHands (b). And to OpenHands: hand the Claude Code session over by name, to OpenHands:', ['handoff', '--from-session', 'claude-code', '--to', 'openhands', '--yes', '-m', 'Over to OpenHands.'], project, /handoff\/main v\d+ .* by \S+\/claude-code@\S+ .*\| to: openhands/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+  await baton(
+    '    OpenHands, in the same folder (or `baton resume --agent openhands`): the brief is .openhands/skills/baton-handoff.md, a project skill OpenHands loads with AGENTS.md when a conversation starts, beside the project\'s AGENTS.md, which stays as it is',
+    ['resume'],
+    project,
+    /as \S+\/openhands@[\s\S]*Brief written to \.openhands\/skills\/baton-handoff\.md for OpenHands[\s\S]*own AGENTS\.md is left as it is[\s\S]*# Handoff from a Claude Code session, for OpenHands/,
+    { headOnly: 12, then: 'the brief itself, as written to .openhands/skills/baton-handoff.md' },
+  );
+  const ohMd = await readFile(path.join(project, '.openhands', 'skills', 'baton-handoff.md'), 'utf8');
+  const ohSeen = await git(project, 'status', '--porcelain', '--untracked-files=all');
+  if (!ohMd.startsWith('<!-- baton-handoff:') || !ohMd.includes('# Handoff from a Claude Code session, for OpenHands') || /\.openhands/.test(ohSeen) || !(await readFile(path.join(project, 'AGENTS.md'), 'utf8')).startsWith('# How we work here')) {
+    throw new Error('The OpenHands brief is not in .openhands/skills/baton-handoff.md, git sees it, or AGENTS.md changed.');
+  }
+
   // A teammate's machine needs a hub. `baton up --local` (this machine only) stands in for `baton up`.
   console.log('\nFor a teammate or another machine you need a hub; you would leave this running in another terminal\n(`baton up` for the LAN; here `--local`, so nothing listens beyond 127.0.0.1):\n  $ baton up --local');
   hub = spawn(process.execPath, [cli, 'up', '--local', '--port', '0', '--mcp-port', '0', '--data', path.join(sandbox, 'hub'), '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -842,9 +878,9 @@ try {
       '  in the folder Claude Code worked in:       baton handoff --from-session',
       '  Codex, in the same folder or a worktree:   baton resume',
       '  and back: the same two commands; the newest session (Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Copilot CLI,',
-      '  Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale or Freehand) is the one handed off, or name it: --from-session cursor (or claude-code, codex, gemini, opencode,',
-      '  copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codewhale, freehand). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale and Freehand pick up with: baton resume --agent cursor',
-      '  (or --agent gemini, opencode, copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codewhale, freehand)',
+      '  Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge or OpenHands) is the one handed off, or name it: --from-session cursor (or claude-code, codex, gemini, opencode,',
+      '  copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codewhale, freehand, forge, openhands). Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge and OpenHands pick up with: baton resume --agent cursor',
+      '  (or --agent gemini, opencode, copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codewhale, freehand, forge, openhands)',
       '  For a teammate\'s machine: `baton up --for <name>` once, then the same two commands.',
     ].join('\n'),
   );

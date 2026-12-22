@@ -46,6 +46,17 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   crush` writes the brief to `CRUSH.local.md`, a context file Crush reads when it starts (`.baton/handoff.md` when you
   have your own), kept out of git. `baton mcp-config --client crush [--write|--remove]` edits Crush's global
   `crush.json` (`"mcp"`, `{ type: "stdio", command, args }`, `$`, backquotes and backslashes escaped for its expansion).
+- OpenHands, both ways: `baton handoff --from-session` also reads OpenHands's conversations (the CLI's and Agent Canvas's:
+  `<conversations>/<id hex>/` with `base_state.json`, `meta.json` and `events/event-*.json`; `$OPENHANDS_CONVERSATIONS_DIR`,
+  `$OPENHANDS_PERSISTENCE_DIR`, `$OH_CONVERSATIONS_PATH`, `$OH_CANVAS_SAFE_STATE_DIR` or `~/.openhands`; `BATON_OPENHANDS_DIR`
+  replaces them all; source OpenHands v1.58.0, software-agent-sdk v1.73.1 and the CLI 1.16.0, OpenHands not run): the
+  `task_tracker` `plan` list as the plan, `file_editor` / `apply_patch` files once not an error, terminal calls with their
+  `exit_code` (a hard timeout fails with no code; no exit code, a lost terminal or no result are "outcome not recorded by
+  OpenHands"), refused calls left out, unanswered `ask_user` cards and the last agent message's question. Published as
+  `<user>/openhands`. `baton resume --agent openhands` writes the brief to `.openhands/skills/baton-handoff.md`, a project
+  skill OpenHands loads with AGENTS.md when a conversation starts (`.baton/handoff.md` when you have one of your own),
+  kept out of git. `baton mcp-config --client openhands [--write|--remove]` edits `~/.openhands/mcp.json`
+  (`$OPENHANDS_PERSISTENCE_DIR/mcp.json`), `"mcpServers"` `{ command, args }`, plain JSON. OpenHands draws no MCP Apps views.
 - Kimi CLI, both ways: `baton handoff --from-session` also reads Kimi CLI's sessions (the wire log
   `~/.kimi/sessions/<MD5 of the folder>/<id>/wire.jsonl`, `$KIMI_SHARE_DIR` replacing `~/.kimi`, `BATON_KIMI_DIR` replacing
   both; folders inside the checkout through `kimi.json`; background sub-agents' own logs read with the session, foreground

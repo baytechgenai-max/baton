@@ -286,6 +286,17 @@
  *   user's `timeout` and `disable` on the entry are kept. Forge's terminal draws no MCP Apps views (its MCP client
  *   never reads a `ui://` resource): the tools answer in text and the gallery is a link. Its MCP client is `forge`;
  *   the agent label is `forge`, the name a handoff `--to forge` is addressed to (and `<user>/forge` in the roster).
+ * - OpenHands (the CLI: github.com/All-Hands-AI/OpenHands-CLI at tag 1.16.0, 2963442, 8 May 2026), as read in
+ *   `openhands_cli/locations.py`, `mcp/mcp_utils.py`, `argparsers/mcp_parser.py`; OpenHands was not run here. Its one
+ *   MCP file: `<persistence>/mcp.json` (`MCP_CONFIG_FILE`), `<persistence>` being `$OPENHANDS_PERSISTENCE_DIR` taken as
+ *   given (no `~`; a relative path from the current folder) or `~/.openhands` (`get_persistence_dir`). Top-level
+ *   `mcpServers`, entries `{ command, args }` as `openhands mcp add <name> --transport stdio <command> -- <args...>`
+ *   writes them, read and written with fastmcp's `MCPConfig`: plain JSON, no comments, no trailing commas. A user's
+ *   `enabled` or `transport: "stdio"` on the entry is kept. Agent Canvas (the GUI) keeps its servers in
+ *   `~/.openhands/settings.json` under `agent_settings.mcp_config` (agent-server `persistence/store.py`), which Baton
+ *   does not edit. OpenHands draws no MCP Apps views (nothing in Agent Canvas's `src/`, `electron/` or the CLI reads a
+ *   `ui://` resource): the tools answer in text and the gallery is a link. The agent label is `openhands`, the name a
+ *   handoff `--to openhands` is addressed to (and `<user>/openhands` in the roster).
  *
  * The desktop apps (Claude Desktop, VS Code, Cursor) get this Node by its absolute path, since an
  * app started from the Dock or Start menu may not see the shell's PATH; the terminal agents get
@@ -296,7 +307,7 @@ import path from 'node:path';
 import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goose-yaml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge', 'openhands'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -319,6 +330,7 @@ export const CLIENT_NAMES: Record<Client, string> = {
   codewhale: 'Codewhale',
   freehand: 'Freehand',
   forge: 'Forge',
+  openhands: 'OpenHands',
 };
 /** Clients with a second, user-wide file (`--global`). */
 export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue'];
@@ -387,6 +399,8 @@ export const ROO_KEEP = ['disabled', 'alwaysAllow', 'timeout', 'watchPaths', 'di
 export const KILO_KEEP = ['timeout'] as const;
 /** Zed's `enabled` (switched off in its MCP Servers screen), `remote` and `timeout` on the entry are the user's. */
 export const ZED_KEEP = ['enabled', 'remote', 'timeout'] as const;
+/** OpenHands's `enabled` (switched off in the CLI) and a `transport: "stdio"` (`openhands mcp add` writes it) on the entry are the user's. */
+export const OPENHANDS_KEEP = ['enabled', 'transport'] as const;
 /** Goose's entry keys that are the user's (goose-yaml.ts). */
 export { GOOSE_KEEP };
 /** Forge's `timeout` and `disable` on the entry are the user's (McpStdioServer). */
@@ -644,6 +658,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'forge':
       // One file for every project (Forge's user scope, <base>/.mcp.json): --global is not taken.
       return p.join(forgeConfigDir(p, home, input.project, env), '.mcp.json');
+    case 'openhands':
+      // One file for every project (OpenHands's persistence folder): --global is not taken.
+      return p.join(openhandsConfigDir(p, home, input.project, env), 'mcp.json');
   }
 }
 
@@ -740,6 +757,14 @@ function isDir(folder: string): boolean {
   }
 }
 
+/**
+ * OpenHands's persistence folder (`locations.py` `get_persistence_dir`): `$OPENHANDS_PERSISTENCE_DIR` as given
+ * (`os.environ.get`: no `~`; a relative path is from the folder OpenHands starts in, here the project), else `~/.openhands`.
+ */
+export function openhandsConfigDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
+  return env.OPENHANDS_PERSISTENCE_DIR ? p.resolve(project, env.OPENHANDS_PERSISTENCE_DIR) : p.join(home, '.openhands');
+}
+
 /** A config file that does not parse, or holds the entry in a form this does not edit. */
 export class ConfigError extends Error {}
 
@@ -770,7 +795,7 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
     comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'copilot' || client === 'zed',
     trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed',
     entry: entryFor(client, input),
-    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : client === 'forge' ? { keep: FORGE_KEEP } : {}),
+    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : client === 'forge' ? { keep: FORGE_KEEP } : client === 'openhands' ? { keep: OPENHANDS_KEEP } : {}),
   };
 }
 
@@ -1840,6 +1865,12 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `Codewhale reads it when it starts: start codewhale (any folder: the server starts in the folder Codewhale runs in); /mcp lists the servers, /mcp reload picks up a change in a running session.`,
         "Codewhale Desktop and codewhale web draw MCP Apps views (ui://), so Baton's gallery should draw there; the terminal answers in text, with the gallery's link.",
       ].join('\n');
+    case 'openhands':
+      return [
+        "That is the OpenHands CLI's MCP file: it applies to every project (Baton is not tied to one).",
+        `OpenHands reads it when a session starts: start openhands (any folder: the server starts in OpenHands's work folder); \`openhands mcp list\` lists ${SERVER_NAME}, /mcp shows it in a session. Agent Canvas (the GUI) keeps its MCP servers in ~/.openhands/settings.json instead: add the same entry there.`,
+        "OpenHands draws no MCP Apps views, so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
+      ].join('\n');
     case 'copilot':
       return [
         'Start copilot (any folder: the server starts in the folder you run it in); `/mcp` lists the servers, `/mcp reload` picks up a change in a running session.',
@@ -1859,7 +1890,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codewhale' || client === 'freehand' || client === 'forge' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {

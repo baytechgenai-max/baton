@@ -1,6 +1,6 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale and Freehand ones further down), written where those agents keep them (under a
+// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge and OpenHands ones further down), written where those agents keep them (under a
 // sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
 // BATON_CLINE_DIR, BATON_ROO_DIR and BATON_KILO_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
 // opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts, aider-fixtures.ts and roo-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
@@ -972,4 +972,56 @@ export async function writeForgeSession(baseDir, cwd) {
     ].join('\n'),
   );
   return db;
+}
+
+/**
+ * A short OpenHands conversation for `cwd` under `openhandsDir` (BATON_OPENHANDS_DIR here, standing in for
+ * ~/.openhands/conversations): `<id hex>/base_state.json`, `meta.json` and `events/event-00000-<id>.json` as
+ * openhands-agent-server 1.73.1 writes them (see code/test/openhands-fixtures.ts). A prompt, a task_tracker plan, an
+ * edit of greet.js and a new file (file_editor), two runs of test.js (one fails with exit 1), a refused `rm -rf dist`,
+ * a run with no result, an unanswered ask_user question and a last agent message with a question.
+ */
+export async function writeOpenHandsSession(openhandsDir, cwd) {
+  const id = '5e9b3c7a2f4d41e8a6b0c2d4e6f8a0b2';
+  const start = Date.now() - 600_000;
+  let n = 0;
+  let seq = 0;
+  const ts = () => new Date(start + ++n * 5000).toISOString();
+  const eid = () => `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`;
+  const events = [];
+  const text = (t) => [{ type: 'text', text: t }];
+  const message = (source, t) => events.push({ id: eid(), timestamp: ts(), source, kind: 'MessageEvent', llm_message: { role: source === 'user' ? 'user' : 'assistant', content: text(t) } });
+  let calls = 0;
+  const act = (tool, action) => {
+    const a = { actionId: eid(), toolCallId: `call_${++calls}` };
+    events.push({ id: a.actionId, timestamp: ts(), source: 'agent', kind: 'ActionEvent', tool_name: tool, tool_call_id: a.toolCallId, action });
+    return a;
+  };
+  const obs = (tool, c, observation) => events.push({ id: eid(), timestamp: ts(), source: 'environment', kind: 'ObservationEvent', tool_name: tool, tool_call_id: c.toolCallId, action_id: c.actionId, observation });
+  message('user', 'Make greet() ignore spaces around GREETING.');
+  const plan = [
+    { title: 'trim GREETING in greet.js', notes: '', status: 'done' },
+    { title: 'make test.js pass with spaces', notes: '', status: 'in_progress' },
+  ];
+  obs('task_tracker', act('task_tracker', { command: 'plan', task_list: plan }), { command: 'plan', task_list: plan, is_error: false, content: text('Task list updated') });
+  const editor = act('file_editor', { command: 'str_replace', path: path.join(cwd, 'greet.js'), old_str: 'process.env.GREETING', new_str: 'process.env.GREETING.trim()' });
+  obs('file_editor', editor, { command: 'str_replace', path: path.join(cwd, 'greet.js'), prev_exist: true, old_content: "export const greeting = () => process.env.GREETING ?? 'hello';\n", new_content: "export const greeting = () => process.env.GREETING.trim() ?? 'hello';\n", is_error: false, content: text('The file was edited.') });
+  const made = act('file_editor', { command: 'create', path: 'trim.test.js', file_text: "import { greeting } from './greet.js';\n" });
+  obs('file_editor', made, { command: 'create', path: path.join(cwd, 'trim.test.js'), prev_exist: false, old_content: null, new_content: "import { greeting } from './greet.js';\n", is_error: false, content: text('File created.') });
+  const ok = act('terminal', { command: 'GREETING=hi node test.js', is_input: false, timeout: 60 });
+  obs('terminal', ok, { command: 'GREETING=hi node test.js', exit_code: 0, is_error: false, content: text('ok'), metadata: { exit_code: 0 } });
+  const bad = act('terminal', { command: "GREETING=' hi ' node test.js", is_input: false, timeout: 60 });
+  obs('terminal', bad, { command: "GREETING=' hi ' node test.js", exit_code: 1, is_error: true, content: text('AssertionError'), metadata: { exit_code: 1 } });
+  const refused = act('terminal', { command: 'rm -rf dist', is_input: false, timeout: 60 });
+  events.push({ id: eid(), timestamp: ts(), source: 'user', kind: 'UserRejectObservation', tool_name: 'terminal', tool_call_id: refused.toolCallId, action_id: refused.actionId, rejection_reason: 'The user rejected this action.', rejection_source: 'user' });
+  act('terminal', { command: 'npm run serve', is_input: false, timeout: 60 });
+  const ask = act('ask_user', { question: 'Should test.js trim GREETING too?', options: [{ label: 'Yes', consequence: 'The test trims it.' }, { label: 'No', consequence: 'The test reads it as it is.' }], recommended: 0 });
+  obs('ask_user', ask, { content: text('The question is shown to the user. Your turn ends here; their answer will arrive as their next message.'), is_error: false });
+  message('agent', 'The test still reads GREETING untrimmed. Ready for the next step?');
+  const dir = path.join(openhandsDir, id);
+  await mkdir(path.join(dir, 'events'), { recursive: true });
+  await writeFile(path.join(dir, 'base_state.json'), JSON.stringify({ workspace: { kind: 'LocalWorkspace', working_dir: cwd } }, undefined, 2));
+  await writeFile(path.join(dir, 'meta.json'), JSON.stringify({ title: 'Trim GREETING', tags: { workspace: cwd } }, undefined, 2));
+  for (let i = 0; i < events.length; i++) await writeFile(path.join(dir, 'events', `event-${String(i).padStart(5, '0')}-${events[i].id}.json`), JSON.stringify(events[i]));
+  return dir;
 }

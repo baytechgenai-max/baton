@@ -26,6 +26,7 @@ import { KIMI_ID, kimiStory, writeKimiSession } from './kimi-fixtures.js';
 import { CODEWHALE_ID, codewhaleDoc, codewhaleStory, writeCodewhaleSession } from './codewhale-fixtures.js';
 import { FREEHAND_ID, freehandStory, writeFreehandSession } from './freehand-fixtures.js';
 import { forgeRows, writeForgeDb } from './forge-fixtures.js';
+import { OPENHANDS_ID, openhandsStory, writeOpenHandsConversation } from './openhands-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -51,7 +52,7 @@ const clients: Client[] = [];
 function homeEnv(home: string, user: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'FORGE_CONFIG', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION'].includes(k)) env[k] = v;
+    if (v !== undefined && !k.startsWith('BATON_') && !k.startsWith('GIT_') && !['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI', 'XDG_DATA_HOME', 'OPENCODE', 'OPENCODE_DB', 'COPILOT_HOME', 'COPILOT_CLI', 'CLINE_DIR', 'AIDER_CHAT_HISTORY_FILE', 'ROO_ACTIVE', 'KILO', 'KILO_DB', 'GOOSE_PATH_ROOT', 'XDG_STATE_HOME', 'CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'QWEN_HOME', 'QWEN_RUNTIME_DIR', 'QWEN_CODE', 'CRUSH_DATA_DIR', 'CRUSH_GLOBAL_DATA', 'CRUSH_GLOBAL_CONFIG', 'CRUSH', 'AGENT', 'AI_AGENT', 'KIMI_SHARE_DIR', 'FORGE_CONFIG', 'CODEWHALE_HOME', 'CODEWHALE_MCP_CONFIG', 'DEEPSEEK_MCP_CONFIG', 'CODEWHALE_AGENT_PROJECT', 'CODEWHALE_AGENT_THREAD_ID', 'CODEWHALE_AGENT_POSTURE', 'CODEWHALE_AGENT_TURN_ID', 'CODEWHALE_AGENT_TOOL_CALL_ID', 'FREEHAND_HOME', 'FREEHAND_SESSION', 'OPENHANDS_CONVERSATIONS_DIR', 'OPENHANDS_PERSISTENCE_DIR', 'OH_CONVERSATIONS_PATH', 'OH_CANVAS_SAFE_STATE_DIR'].includes(k)) env[k] = v;
   }
   return {
     ...env,
@@ -74,6 +75,8 @@ function homeEnv(home: string, user: string): Record<string, string> {
     BATON_CODEWHALE_DIR: path.join(home, 'codewhale-data'),
     // Freehand's home (sessions, config.json): never the real ~/.freehand.
     FREEHAND_HOME: path.join(home, 'freehand-home'),
+    // OpenHands's conversation folders: never the real ~/.openhands.
+    BATON_OPENHANDS_DIR: path.join(home, 'openhands'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: user,
     GIT_AUTHOR_EMAIL: `${user}@example.invalid`,
@@ -1276,4 +1279,49 @@ test('Forge on one machine, no hub: its session handed to Codex as fay/forge wit
   const next = await baton(fay, 'fay', ['--user', 'fay', '--machine', 'f1', 'handoff', '--from-session', 'forge', '--yes', '--json'], repo);
   assert.equal(next.code, 0, next.stderr);
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f === 'AGENTS.md'), next.stdout);
+});
+
+test('OpenHands on one machine, no hub: its conversation handed to Codex as owen/openhands with its plan and exit codes, and a Claude Code session handed to OpenHands as .openhands/skills/baton-handoff.md kept out of git, beside the repository\'s own AGENTS.md', async () => {
+  const owen = path.join(dir, 'home-owen');
+  await mkdir(owen, { recursive: true });
+  const repo = await clone(owen, 'owen', 'app');
+  // OpenHands's conversations where its CLI keeps them (~/.openhands/conversations, here under BATON_OPENHANDS_DIR): base_state.json names the folder.
+  await writeOpenHandsConversation(path.join(owen, 'openhands'), repo, OPENHANDS_ID, openhandsStory(repo));
+
+  const sent = await baton(owen, 'owen', ['--user', 'owen', '--machine', 'o1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your OpenHands session 1f0e9d8c \(2026-12-20 10:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /- `npm run slow`\n- `npm run build` \(exit 2\)/);
+  assert.doesNotMatch(sent.stderr, /- `node test\.js`/, 'the command passed on its last run');
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by OpenHands\):\*\*\n\n- `node slow\.js`\n- `npm run watch`\n- `npm run serve`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by owen\/openhands@o1 .*\| to: codex/);
+  const codex = await baton(owen, 'owen', ['--user', 'owen', '--machine', 'o1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as owen\/codex@o1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from an OpenHands session/);
+  assert.match(codex.stdout, /\[in_progress\] trim GREETING/);
+  assert.match(codex.stdout, /- Keep the flag on by default\?/);
+  for (const leak of [...LEAKS, 'LEAK-SIDECHAIN', 'LEAK-FILE-BODY', 'LEAK-TOOL-OUTPUT', 'LEAK-REASONING']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to OpenHands: a Claude Code session, beside the repository's own AGENTS.md (which OpenHands reads too).
+  await writeClaude(path.join(owen, '.claude'), repo, SESSION, claudeSession(repo));
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  const toOpenHands = await baton(owen, 'owen', ['--user', 'owen', '--machine', 'o1', 'handoff', '--from-session', 'claude-code', '--to', 'openhands', '--yes', '-m', 'Over to OpenHands.'], repo);
+  assert.equal(toOpenHands.code, 0, toOpenHands.stderr);
+  assert.match(toOpenHands.stdout, /handoff\/main v2 .* by owen\/claude-code@o1 .*\| to: openhands/);
+  const before = git(owen, 'owen', repo, 'status', '--porcelain');
+  const picked = await baton(owen, 'owen', ['--user', 'owen', '--machine', 'o1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as owen\/openhands@o1/);
+  assert.match(picked.stdout, /Brief written to \.openhands\/skills\/baton-handoff\.md for OpenHands \(a project skill loaded into its repository context with the AGENTS\.md files when a conversation starts in this repository; listed in \.git\/info\/exclude, so never committed or handed on\)\. This repository's own AGENTS\.md is left as it is: OpenHands reads it too\./);
+  assert.match(picked.stdout, /Next: start a new OpenHands conversation \(openhands, or a new conversation in Agent Canvas\) in this repository/);
+  const md = await readFile(path.join(repo, '.openhands', 'skills', 'baton-handoff.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for OpenHands\n/);
+  assert.match(md, /Handoff note from owen\/claude-code@o1:\n\n> Over to OpenHands\./);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  assert.equal(git(owen, 'owen', repo, 'status', '--porcelain'), before, 'the brief is not a change git sees');
+  // The brief never travels: the next handoff's code state does not carry it.
+  const next = await baton(owen, 'owen', ['--user', 'owen', '--machine', 'o1', 'handoff', '--from-session', 'openhands', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('.openhands')), next.stdout);
 });
