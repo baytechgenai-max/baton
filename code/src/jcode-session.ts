@@ -52,7 +52,7 @@ import type { CommandRun, FileChange, PlanStep, SessionFile, SessionRecord } fro
  *   skipped; after the first new line, later lines are taken and any message id already seen is dropped. A snapshot
  *   with a repeated message id keeps the first copy.
  * - Tools: `edit { file_path, edits: [{ old_string, new_string, replace_all? }] | old_string, new_string }` changes the
- *   file when its result is not an error; `write { file_path, content }` reports "Created <path> (N lines):" for a
+ *   file when its result is not an error (older sessions name it `multiedit`); `write { file_path, content }` reports "Created <path> (N lines):" for a
  *   new file and "Updated <path> (N lines)" for one it overwrote; `apply_patch { patch_text }` (Codex `*** Begin
  *   Patch` or a unified diff) and `patch { patch_text }` (a unified diff) report one `✓ <path>: created` / `deleted` /
  *   `modified (N hunks)` line per file in the result text (`✓ <path>: modified (N hunks), moved to <dest>` also moves
@@ -308,8 +308,8 @@ export class JcodeSession {
     for (const call of this.order) {
       rec.toolCalls++;
       const r = call.result;
-      if (call.name === 'edit') {
-        // edit returns an error when nothing was changed (file missing, old_string not found).
+      if (call.name === 'edit' || call.name === 'multiedit') {
+        // edit (older transcripts: multiedit, merged into edit) returns an error when nothing was changed.
         if (!r || r.isError) continue;
         const p = str(call.args.file_path);
         if (p) this.file(p, 'edited');
