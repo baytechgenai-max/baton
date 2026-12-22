@@ -64,7 +64,7 @@ export function qoderHome(env: NodeJS.ProcessEnv = process.env, platform: NodeJS
   const p = platform === 'win32' ? path.win32 : path.posix;
   if (str(env.BATON_QODER_DIR)) return p.resolve(env.BATON_QODER_DIR!);
   if (str(env.QODER_CONFIG_DIR)) return p.resolve(env.QODER_CONFIG_DIR!);
-  const base = str(env.QODER_CLI_HOME) ? p.resolve(env.QODER_CLI_HOME!) : homeOf(env, platform);
+  const base = str(env.QODER_CLI_HOME) ?? homeOf(env, platform);
   const name = str(env.QODER_CONFIG_DIR_NAME) ?? '.qoder';
   return p.join(base, name);
 }

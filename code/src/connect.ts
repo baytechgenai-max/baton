@@ -1080,16 +1080,15 @@ export function reasonixHomeDir(p: path.PlatformPath, home: string, project: str
 
 /**
  * Qoder CLI's user configuration folder (`si` in `@qoder-ai/qodercli` 1.2.3; docs.qoder.com/cli/sessions): `$BATON_QODER_DIR`
- * (Baton's own, for tests), else `$QODER_CONFIG_DIR` (resolved against the project), else `$QODER_CLI_HOME` (resolved;
- * the home folder when unset) joined with `$QODER_CONFIG_DIR_NAME` when set, else `.qoder`. The same on every platform
- * (Windows too: `~/.qoder`, not `%APPDATA%`).
+ * (Baton's own, for tests), else `$QODER_CONFIG_DIR` (resolved against the project), else `$QODER_CLI_HOME` (or the home
+ * folder) joined with `$QODER_CONFIG_DIR_NAME` when set, else `.qoder`. The same on every platform (Windows too:
+ * `~/.qoder`, not `%APPDATA%`).
  */
 export function qoderHomeDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
   const raw = env.BATON_QODER_DIR?.trim() || env.QODER_CONFIG_DIR?.trim();
   if (raw) return p.isAbsolute(raw) ? raw : p.resolve(project, raw);
   const base = env.QODER_CLI_HOME?.trim();
-  const baseDir = base ? (p.isAbsolute(base) ? base : p.resolve(project, base)) : home;
-  return p.join(baseDir, env.QODER_CONFIG_DIR_NAME?.trim() || '.qoder');
+  return p.join(base || home, env.QODER_CONFIG_DIR_NAME?.trim() || '.qoder');
 }
 
 /** A config file that does not parse, or holds the entry in a form this does not edit. */
