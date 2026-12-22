@@ -417,8 +417,8 @@ test('Reasonix discovery: a global session run in a sub-folder of the checkout c
     await mkdir(cleanRepo, { recursive: true });
     const cleanEnv = { ...env, HOME: clean };
     const bare = await writeReasonixSession(reasonixProjectSessionDir(cleanRepo, cleanEnv), cleanRepo, { id: 'bare', name: reasonixFileName(13), messages: [{ role: 'user', id: 'x', content: 'hi' }], meta: false });
-    // The slug is lowercased on win32, so the folder-name fallback reads back in lower case there.
-    assert.deepEqual(await reasonixSessionFile(bare, cleanEnv), { cwd: process.platform === 'win32' ? cleanRepo.toLowerCase() : cleanRepo });
+    // The slug is lowercased on win32, so the folder-name fallback reads back with an upper-case drive and lower-case rest.
+    assert.deepEqual(await reasonixSessionFile(bare, cleanEnv), { cwd: process.platform === 'win32' ? cleanRepo[0]!.toUpperCase() + cleanRepo.slice(1).toLowerCase() : cleanRepo });
   } finally {
     await rm(clean, { recursive: true, force: true });
   }
