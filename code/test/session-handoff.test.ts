@@ -1687,6 +1687,50 @@ test('pi on one machine, no hub: its session handed to Codex as pat/pi with its 
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('.pi')), next.stdout);
 });
 
+test('Janus on one machine, no hub: its session handed to Codex as jan/janus with its exit codes and open question, and a Claude Code session handed to Janus as .janus/APPEND_SYSTEM.md kept out of git, beside the repository\'s own AGENTS.md', async () => {
+  const jan = path.join(dir, 'home-jan');
+  await mkdir(jan, { recursive: true });
+  const repo = await clone(jan, 'jan', 'app');
+  // Janus's session where it keeps them: <agent dir>/sessions/--<encoded folder>--/<timestamp>_<id>.jsonl (BATON_JANUS_DIR is this person's temp agent dir: homeEnv sets it to janus-agent).
+  await writePiSession(path.join(jan, 'janus-agent'), repo, PI_ID, piStory(repo));
+
+  const sent = await baton(jan, 'jan', ['--user', 'jan', '--machine', 'j1', 'handoff', '--from-session', 'janus', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Janus session 6a1f3c2e \(2026-12-20 10:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /- `GREETING=' hi ' node test\.js` \(exit 1\)/);
+  assert.match(sent.stderr, /- `npm run build`\n/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Janus\):\*\*\n\n- `npm run lint -- --fix`\n- `npm run e2e`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by jan\/janus@j1 .*\| to: codex/);
+  const codex = await baton(jan, 'jan', ['--user', 'jan', '--machine', 'j1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as jan\/codex@j1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from a Janus session/);
+  assert.match(codex.stdout, /- Should test\.js trim GREETING too\?/);
+  for (const leak of [...LEAKS]) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to Janus: a Claude Code session, beside the repository's own AGENTS.md (which Janus reads too).
+  await writeClaude(path.join(jan, '.claude'), repo, SESSION, claudeSession(repo));
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  const toJanus = await baton(jan, 'jan', ['--user', 'jan', '--machine', 'j1', 'handoff', '--from-session', 'claude-code', '--to', 'janus', '--yes', '-m', 'Over to Janus.'], repo);
+  assert.equal(toJanus.code, 0, toJanus.stderr);
+  assert.match(toJanus.stdout, /handoff\/main v2 .* by jan\/claude-code@j1 .*\| to: janus/);
+  const before = git(jan, 'jan', repo, 'status', '--porcelain');
+  const picked = await baton(jan, 'jan', ['--user', 'jan', '--machine', 'j1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as jan\/janus@j1/);
+  assert.match(picked.stdout, /Brief written to \.janus\/APPEND_SYSTEM\.md for Janus \(appended to its system prompt when a session starts at the top of this repository, in a project you trust; listed in \.git\/info\/exclude, so never committed or handed on\)\./);
+  assert.match(picked.stdout, /Next: start janus at the top of this repository and trust the project when Janus asks/);
+  const md = await readFile(path.join(repo, '.janus', 'APPEND_SYSTEM.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Janus\n/);
+  assert.match(md, /Handoff note from jan\/claude-code@j1:\n\n> Over to Janus\./);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  assert.equal(git(jan, 'jan', repo, 'status', '--porcelain'), before, 'the brief is not a change git sees');
+  // The brief never travels: the next handoff's code state does not carry it.
+  const next = await baton(jan, 'jan', ['--user', 'jan', '--machine', 'j1', 'handoff', '--from-session', 'janus', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('.janus')), next.stdout);
+});
+
 test('jcode on one machine, no hub: its session handed to Codex as jess/jcode with its exit codes and open question, and a Claude Code session handed to jcode as .jcode/prompt-overlay.md kept out of git, beside the repository\'s own AGENTS.md', async () => {
   const jess = path.join(dir, 'home-jess');
   await mkdir(jess, { recursive: true });
