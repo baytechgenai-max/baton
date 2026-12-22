@@ -78,7 +78,7 @@ test('Janus home and agent dir: JANUS_HOME, ANUS_HOME when unset, JANUS_CODING_A
   assert.equal(janusAgentDir({ ...base, JANUS_HOME: '/data/j', ANUS_HOME: '/data/old' }, 'darwin', '/w'), '/data/j/agent');
   // A tilde (what a person types) is expanded by the engine (pi's normalizePath); a relative home resolves from where janus runs.
   assert.equal(janusAgentDir({ ...base, JANUS_HOME: '~/janus-home' }, 'darwin', '/w'), '/Users/me/janus-home/agent');
-  assert.equal(janusAgentDir({ ...base, JANUS_HOME: 'rel' }, 'darwin', '/w'), path.resolve('/w', 'rel/agent'));
+  assert.equal(janusAgentDir({ ...base, JANUS_HOME: 'rel' }, 'darwin', '/w'), path.posix.resolve('/w', 'rel/agent'));
   // JANUS_CODING_AGENT_DIR (set by lib/main.mjs, or by the person) wins over the home; a relative one resolves from where janus runs.
   assert.equal(janusAgentDir({ ...base, JANUS_HOME: '/data/j', JANUS_CODING_AGENT_DIR: '/custom/agent' }, 'darwin', '/w'), '/custom/agent');
   assert.equal(janusAgentDir({ ...base, JANUS_CODING_AGENT_DIR: '~/alt' }, 'darwin', '/w'), '/Users/me/alt');
@@ -96,28 +96,28 @@ test('Janus folder name is pi engine layout: --<path without leading separator, 
   assert.equal(janusFolderName('/Users/me/app', 'darwin'), piFolderLike('/Users/me/app'));
 });
 function piFolderLike(d: string): string {
-  return `--${path.resolve(d).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`;
+  return `--${path.posix.resolve(d).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`;
 }
 
 test('Janus session dir: <agent dir>/sessions, JANUS_CODING_AGENT_SESSION_DIR, the .janus/settings.json sessionDir, the agent settings.json', async () => {
   const { env, repo, agent } = await home('sessdir');
-  assert.deepEqual(await janusSessionDir(repo, env, 'darwin'), { dir: path.join(agent, 'sessions'), custom: false });
+  assert.deepEqual(await janusSessionDir(repo, env, process.platform), { dir: path.join(agent, 'sessions'), custom: false });
   // The project's .janus/settings.json (not .pi's) names a folder: files directly in it, taken when their header cwd matches.
   await mkdir(path.join(repo, '.pi'), { recursive: true });
   await writeFile(path.join(repo, '.pi', 'settings.json'), JSON.stringify({ sessionDir: '/ignored/pi' }));
-  assert.deepEqual(await janusSessionDir(repo, env, 'darwin'), { dir: path.join(agent, 'sessions'), custom: false });
+  assert.deepEqual(await janusSessionDir(repo, env, process.platform), { dir: path.join(agent, 'sessions'), custom: false });
   await mkdir(path.join(repo, '.janus'), { recursive: true });
   await writeFile(path.join(repo, '.janus', 'settings.json'), JSON.stringify({ sessionDir: path.join(repo, 'janus-sessions') }));
-  assert.deepEqual(await janusSessionDir(repo, env, 'darwin'), { dir: path.join(repo, 'janus-sessions'), custom: true });
+  assert.deepEqual(await janusSessionDir(repo, env, process.platform), { dir: path.join(repo, 'janus-sessions'), custom: true });
   // The agent dir's settings.json is the fallback; the project's wins over it.
   await rm(path.join(repo, '.janus', 'settings.json'));
   await mkdir(agent, { recursive: true });
   await writeFile(path.join(agent, 'settings.json'), JSON.stringify({ sessionDir: '~/janus-agent-sessions' }));
-  assert.deepEqual(await janusSessionDir(repo, env, 'darwin'), { dir: path.join(env.HOME!, 'janus-agent-sessions'), custom: true });
+  assert.deepEqual(await janusSessionDir(repo, env, process.platform), { dir: path.join(env.HOME!, 'janus-agent-sessions'), custom: true });
   await writeFile(path.join(repo, '.janus', 'settings.json'), JSON.stringify({ sessionDir: 'rel-sessions' }));
-  assert.deepEqual(await janusSessionDir(repo, env, 'darwin'), { dir: path.resolve(repo, 'rel-sessions'), custom: true });
+  assert.deepEqual(await janusSessionDir(repo, env, process.platform), { dir: path.resolve(repo, 'rel-sessions'), custom: true });
   // JANUS_CODING_AGENT_SESSION_DIR (the engine's env var) wins over every setting; a tilde is expanded.
-  assert.deepEqual(await janusSessionDir(repo, { ...env, JANUS_CODING_AGENT_SESSION_DIR: '~/env-sessions' }, 'darwin'), { dir: path.join(env.HOME!, 'env-sessions'), custom: true });
+  assert.deepEqual(await janusSessionDir(repo, { ...env, JANUS_CODING_AGENT_SESSION_DIR: '~/env-sessions' }, process.platform), { dir: path.join(env.HOME!, 'env-sessions'), custom: true });
 });
 
 test('Janus sessions found and read: pi engine files under ~/.janus/agent/sessions, fork copies left out, agent janus', async () => {
