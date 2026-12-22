@@ -1488,6 +1488,29 @@ test('dsh: the home patch layer parsed by a strict YAML subset check; plan/remov
   assert.ok(both.text.startsWith(other + '\n'), 'other rows untouched');
   assert.ok(both.text.includes(row));
   assert.equal(removeDshPatch(both.text).text, other, 'byte for byte back');
+  // A comment the person adds after Baton's row is the file's, not Baton's: re-runs keep it and stay a no-op.
+  const noted = both.text + '\n# my note about baton\n';
+  assert.equal(planDshPatch(noted, entry).status, 'same');
+  assert.equal(planDshPatch(noted, entry).text, noted);
+  const notedUpdate = planDshPatch(noted, { command: '/other/node', args: ['/o/mcp.js', '--agent', 'dsh'] });
+  assert.equal(notedUpdate.status, 'update');
+  assert.ok(notedUpdate.text.endsWith('        args: [\'/o/mcp.js\', \'--agent\', \'dsh\']\n\n# my note about baton\n'), notedUpdate.text);
+  const notedBack = removeDshPatch(noted);
+  assert.equal(notedBack.status, 'remove');
+  assert.ok(notedBack.text.startsWith(other), 'the user row keeps its bytes');
+  assert.ok(notedBack.text.includes('# my note about baton\n'), 'the comment after Baton\'s row stays');
+  // A comment between Baton's row and another row stays too, and no blank line is left at the top.
+  const nextRow = both.text + '# between\n- id: later\n  disabled: false\n';
+  const cutNext = removeDshPatch(nextRow);
+  assert.ok(cutNext.text.startsWith('# mine\n- id: tool-a'), cutNext.text);
+  assert.ok(cutNext.text.includes('# between\n- id: later\n  disabled: false\n'), cutNext.text);
+  // A comment inside Baton's row is never silently dropped: an unchanged row is a no-op, a change is refused.
+  const annotated = added.text.replace('      config:\n', '      # why baton\n      config:\n');
+  assert.equal(planDshPatch(annotated, entry).status, 'same');
+  assert.equal(planDshPatch(annotated, entry).text, annotated);
+  assert.throws(() => planDshPatch(annotated, { command: '/other/node', args: ["/o/mcp.js"] }), /comment inside it/);
+  assert.throws(() => removeDshPatch(annotated), /comment inside it/);
+
   assert.equal(removeDshPatch('[]\n').status, 'absent');
   // Not a plain block list: refused, not guessed.
   assert.throws(() => planDshPatch('[ { id: x } ]\n', entry), /not a plain block-style YAML list/);

@@ -108,12 +108,22 @@ function scan(text: string): Scan {
   return { lines, nl, marker, blocks, content, comments };
 }
 
+const isComment = (line: string): boolean => line.trim().startsWith('#');
+
+/** A top-level item's own lines: blank and comment lines after its last content line belong to the file, not the item. */
+function contentRange(lines: string[], b: { start: number; end: number }): { start: number; end: number } {
+  let end = b.end;
+  while (end > b.start && (lines[end - 1]!.trim() === '' || isComment(lines[end - 1]!))) end--;
+  return { start: b.start, end };
+}
+
 /** The block Baton inserted, if the file has one (matched by `id: mcp-baton` and `serverName: baton`). */
 function batonBlock(s: Scan, name: string): { start: number; end: number } | null {
   const idRe = ID_LINE(name);
   const snRe = SERVER_NAME_LINE(name);
   const found: Array<{ start: number; end: number }> = [];
-  for (const b of s.blocks) {
+  for (const raw of s.blocks) {
+    const b = contentRange(s.lines, raw);
     let id = false;
     let sn = false;
     for (let i = b.start; i < b.end; i++) {
@@ -126,6 +136,15 @@ function batonBlock(s: Scan, name: string): { start: number; end: number } | nul
   return found[0] ?? null;
 }
 
+/** Refuse to replace or cut a Baton row that holds a comment of the person's: comments keep their bytes. */
+function noInnerComment(s: Scan, block: { start: number; end: number }, name: string, verb: string): void {
+  for (let i = block.start; i < block.end; i++) {
+    if (isComment(s.lines[i]!)) {
+      throw new DshYamlError(`the mcp-${name} row has a comment inside it (line ${i + 1}); Baton will not ${verb} a row with your comment in it: edit the row by hand and run this again.`);
+    }
+  }
+}
+
 /** Adds or updates Baton's `@deepseek-ai/dsh-mcp-client` row in the home patch layer, changing nothing else. */
 export function planDshPatch(text: string | null, entry: { command: string; args: string[] }, name = 'baton'): DshEdit {
   const wanted = dshEntryLines(entry, name);
@@ -134,8 +153,9 @@ export function planDshPatch(text: string | null, entry: { command: string; args
   const block = batonBlock(s, name);
   const lines = [...s.lines];
   if (block) {
-    const have = lines.slice(block.start, block.end).filter((l) => l.trim() !== '');
+    const have = lines.slice(block.start, block.end).filter((l) => l.trim() !== '' && !isComment(l));
     if (have.length === wanted.length && have.every((l, i) => l === wanted[i])) return { status: 'same', text };
+    noInnerComment(s, block, name, 'replace');
     lines.splice(block.start, block.end - block.start, ...wanted);
     return { status: 'update', text: lines.join(s.nl) + s.nl };
   }
@@ -159,19 +179,21 @@ export function removeDshPatch(text: string | null, name = 'baton'): DshEdit {
   const s = scan(text);
   const block = batonBlock(s, name);
   if (!block) return { status: 'absent', text };
+  noInnerComment(s, block, name, 'remove');
   const lines = [...s.lines];
   lines.splice(block.start, block.end - block.start);
   const rest = lines.filter((l) => l.trim() !== '' && !l.trim().startsWith('#'));
   if (rest.length === 0) {
     if (s.comments.length === 0) return { status: 'remove', text: '' };
-    // The template's comments stay, and the empty list marker goes back where Baton's row was.
+    // The template's comments stay, and the empty list marker goes back where Baton's row was (no blank line left at the cut).
     let at = block.start;
-    while (at > lines.length) at--;
+    while (at < lines.length && lines[at]!.trim() === '') lines.splice(at, 1);
+    if (at > lines.length) at = lines.length;
     lines.splice(at, 0, '[]');
     return { status: 'remove', text: lines.join(s.nl) + s.nl };
   }
-  // Drop one blank separator line left at the cut, keeping the user's other entries.
-  if (block.start > 0 && block.start < lines.length && lines[block.start]!.trim() === '' && lines[block.start - 1]!.trim() === '') lines.splice(block.start, 1);
+  // Drop one blank separator line left at the cut (at the top of the file too), keeping the user's other entries.
+  if (block.start < lines.length && lines[block.start]!.trim() === '' && (block.start === 0 || lines[block.start - 1]!.trim() === '')) lines.splice(block.start, 1);
   while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') lines.pop();
   return { status: 'remove', text: lines.join(s.nl) + s.nl };
 }
