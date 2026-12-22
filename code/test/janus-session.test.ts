@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { HANDOFF_MARK, JANUS_APPEND, JANUS_FALLBACK, buildBrief, formatBrief, formatFor, knownAgent, parseBrief, renderBriefSection } from '../src/brief.js';
+import { HANDOFF_MARK, JANUS_APPEND, JANUS_FALLBACK, buildBrief, formatBrief, formatFor, knownAgent, parseBrief } from '../src/brief.js';
 import { configFile, janusConfigDir, CLIENTS, CLIENT_NAMES, GLOBAL_CLIENTS } from '../src/connect.js';
 import { briefNextStep, callingAgent, writeJanusContext } from '../src/handoff.js';
 import { findJanusSessions, janusAgentDir, janusFolderName, janusHeader, janusHome, janusSessionDir, janusSessionFile, parseJanusSession } from '../src/janus-session.js';
@@ -207,8 +207,20 @@ test('Janus custom session folder ($JANUS_CODING_AGENT_SESSION_DIR / sessionDir)
   assert.deepEqual(await janusSessionFile(mine, e), { id: PI_ID, cwd: repo });
 });
 
+function gitRepo(name: string): string {
+  const repo = path.join(dir, name);
+  execFileSync('git', ['init', '--quiet', '-b', 'main', repo]);
+  return repo;
+}
+
+function commit(repo: string, ...files: string[]): void {
+  execFileSync('git', ['add', ...files], { cwd: repo });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '--quiet', '-m', 'own files'], { cwd: repo });
+}
+
 test('brief for Janus: formatFor, knownAgent, formatBrief (pi format, .janus names), writeJanusContext to .janus/APPEND_SYSTEM.md or fallback', async () => {
-  const { env, h, repo } = await home('brief');
+  const { env } = await home('brief');
+  const repo = gitRepo('jb-a');
   assert.equal(formatFor('janus'), 'janus');
   assert.equal(formatFor('Janus'), 'janus');
   assert.equal(formatFor('janus-sh'), 'janus');
@@ -216,7 +228,7 @@ test('brief for Janus: formatFor, knownAgent, formatBrief (pi format, .janus nam
   assert.ok(knownAgent('janus'));
   assert.deepEqual([JANUS_APPEND, JANUS_FALLBACK], ['.janus/APPEND_SYSTEM.md', '.baton/handoff.md']);
   const rec = parseJanusSession(piLines(piStory(repo)), repo);
-  const brief = buildBrief(rec, [], { from: 'bob/janus@box' });
+  const brief = buildBrief(rec, { root: repo, target: 'janus', prompts: true });
   const text = formatBrief(brief, 'janus', { from: 'bob/pi@box' });
   assert.ok(text.includes('# Handoff from bob/pi@box, for Janus'));
   assert.ok(text.includes(HANDOFF_MARK));
@@ -228,18 +240,24 @@ test('brief for Janus: formatFor, knownAgent, formatBrief (pi format, .janus nam
   const parsed = parseBrief(text);
   assert.ok(parsed);
   assert.equal(parsed!.agent, 'janus');
-  void renderBriefSection;
 
   // Write where Janus reads it: .janus/APPEND_SYSTEM.md, kept out of git.
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Ours\n');
+  commit(repo, 'AGENTS.md');
   const r = await writeJanusContext(repo, text);
   assert.equal(r.file, path.join(repo, '.janus', 'APPEND_SYSTEM.md'));
   assert.equal(r.via, 'append');
   assert.equal(r.excluded, true);
   assert.equal(await readFile(r.file, 'utf8'), text);
   assert.ok((await readFile(path.join(repo, '.git', 'info', 'exclude'), 'utf8')).includes('.janus/APPEND_SYSTEM.md'));
+  assert.equal(execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: repo, encoding: 'utf8' }), '', 'the brief is not a change git sees');
+  // A second resume rewrites it; the repository's own files stay as they are.
+  await writeJanusContext(repo, text.replace('# Handoff', '# Handoff 2'));
+  assert.match(await readFile(path.join(repo, '.janus', 'APPEND_SYSTEM.md'), 'utf8'), /# Handoff 2/);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Ours\n');
 
   // The person's own .janus/APPEND_SYSTEM.md (any case) is left as it is: the brief goes to .baton/handoff.md.
-  const repo2 = path.join(h, 'app2');
+  const repo2 = gitRepo('jb-b');
   await mkdir(path.join(repo2, '.JANUS'), { recursive: true });
   await writeFile(path.join(repo2, '.JANUS', 'Append_System.md'), 'my own instructions\n');
   const r2 = await writeJanusContext(repo2, text);
@@ -247,15 +265,16 @@ test('brief for Janus: formatFor, knownAgent, formatBrief (pi format, .janus nam
   assert.equal(r2.file, path.join(repo2, '.baton', 'handoff.md'));
   assert.equal(await readFile(path.join(repo2, '.JANUS', 'Append_System.md'), 'utf8'), 'my own instructions\n');
   // A tracked .janus/APPEND_SYSTEM.md is not ours to change either.
-  const repo3 = path.join(h, 'app3');
-  await mkdir(repo3, { recursive: true });
-  execFileSync('git', ['init', '-q'], { cwd: repo3, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  const repo3 = gitRepo('jb-c');
   await mkdir(path.join(repo3, '.janus'), { recursive: true });
   await writeFile(path.join(repo3, '.janus', 'APPEND_SYSTEM.md'), text);
-  execFileSync('git', ['add', '.janus/APPEND_SYSTEM.md'], { cwd: repo3 });
+  commit(repo3, '.janus/APPEND_SYSTEM.md');
   const r3 = await writeJanusContext(repo3, text + '\nmore');
   assert.equal(r3.via, 'file');
   assert.equal(r3.file, path.join(repo3, '.baton', 'handoff.md'));
+  // From a folder inside the repository: the repository's top, where Janus starts.
+  await mkdir(path.join(repo, 'src'), { recursive: true });
+  assert.equal((await writeJanusContext(path.join(repo, 'src'), text)).file, path.join(repo, '.janus', 'APPEND_SYSTEM.md'));
 
   // Calling agent: Janus sets JANUS_ROOT / JANUS_CODING_AGENT_DIR; the pi engine under it still sets PI_CODING_AGENT=true.
   assert.equal(callingAgent({ JANUS_ROOT: '/lib/janus', PI_CODING_AGENT: 'true', AI_AGENT: 'pi' }), 'janus');
