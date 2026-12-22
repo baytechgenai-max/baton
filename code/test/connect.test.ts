@@ -214,6 +214,12 @@ function fixture(client: Client, stale: boolean): { text: string; keep: string[]
         text: `{\n  "mcpServers": {\n    "other": {\n      "command": "other-server",\n      "args": [\n        "--flag"\n      ],\n      "transport": "stdio"\n    }${stale ? `,\n    "baton": {\n      "command": "node",\n      "args": [${old}]\n    }` : ''}\n  }\n}\n`,
         keep: ['      "command": "other-server",', '      "transport": "stdio"'],
       };
+    case 'amazon-q':
+      // Amazon Q's mcp.json: serde_json pretty JSON (indent 2, `{ command, args }`), plain JSON with no comments.
+      return {
+        text: `{\n  "mcpServers": {\n    "other": {\n      "type": "stdio",\n      "command": "other-server",\n      "args": ["--flag"],\n      "timeout": 120000,\n      "disabled": false\n    }${stale ? `,\n    "baton": {\n      "command": "node",\n      "args": [${old}]\n    }` : ''}\n  }\n}\n`,
+        keep: ['      "command": "other-server",', '      "disabled": false'],
+      };
     case 'vscode':
     case 'cursor':
     case 'copilot':
@@ -466,6 +472,11 @@ test('the files are where each client reads them, inside the temporary HOME, APP
   assert.equal(configFile('openhands', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.openhands', 'mcp.json'));
   assert.equal(configFile('openhands', win, { home: 'C:\\Users\\u', env: { OPENHANDS_PERSISTENCE_DIR: 'D:\\o' } }), path.win32.join('D:\\o', 'mcp.json'));
   assert.equal(configFile('openhands', win, { home: 'C:\\Users\\u', env: { OPENHANDS_PERSISTENCE_DIR: 'o' } }), path.win32.join('C:\\p', 'o', 'mcp.json'));
+  // Amazon Q Developer CLI: ~/.aws/amazonq/mcp.json (its global MCP config); one file for every project.
+  assert.equal(configFile('amazon-q', mac, { home: '/h', env: {} }), path.posix.join('/h', '.aws', 'amazonq', 'mcp.json'));
+  assert.equal(configFile('amazon-q', linux, { home: '/h', env: {} }), path.posix.join('/h', '.aws', 'amazonq', 'mcp.json'));
+  assert.equal(configFile('amazon-q', mac, { home: '/h', env: {}, global: true }), path.posix.join('/h', '.aws', 'amazonq', 'mcp.json'), 'one file for every project');
+  assert.equal(configFile('amazon-q', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\Users\\u', '.aws', 'amazonq', 'mcp.json'));
   // Qwen Code: ~/.qwen/settings.json; QWEN_HOME replaces ~/.qwen itself (~ is the home folder, a relative one is from the project).
   assert.equal(configFile('qwen', mac, opts), path.posix.join('/h', '.qwen', 'settings.json'));
   assert.equal(configFile('qwen', linux, { ...opts, env: { QWEN_HOME: '/q' } }), path.posix.join('/q', 'settings.json'));
@@ -535,6 +546,8 @@ test('the entries: the printed server and agent; an absolute Node for the deskto
   assert.deepEqual(entryFor('openhands', input), { command: 'node', args });
   // Mistral Vibe: the stdio table's command and args; a terminal agent, so `node`.
   assert.deepEqual(entryFor('vibe', input), { command: 'node', args });
+  // Amazon Q Developer CLI: { command, args } as `q mcp add` writes it; a terminal agent, so `node`.
+  assert.deepEqual(entryFor('amazon-q', input), { command: 'node', args });
   assert.deepEqual(entryFor('crush', { ...input, mcp: '/c/$HOME/co`de/mcp.js' }), { type: 'stdio', command: 'node', args: ['/c/\\$HOME/co\\`de/mcp.js', '--agent', 'x'] });
   assert.deepEqual(entryFor('opencode', input), { type: 'local', command: ['/n/bin/node', ...args], enabled: true });
   // Copilot CLI: its own type word, all tools, a terminal agent so `node` (its token is never in it).
@@ -1722,6 +1735,7 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['forge', []],
     ['openhands', []],
     ['vibe', []],
+    ['amazon-q', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // Goose's config.yaml must exist (its own first run makes it): a minimal one, as `goose configure` leaves it.
   const goose = configFile('goose', { platform: process.platform, project: c.project }, { home: c.home, env: c.env });
@@ -1788,6 +1802,12 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
   const vibeArgs = JSON.parse(vibe.args!) as string[];
   assert.ok(Array.isArray(vibeArgs) && vibeArgs.length === 3 && vibeArgs[0]!.endsWith('mcp.js'), 'args are a TOML array of the server and --agent');
   assert.deepEqual(vibeArgs.slice(1), ['--agent', 'vibe'], 'the label matches the handoff label <user>/vibe');
+  // Amazon Q's one global file, <home>/.aws/amazonq/mcp.json: plain JSON, { command, args }.
+  const aqText = readFileSync(path.join(c.home, '.aws', 'amazonq', 'mcp.json'), 'utf8');
+  assert.ok(!/\/\/|\/\*|,\s*[}\]]/.test(aqText), 'no comments, no trailing commas');
+  const aqEntry = (JSON.parse(aqText) as { mcpServers: { baton: Record<string, unknown> } }).mcpServers.baton;
+  assert.deepEqual(Object.keys(aqEntry).sort(), ['args', 'command']);
+  assert.deepEqual((aqEntry.args as string[]).slice(1), ['--agent', 'amazon-q'], 'the label matches the handoff label <user>/amazon-q');
   const copilot = (JSON.parse(readFileSync(path.join(c.home, '.copilot', 'mcp-config.json'), 'utf8')) as { mcpServers: { baton: { type: string; command: string; args: string[]; tools: string[] } } }).mcpServers.baton;
   assert.equal(copilot.type, 'local');
   assert.deepEqual(copilot.tools, ['*']);
@@ -1863,7 +1883,7 @@ test('the CLI: no terminal and no --yes writes nothing (exit 1); --write with --
 
 test('the CLI: without --write the snippets print as before; Claude Desktop and Gemini CLI print theirs', async () => {
   const c = cliSandbox();
-  const [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands, vibe] = await Promise.all(['claude-code', 'codex', 'open-interpreter', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe'].map((client) => baton(c, ['mcp-config', '--client', client])));
+  const [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands, vibe, amazonq] = await Promise.all(['claude-code', 'codex', 'open-interpreter', 'cursor', 'vscode', 'claude-desktop', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q'].map((client) => baton(c, ['mcp-config', '--client', client])));
   const mcp = (JSON.parse(code.stdout) as { mcpServers: { baton: { args: string[] } } }).mcpServers.baton.args[0]!;
   const args = (agent: string) => [mcp, '--agent', agent];
   // Byte for byte what mcp-config printed before --write existed.
@@ -1925,7 +1945,10 @@ test('the CLI: without --write the snippets print as before; Claude Desktop and 
   assert.equal(vibe.code, 0, vibe.stderr);
   assert.equal(vibe.stdout, `[[mcp_servers]]\nname = "baton"\ntransport = "stdio"\ncommand = "node"\nargs = ${JSON.stringify(args('vibe'))}\n`);
   assert.match(vibe.stderr, /Add this \[\[mcp_servers\]\] entry to .*\.vibe[\\/]config\.toml .*--write\. Mistral Vibe answers in text: the gallery is a link\./);
-  for (const r of [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands, vibe]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
+  assert.equal(amazonq.code, 0, amazonq.stderr);
+  assert.deepEqual(JSON.parse(amazonq.stdout), { mcpServers: { baton: { command: 'node', args: args('amazon-q') } } });
+  assert.match(amazonq.stderr, /Merge this into "mcpServers" in .*amazonq[\\/]mcp\.json .*plain JSON.*q mcp add --name baton --command node --args '.*' --args '--agent' --args 'amazon-q'; or run this again with --write\. Amazon Q answers in text: the gallery is a link\./);
+  for (const r of [code, codex, interpreter, cursor, vscode, desktop, gemini, opencode, copilot, cline, roo, kilo, zed, cont, goose, qwen, crush, kimi, codewhale, freehand, forge, openhands, vibe, amazonq]) assert.ok(!r.stdout.includes('bt_'), 'no token in a snippet');
   assert.deepEqual(readdirSync(c.project), []);
 });
 

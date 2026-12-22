@@ -383,6 +383,7 @@ test('receiving formats: an AGENTS.md block with update_plan for Codex, a CLAUDE
   assert.equal(formatFor('openinterpreter'), 'open-interpreter');
   assert.equal(formatFor('interpreter'), 'open-interpreter');
   assert.equal(knownAgent('open-interpreter'), true);
+  assert.equal(formatFor('amazon-q'), 'amazon-q');
   assert.equal(formatFor('windsurf'), 'codex');
   assert.equal(formatFor(undefined), 'codex');
   noLeaks(codex + claude);

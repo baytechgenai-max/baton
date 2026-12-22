@@ -316,6 +316,17 @@
  *   tools answer in text and the gallery is a link. The agent label is `vibe`, the name a handoff `--to vibe` is
  *   addressed to (and `<user>/vibe` in the roster).
  *
+ * - Amazon Q Developer CLI (AWS's terminal agent, `q`, github.com/aws/amazon-q-developer-cli), as read at tag v1.19.7
+ *   (cf39ab6); Amazon Q was not run here. Its global MCP file: `~/.aws/amazonq/mcp.json` (`crates/chat-cli/src/util/paths.rs`
+ *   `global::MCP_CONFIG`, `src/cli/mcp.rs` default scope); a project `.amazonq/mcp.json`
+ *   (`workspace::MCP_CONFIG`) is read too and wins on a name clash (v1.19.7 `cli/agent/mod.rs`
+ *   `load_legacy_mcp_config`), and `q mcp add --scope workspace` writes it; one global file for every project, so no
+ *   `--global`. Top-level `mcpServers`, entries `{ command, args, ... }` (`cli/chat/tools/custom_tool.rs`
+ *   `CustomToolConfig`, `type` defaulting to stdio, as `q mcp add --name <name> --command <cmd> --args <arg>` writes
+ *   them; JSON read by serde_json: plain JSON, no comments). Baton writes the global file. The terminal draws no MCP
+ *   Apps views (no `ui://` reading in its source): the tools answer in text and the gallery is a link. Its MCP client
+ *   calls itself `Q DEV CLI` (`mcp_client/client.rs` `get_info`); the agent label is `amazon-q`, the name a handoff `--to amazon-q` is addressed to
+ *   (and `<user>/amazon-q` in the roster).
  * The desktop apps (Claude Desktop, VS Code, Cursor) get this Node by its absolute path, since an
  * app started from the Dock or Start menu may not see the shell's PATH; the terminal agents get
  * `node` when the PATH's `node` is this one.
@@ -326,7 +337,7 @@ import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goo
 import { planVibeConfig, removeVibeConfig, VibeTomlError } from './vibe-toml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -352,6 +363,7 @@ export const CLIENT_NAMES: Record<Client, string> = {
   forge: 'Forge',
   openhands: 'OpenHands',
   vibe: 'Mistral Vibe',
+  'amazon-q': 'Amazon Q Developer CLI',
 };
 /** Clients with a second, user-wide file (`--global`). */
 export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue'];
@@ -688,6 +700,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'vibe':
       // One file for every project (Mistral Vibe's home): --global is not taken.
       return p.join(vibeConfigDir(p, home, input.project, env), 'config.toml');
+    case 'amazon-q':
+      // One file for every project (Amazon Q's global MCP config): --global is not taken.
+      return p.join(home, '.aws', 'amazonq', 'mcp.json');
   }
 }
 
@@ -1923,6 +1938,12 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `Vibe reads its \`[[mcp_servers]]\` entries when a session starts: start vibe (or /mcp in a running session) in any folder; \`vibe mcp list\` lists the servers.`,
         "Vibe's CLI draws no MCP Apps views (only its app server serves them), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
       ].join('\n');
+    case 'amazon-q':
+      return [
+        "That is Amazon Q Developer CLI's global MCP file: it applies to every project (Baton is not tied to one). A .amazonq/mcp.json in a project is read too and wins on the same server name.",
+        `Amazon Q reads it when a session starts: start q chat at the top of the folder you work in (the server starts in that folder); \`q mcp list\` lists configured servers, and /mcp shows them in a session.`,
+        "Amazon Q draws no MCP Apps views (it is a terminal), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
+      ].join('\n');
     case 'copilot':
       return [
         'Start copilot (any folder: the server starts in the folder you run it in); `/mcp` lists the servers, `/mcp reload` picks up a change in a running session.',
@@ -1942,7 +1963,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json) and continue (~/.continue/mcpServers/); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {

@@ -1,6 +1,6 @@
 // Synthetic agent sessions for the handoff try-out and the web demo: a Claude Code transcript, a
 // Codex rollout, a Cursor agent transcript, Gemini CLI sessions (both of its shapes), an OpenCode
-// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe and Open Interpreter ones further down), written where those agents keep them (under a
+// session, a GitHub Copilot CLI session, a Cline task, an Aider chat history, a Roo Code task, a Kilo Code 7 session (and Zed, VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI and Open Interpreter ones further down), written where those agents keep them (under a
 // sandbox's CLAUDE_CONFIG_DIR, CODEX_HOME, BATON_CURSOR_DIR, GEMINI_CLI_HOME, XDG_DATA_HOME, COPILOT_HOME
 // BATON_CLINE_DIR, BATON_ROO_DIR and BATON_KILO_DIR; Aider's history is a file at the top of the project), in the shapes the real agents write (see code/test/session-fixtures.ts,
 // opencode-fixtures.ts, copilot-fixtures.ts, cline-fixtures.ts, aider-fixtures.ts and roo-fixtures.ts). No real agent runs and no real account is used; `baton handoff --from-session` reads these files the way
@@ -1082,4 +1082,64 @@ export async function writeOpenHandsSession(openhandsDir, cwd) {
   await writeFile(path.join(dir, 'meta.json'), JSON.stringify({ title: 'Trim GREETING', tags: { workspace: cwd } }, undefined, 2));
   for (let i = 0; i < events.length; i++) await writeFile(path.join(dir, 'events', `event-${String(i).padStart(5, '0')}-${events[i].id}.json`), JSON.stringify(events[i]));
   return dir;
+}
+
+/**
+ * A short Amazon Q Developer CLI conversation for `cwd` under `amazonqDir` (BATON_AMAZONQ_DIR here, standing in for the
+ * amazon-q folder under the data dir; Amazon Q keeps one data.sqlite3 whose `conversations` table is keyed by the folder
+ * it ran in), as Amazon Q v1.19.7 saves it (see code/test/amazonq-fixtures.ts): `{ user, assistant, request_metadata }`
+ * history entries. A todo_list list, an fs_write of greet.js, two execute_bash runs (one exits 1), and a question in
+ * the last message.
+ */
+export async function writeAmazonQSession(amazonqDir, cwd) {
+  const write = sqliteWriter();
+  if (!write) return undefined;
+  const start = Date.now() - 600_000;
+  const iso = (s) => new Date(start + s * 1000).toISOString();
+  const user = (s, content) => ({ additional_context: '', env_context: { env_state: { operating_system: process.platform, current_working_directory: cwd, environment_variables: [] } }, content, timestamp: iso(s), images: null });
+  const prompt = (s, text) => user(s, { Prompt: { prompt: text } });
+  const results = (s, list) => user(s, { ToolUseResults: { tool_use_results: list } });
+  const ok = (id, block) => ({ tool_use_id: id, content: [block], status: 'Success' });
+  const use = (id, name, args) => ({ id, name, orig_name: name, args, orig_args: args });
+  const text = (t) => ({ Text: t });
+  const json = (v) => ({ Json: v });
+  const bash = (id, exit, stdout = '') => ok(id, json({ exit_status: String(exit), stdout, stderr: '' }));
+  const useMsg = (s, content, toolUses) => ({ ToolUse: { message_id: `m-${s}`, content, tool_uses: toolUses } });
+  const entry = (u, a, s, e) => ({ user: u, assistant: a, request_metadata: { request_id: 'req', message_id: 'msg', request_start_timestamp_ms: start + s * 1000, stream_end_timestamp_ms: start + e * 1000, time_to_first_chunk: null, time_between_chunks: [], user_prompt_length: 10, response_size: 10, chat_conversation_type: null, tool_use_ids_and_names: [], model_id: null, message_meta_tags: [] } });
+  const todo = (done) => `TODO LIST STATE: ${JSON.stringify({ tasks: [{ task_description: 'trim GREETING in greet.js', completed: done >= 1 }, { task_description: 'make test.js pass with spaces', completed: done >= 2 }], description: 'Trim the greeting', context: [], modified_files: [], id: '1770000000000' })}\n\n ID: 1770000000000`;
+  const id = '6c3e9a1f-2b4d-4e8f-9a0b-5c6d7e8f9a10';
+  const history = [
+    entry(
+      prompt(0, 'Make greet() ignore spaces around GREETING.'),
+      useMsg(1, 'I will update greet.js.', [
+        use('t1', 'todo_list', { command: 'create', tasks: ['trim GREETING in greet.js', 'make test.js pass with spaces'], todoListDescription: 'Trim the greeting' }),
+        use('t2', 'fs_write', { command: 'str_replace', path: path.join(cwd, 'greet.js'), old_str: 'process.env.GREETING ||', new_str: 'process.env.GREETING?.trim() ||' }),
+      ]),
+      1, 2,
+    ),
+    entry(
+      results(3, [ok('t1', text(todo(0))), ok('t2', text(''))]),
+      useMsg(4, '', [
+        use('t3', 'execute_bash', { command: 'GREETING=hi node test.js' }),
+        use('t4', 'execute_bash', { command: "GREETING=' hi ' node test.js" }),
+      ]),
+      4, 5,
+    ),
+    entry(
+      results(6, [bash('t3', 0, 'greeting: hi\n'), bash('t4', 1, 'greeting:  hi \n')]),
+      useMsg(7, '', [use('t5', 'todo_list', { command: 'complete', completedIndices: [0, 1], contextUpdate: 'done', modifiedFiles: null, currentId: '1770000000000' })]),
+      7, 8,
+    ),
+    entry(
+      results(9, [ok('t5', text(todo(2)))]),
+      useMsg(10, 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?', [use('t6', 'fs_read', { operations: [{ mode: 'Line', target_file: path.join(cwd, 'test.js') }] })]),
+      10, 11,
+    ),
+  ];
+  const state = { conversation_id: id, next_message: null, history, valid_history_range: [0, history.length], transcript: [], tools: {}, context_manager: null, context_message_length: null, latest_summary: null, mcp_enabled: true };
+  const q = (v) => `'${String(v).replaceAll("'", "''")}'`;
+  await mkdir(amazonqDir, { recursive: true });
+  const db = path.join(amazonqDir, 'data.sqlite3');
+  write(db, ['CREATE TABLE conversations (key TEXT PRIMARY KEY, value TEXT);', `INSERT INTO conversations (key, value) VALUES (${q(cwd)}, ${q(JSON.stringify(state))});`].join('\n'));
+  return db;
 }

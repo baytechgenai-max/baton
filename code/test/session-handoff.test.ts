@@ -28,6 +28,7 @@ import { FREEHAND_ID, freehandStory, writeFreehandSession } from './freehand-fix
 import { forgeRows, writeForgeDb } from './forge-fixtures.js';
 import { OPENHANDS_ID, openhandsStory, writeOpenHandsConversation } from './openhands-fixtures.js';
 import { VIBE_ID, vibeLegacyStory, vibeUnifiedStory, writeVibeLegacy, writeVibeUnified } from './vibe-fixtures.js';
+import { amazonqStoryState, writeAmazonQDb } from './amazonq-fixtures.js';
 
 /**
  * A Claude Code session's work handed to Codex, end to end: Alice's home holds a Claude Code
@@ -80,6 +81,8 @@ function homeEnv(home: string, user: string): Record<string, string> {
     BATON_OPENHANDS_DIR: path.join(home, 'openhands'),
     // Mistral Vibe's home (config.toml, logs/session): never the real ~/.vibe.
     BATON_VIBE_DIR: path.join(home, 'vibe-home'),
+    // Amazon Q's data folder (data.sqlite3): never the real amazon-q folder.
+    BATON_AMAZONQ_DIR: path.join(home, 'amazonq'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: user,
     GIT_AUTHOR_EMAIL: `${user}@example.invalid`,
@@ -1430,4 +1433,54 @@ test('Open Interpreter on one machine, no hub: its rollout under ~/.openinterpre
   assert.match(resumed.stdout, /Next: start Open Interpreter \(interpreter\) in this folder and give it the AGENTS\.md block below/);
   // Like Codex, the block is printed, not written: the checkout stays clean.
   assert.equal(git(ana, 'ana', repo, 'status', '--porcelain'), before, 'the brief is not a change git sees');
+});
+
+test('Amazon Q Developer CLI on one machine, no hub: its session handed to Codex as ana/amazon-q with its plan and exit codes, and a Claude Code session handed to Amazon Q as .amazonq/rules/baton-handoff.md kept out of git, beside the repository\'s own rules and AGENTS.md', { skip: sqliteWriter() === undefined ? 'no SQLite writer here (needs Node 22.13+ or the sqlite3 command)' : false }, async () => {
+  const aq = path.join(dir, 'home-aq');
+  await mkdir(aq, { recursive: true });
+  const repo = await clone(aq, 'ana', 'app');
+  // Amazon Q's saved conversation: a row of <data folder>/amazon-q/data.sqlite3 keyed by the folder it ran in.
+  await writeAmazonQDb(path.join(aq, 'amazonq'), [{ key: repo, state: amazonqStoryState(repo) }]);
+
+  const sent = await baton(aq, 'ana', ['--user', 'ana', '--machine', 'a1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.match(sent.stderr, /Brief from your Amazon Q Developer CLI session 8c4f1a2b \(2026-12-20 10:00 to [^)]+ UTC\), for codex:/);
+  assert.match(sent.stderr, /- `node test\.js` \(exit 1\)/);
+  assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Amazon Q Developer CLI\):\*\*\n\n- `npm run serve`/);
+  assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by ana\/amazon-q@a1 .*\| to: codex/);
+  const codex = await baton(aq, 'ana', ['--user', 'ana', '--machine', 'a1', 'resume'], repo);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Pickup recorded as ana\/codex@a1/);
+  assert.match(codex.stdout, /# AGENTS\.md: handoff from an Amazon Q Developer CLI session/);
+  assert.match(codex.stdout, /\[completed\] read greet\.js/);
+  assert.match(codex.stdout, /\[completed\] trim GREETING/);
+  assert.match(codex.stdout, /\[pending\] run the tests/);
+  assert.match(codex.stdout, /- Should test\.js trim GREETING too\?/);
+  assert.ok(!codex.stdout.includes('I deny this tool request'), 'the refusal text is not a prompt');
+  for (const leak of [...LEAKS, 'LEAK-TOOL-OUTPUT', 'LEAK-FILE-BODY', 'LEAK-TRANSCRIPT', 'LEAK-CONTEXT']) assert.ok(!codex.stdout.includes(leak) && !sent.stderr.includes(leak), `"${leak}" leaked`);
+
+  // And to Amazon Q: a Claude Code session, beside the repository's own rules and AGENTS.md (which Amazon Q reads too).
+  await writeClaude(path.join(aq, '.claude'), repo, SESSION, claudeSession(repo, SESSION));
+  await writeFile(path.join(repo, 'AGENTS.md'), '# Our own agent rules\n');
+  await mkdir(path.join(repo, '.amazonq', 'rules'), { recursive: true });
+  await writeFile(path.join(repo, '.amazonq', 'rules', 'style.md'), '# Our style rule\n');
+  const toAq = await baton(aq, 'ana', ['--user', 'ana', '--machine', 'a1', 'handoff', '--from-session', 'claude-code', '--to', 'amazon-q', '--yes', '-m', 'Over to Amazon Q.'], repo);
+  assert.equal(toAq.code, 0, toAq.stderr);
+  assert.match(toAq.stdout, /handoff\/main v2 .* by ana\/claude-code@a1 .*\| to: amazon-q/);
+  const before = git(aq, 'ana', repo, 'status', '--porcelain');
+  const picked = await baton(aq, 'ana', ['--user', 'ana', '--machine', 'a1', 'resume'], repo);
+  assert.equal(picked.code, 0, picked.stderr);
+  assert.match(picked.stdout, /Pickup recorded as ana\/amazon-q@a1/);
+  assert.match(picked.stdout, /Brief written to \.amazonq\/rules\/baton-handoff\.md for Amazon Q Developer CLI \([^)]*; listed in \.git\/info\/exclude, so never committed or handed on\)\. This repository's own \.amazonq\/rules\/style\.md, AGENTS\.md are left as they are: Amazon Q reads them too\./);
+  assert.match(picked.stdout, /Next: start a new Amazon Q Developer CLI session \(q chat\) at the top of this repository/);
+  const md = await readFile(path.join(repo, '.amazonq', 'rules', 'baton-handoff.md'), 'utf8');
+  assert.match(md, /^<!-- baton-handoff: [^\n]*-->\n\n# Handoff from a Claude Code session, for Amazon Q Developer CLI\n/);
+  assert.match(md, /Handoff note from ana\/claude-code@a1:\n\n> Over to Amazon Q\./);
+  assert.equal(await readFile(path.join(repo, 'AGENTS.md'), 'utf8'), '# Our own agent rules\n');
+  assert.equal(await readFile(path.join(repo, '.amazonq', 'rules', 'style.md'), 'utf8'), '# Our style rule\n');
+  assert.equal(git(aq, 'ana', repo, 'status', '--porcelain'), before, 'the brief is not a change git sees');
+  // The brief never travels: the next handoff's code state does not carry it.
+  const next = await baton(aq, 'ana', ['--user', 'ana', '--machine', 'a1', 'handoff', '--from-session', 'amazon-q', '--yes', '--json'], repo);
+  assert.equal(next.code, 0, next.stderr);
+  assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.endsWith('.amazonq/rules/baton-handoff.md')), next.stdout);
 });

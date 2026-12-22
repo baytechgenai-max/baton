@@ -69,6 +69,7 @@ const env = {
   CONTINUE_GLOBAL_DIR: path.join(scratch, 'continue'),
   BATON_QWEN_DIR: path.join(scratch, 'qwen'),
   BATON_CRUSH_DIR: path.join(scratch, 'crush'),
+  BATON_AMAZONQ_DIR: path.join(scratch, 'amazonq'),
   BATON_KIMI_DIR: path.join(scratch, 'kimi'),
   BATON_CODEWHALE_DIR: path.join(scratch, 'codewhale'),
   BATON_FREEHAND_DIR: path.join(scratch, 'freehand'),

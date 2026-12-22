@@ -95,6 +95,7 @@ try {
   CONTINUE_GLOBAL_DIR: path.join(sandbox, 'continue'),
   BATON_QWEN_DIR: path.join(sandbox, 'qwen'),
   BATON_CRUSH_DIR: path.join(sandbox, 'crush'),
+  BATON_AMAZONQ_DIR: path.join(sandbox, 'amazonq'),
   BATON_KIMI_DIR: path.join(sandbox, 'kimi'),
   BATON_CODEWHALE_DIR: path.join(sandbox, 'codewhale'),
   BATON_FREEHAND_DIR: path.join(sandbox, 'freehand'),

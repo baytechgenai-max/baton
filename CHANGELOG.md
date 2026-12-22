@@ -130,6 +130,16 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   Codex AGENTS.md block (plan for `update_plan`), as for Codex. `baton mcp-config --client open-interpreter
   [--write|--remove]` edits `~/.openinterpreter/config.toml` (`$INTERPRETER_HOME/config.toml`), the same
   `[mcp_servers.baton]` table, one file for every project.
+- Amazon Q Developer CLI, both ways: `baton handoff --from-session` also reads Amazon Q's sessions (the
+  `conversations` table of `data.sqlite3` in its data folder: `~/Library/Application Support/amazon-q` on macOS,
+  `$XDG_DATA_HOME/amazon-q` or `~/.local/share/amazon-q` on Linux, `%LOCALAPPDATA%\amazon-q` on Windows; `BATON_AMAZONQ_DIR`
+  replaces it; one saved conversation per folder, keyed by the folder it ran in; source v1.19.7, cf39ab6, Amazon Q not
+  run): the `todo_list` state as the plan, `fs_write` calls that succeeded, commands with `execute_bash`'s exit code or
+  "outcome not recorded by Amazon Q Developer CLI", refused, cancelled, blocked and invalid calls left out, a last
+  question. Published as `<user>/amazon-q`. `baton resume --agent amazon-q` writes the brief to
+  `.amazonq/rules/baton-handoff.md`, read with the rules in `.amazonq/rules` when a session starts at the top of the
+  repository, kept out of git. `baton mcp-config --client amazon-q [--write|--remove]` edits
+  `~/.aws/amazonq/mcp.json`, `"mcpServers"` `{ command, args }`, plain JSON. Amazon Q draws no MCP Apps views.
 - Briefs after a stranger's QA: files a session's successful shell commands wrote (`sed -i`, `perl -i`, `> file`, `tee`, `touch`, `cp` / `mv` targets, `rm`; read from the command line) are listed as "changed by a command", and other uncommitted files in the working tree apart as not traced to the session (`files_untraced`); the preview's heading states the session's own times, as the brief does (not when its file was last written); without `--yes` and without a terminal, the brief is also kept in `.git/baton/review.md` to read; `baton resume` run by a person adds one line saying how to give the AGENTS.md / CLAUDE.md block to the agent.
 - An Agent Skill (`skills/baton/SKILL.md`).
 

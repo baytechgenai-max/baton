@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, FORGE_CONTEXT, FORGE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { AMAZONQ_RULES, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, FORGE_CONTEXT, FORGE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import { freehandHomeDir } from './freehand-session.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 
@@ -325,6 +325,8 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * `_shell_env`): `baton resume --agent vibe` names it.
  * Open Interpreter sets `CODEX_THREAD_ID` in its shells as Codex does (`codex-rs/protocol/src/
  * shell_environment.rs`, tag `rust-v0.0.71`), so there it reads as codex; `baton resume --agent open-interpreter` names it.
+ * Amazon Q Developer CLI sets only AWS_EXECUTION_ENV for the commands its shell tool runs
+ * (v1.19.7 `cli/chat/tools/mod.rs` `env_vars_with_user_agent`): `baton resume --agent amazon-q` names it.
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
@@ -400,6 +402,11 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // Mistral Vibe reads AGENTS.md files into the system prompt when a session starts, in a folder the person trusts
     // (v3.2.7 `_harness_manager.py` `load_project_docs`); it sets nothing that tells it ran this.
     return `Next: start a new Mistral Vibe session (vibe) in this repository, in a folder you trust (Vibe reads its AGENTS.md files into the system prompt when a session starts): when the line above says ${VIBE_CONTEXT}, the new session has the brief with its AGENTS.md files. Otherwise tell Mistral Vibe "read ${VIBE_FALLBACK}" in your first message. Inside a Mistral Vibe session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
+  }
+  if (format === 'amazon-q') {
+    // Amazon Q builds its context files (the rules under .amazonq/rules, AGENTS.md, AmazonQ.md) when a session starts
+    // (ConversationState::new, ContextManager::from_agent); a running session does not read them again.
+    return `Next: start a new Amazon Q Developer CLI session (q chat) at the top of this repository (it loads the rules in .amazonq/rules when a session starts; a running session does not read them again): when the line above says ${AMAZONQ_RULES}, the new session has the brief with its rules. Inside a session already running, tell Amazon Q "read ${AMAZONQ_RULES}". Delete the file once the work is picked up.`;
   }
   if (format === 'opencode') {
     if (callingAgent(env) === 'opencode') return 'The brief is in OpenCode\'s instructions now: AGENTS.md is read again with your next message; a file named in opencode.json is read once OpenCode starts again.';
@@ -1153,6 +1160,15 @@ export interface CodewhaleContextResult {
   beside: string[];
 }
 
+export interface AmazonQRulesResult {
+  /** The file the brief is in ({@link AMAZONQ_RULES}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** The repository's own rules and context files Amazon Q reads beside the brief, left as they are. */
+  beside: string[];
+}
+
 /**
  * Write the brief, in the Codewhale format, where Codewhale reads project context, and keep it out of git (`info/exclude`,
  * as for the other agents). Codewhale (v0.10.5 `crates/engine/src/project_context.rs`) reads every `.md` file in
@@ -1212,6 +1228,40 @@ export async function writeCodewhaleContext(repoDir: string, text: string): Prom
     return { file, via: 'file', excluded: await excludeFromGit(repo, CODEWHALE_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${CODEWHALE_RULES} that Baton did not write (or git tracks it) and a ${CODEWHALE_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
+}
+
+/**
+ * Write the brief, in the Amazon Q Developer CLI format, as a rule file under `.amazonq/rules/` ({@link AMAZONQ_RULES})
+ * and keep it out of git (`info/exclude`, as for the other agents). Amazon Q's default agent reads every markdown file
+ * matching the markdown files under `.amazonq/rules/`, plus AGENTS.md, AmazonQ.md and README.md in the folder it starts in (v1.19.7
+ * `util/paths.rs` `workspace::RULES_PATTERN`, `cli/agent/mod.rs`), so the new file takes nobody's place and nothing of
+ * the repository's is changed. A file of that name that git tracks, or one Baton did not write (no {@link HANDOFF_MARK}
+ * in its first lines), is left alone (an error says so, and the brief is printed).
+ */
+export async function writeAmazonQRules(repoDir: string, text: string): Promise<AmazonQRulesResult> {
+  const repo = await topOf(repoDir);
+  const file = path.join(repo, ...AMAZONQ_RULES.split('/'));
+  if (await tracked(repo, AMAZONQ_RULES)) throw new Error(`${AMAZONQ_RULES} is tracked by git in this repository; Baton does not overwrite it. The brief is printed below instead.`);
+  const existing = await readFile(file, 'utf8').catch(() => undefined);
+  if (existing !== undefined && !existing.split('\n').slice(0, 8).includes(HANDOFF_MARK)) {
+    throw new Error(`${AMAZONQ_RULES} is already here and Baton did not write it; Baton does not overwrite it. The brief is printed below instead.`);
+  }
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
+  const excluded = await excludeFromGit(repo, AMAZONQ_RULES, 'The handoff brief `baton resume` writes for Amazon Q Developer CLI (never committed)');
+  const beside: string[] = [];
+  const rules = path.join(repo, '.amazonq', 'rules');
+  const entries = ((await readdir(rules, { recursive: true }).catch(() => [] as string[])) as string[]).sort();
+  for (const rel of entries) {
+    const full = path.join(rules, rel);
+    if (full !== file && full.toLowerCase().endsWith('.md') && (await stat(full).catch(() => null))?.isFile()) beside.push(`.amazonq/rules/${rel.split(path.sep).join('/')}`);
+  }
+  for (const name of ['AmazonQ.md', 'AGENTS.md']) {
+    // A brief Baton wrote for another agent (AGENTS.md for OpenCode) is not the repository's own.
+    const own = await readFile(path.join(repo, name), 'utf8').catch(() => undefined);
+    if (own !== undefined && !own.startsWith(HANDOFF_MARK)) beside.push(name);
+  }
+  return { file, excluded, beside };
 }
 
 export interface FreehandContextResult {
