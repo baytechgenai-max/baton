@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { scanToml, tomlString } from './connect.js';
 import { addCommandFiles, emptyRecord, folderAliases, questionsIn, span, within } from './session.js';
 import type { CommandRun, FileChange, PlanStep, SessionFile, SessionRecord } from './session.js';
 
@@ -17,10 +18,12 @@ import type { CommandRun, FileChange, PlanStep, SessionFile, SessionRecord } fro
  * `internal/tools/builtin/*.go` (the tools). Reasonix was not installed or run and no session was captured; the
  * fixtures in the tests are written from the shapes below.
  *
- * - Home: `$REASONIX_HOME` (`~` expanded; a relative one from the working folder), else `~/.reasonix` on macOS and
- *   Linux, else `%APPDATA%\reasonix` on Windows (`%USERPROFILE%\AppData\Roaming\reasonix` when APPDATA is unset).
- *   `$BATON_REASONIX_DIR` (Baton's own setting, for tests and unusual installs) replaces the home. The state root is
- *   `$REASONIX_STATE_HOME` when set (else the home); sessions, archives and per-project memory live there.
+ * - Home: `$REASONIX_HOME` (`~` expanded; a relative one from the working folder; `${VAR}` / `${VAR:-default}`
+ *   expanded), else `~/.reasonix` on macOS and Linux, else `%APPDATA%\reasonix` on Windows
+ *   (`%USERPROFILE%\AppData\Roaming\reasonix` when APPDATA is unset). `$BATON_REASONIX_DIR` (Baton's own setting, for
+ *   tests and unusual installs) replaces the home. The state root is `$REASONIX_STATE_HOME` when set, else
+ *   `[storage] state` in the home's `config.toml`, else the home (`Roots.Dir`); sessions, archives and per-project
+ *   memory live there. `config.toml` itself always stays in the home.
  * - Where: a CLI run in a folder inside a git repository files its session under the repository's root,
  *   `<state root>/projects/<slug>/sessions/<UTC timestamp>-<model>.jsonl` (`clisession.DirFor`, `ProjectSessionDir`);
  *   the desktop's projects and the global workspace do the same. Sessions with no workspace (ACP, serve, an older
@@ -39,8 +42,9 @@ import type { CommandRun, FileChange, PlanStep, SessionFile, SessionRecord } fro
  *   `tool_execution` for shell runs (`state`: completed | failed | timed_out | cancelled | background_started |
  *   not_run, `exitCode`). The append-only event log `<stem>.events.jsonl` is authoritative once it exists: the
  *   native schema (1, 3, 4, 5) holds `replace` (the whole transcript) and `append` (`message_index`, the index the
- *   messages land at) records and is replayed here; a schema 2 log (Reasonix 1.x's message DAG) is read by its own
- *   replayer in Reasonix, and the `.jsonl` checkpoint beside it is read here instead.
+ *   messages land at; omitted is 0) records and is replayed here; a schema 2 log (Reasonix 1.x's message DAG) is read
+ *   by its own replayer in Reasonix, and the `.jsonl` checkpoint beside it is read here instead. The checkpoint is
+ *   also read for a future schema, which Reasonix itself refuses to open.
  * - Prompts: a user message the host wrote (`host_authored: true`, or `origin: "host"` in older files; the
  *   `<session-context>` snapshot, readiness nudges, compaction summaries) is not the person's. The person's words are
  *   `raw_content` when present, else `content` with the host's transient blocks stripped as Reasonix's own
@@ -56,7 +60,9 @@ import type { CommandRun, FileChange, PlanStep, SessionFile, SessionRecord } fro
  *   `bash { command }`: `tool_execution.state` `failed` / `timed_out` / `cancelled` with its `exitCode`, a
  *   `background_started` job or one still `running` as "outcome not recorded by Reasonix", `not_run` or a
  *   `tool_failure` with no execution as not run. `todo_write { todos: [{ content, status, level?, step_id? }] }`
- *   replaces the whole list; the plan is the last successful call's list (level-0 phases are steps too).
+ *   replaces the whole list (an empty list clears it); the plan is Reasonix's canonical list: the last successful
+ *   `todo_write`, then each successful `complete_step` after it completes its in-progress item and promotes the next,
+ *   as the host does (`rebuildTodoState`, `AdvanceSerialTodo`; level-0 phases are steps too).
  *   `ask { questions: [{ question, header, options }] }` is the agent asking the person: a call with no result is a
  *   question still open.
  *
@@ -72,10 +78,22 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
 const homeOf = (env: Env, platform: NodeJS.Platform): string => (platform === 'win32' ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE) || os.homedir();
 
-/** Reasonix's `expandDirValue`: `~` and `~/` expanded, an absolute path kept, a relative one resolved from cwd. */
-function expandDir(value: string, home: string, platform: NodeJS.Platform, cwd: string): string {
+const VAR_REF = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
+
+/** Reasonix's `ExpandVars`: `${VAR}` and `${VAR:-default}` from the environment; an unset variable with no default is ''. */
+export function expandReasonixVars(value: string, env: Env): string {
+  return value.replace(VAR_REF, (_all, name: string, def: string | undefined) => {
+    const v = env[name];
+    return v !== undefined && v !== '' ? v : (def ?? '');
+  });
+}
+
+/** Reasonix's `expandDirValue`: `${VAR}` expanded, `~` and `~/` expanded, an absolute path kept, a relative one resolved from cwd. */
+function expandDir(value: string, home: string, platform: NodeJS.Platform, cwd: string, env: Env = {}): string {
   const p = platform === 'win32' ? path.win32 : path.posix;
   let dir = value.trim();
+  if (dir === '') return '';
+  dir = expandReasonixVars(dir, env);
   if (dir === '~') dir = home;
   else if (dir.startsWith('~/') || (platform === 'win32' && dir.startsWith('~\\'))) dir = p.join(home, dir.slice(2));
   return p.isAbsolute(dir) ? p.normalize(dir) : p.resolve(cwd, dir);
@@ -89,9 +107,9 @@ export function reasonixHome(env: Env = process.env, platform: NodeJS.Platform =
   const p = platform === 'win32' ? path.win32 : path.posix;
   const home = homeOf(env, platform);
   const ours = str(env.BATON_REASONIX_DIR);
-  if (ours) return expandDir(ours, home, platform, cwd);
+  if (ours) return expandDir(ours, home, platform, cwd, env);
   const given = str(env.REASONIX_HOME);
-  if (given) return expandDir(given, home, platform, cwd);
+  if (given) return expandDir(given, home, platform, cwd, env);
   if (platform === 'win32') {
     const appdata = str(env.APPDATA);
     if (appdata) return p.join(appdata, 'reasonix');
@@ -100,12 +118,47 @@ export function reasonixHome(env: Env = process.env, platform: NodeJS.Platform =
   return p.join(home, '.reasonix');
 }
 
-/** Reasonix's state root: `$REASONIX_STATE_HOME` when set, else the home. Sessions live under it. */
+/** `[storage] state` in the home's `config.toml` (`Roots.configuredRootDir`), when the file is valid TOML. */
+async function configuredStateDir(home: string, env: Env, platform: NodeJS.Platform, cwd: string): Promise<string | undefined> {
+  let text: string;
+  try {
+    text = await fs.readFile(path.join(home, 'config.toml'), 'utf8');
+  } catch {
+    return undefined;
+  }
+  let raw: string | undefined;
+  try {
+    for (const st of scanToml(text)) {
+      if (st.kind !== 'kv' || st.value === undefined) continue;
+      if (st.path.length === 2 && st.path[0] === 'storage' && st.path[1] === 'state') {
+        raw = tomlString(st.value.trim()) ?? raw;
+      } else if (st.path.length === 1 && st.path[0] === 'storage') {
+        // An inline table: storage = { state = "/data" }
+        const m = /\bstate\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')/.exec(st.value);
+        if (m) raw = tomlString(m[1]!) ?? raw;
+      }
+    }
+  } catch {
+    return undefined; // malformed config.toml: Reasonix ignores the [storage] table
+  }
+  if (raw === undefined) return undefined;
+  const dir = expandDir(raw, homeOf(env, platform), platform, cwd, env);
+  return dir === '' ? undefined : dir;
+}
+
+/** Reasonix's state root: `$REASONIX_STATE_HOME` when set, else `[storage] state` in the home's config.toml, else the home. */
 export function reasonixStateRoot(env: Env = process.env, platform: NodeJS.Platform = process.platform, cwd = process.cwd()): string {
-  const p = platform === 'win32' ? path.win32 : path.posix;
   const given = str(env.REASONIX_STATE_HOME);
-  if (given) return expandDir(given, homeOf(env, platform), platform, cwd);
+  if (given) return expandDir(given, homeOf(env, platform), platform, cwd, env);
   return reasonixHome(env, platform, cwd);
+}
+
+/** {@link reasonixStateRoot} including the home's `config.toml` `[storage] state` (read from disk). */
+export async function reasonixStateRootFor(env: Env = process.env, platform: NodeJS.Platform = process.platform, cwd = process.cwd()): Promise<string> {
+  const given = str(env.REASONIX_STATE_HOME);
+  if (given) return expandDir(given, homeOf(env, platform), platform, cwd, env);
+  const home = reasonixHome(env, platform, cwd);
+  return (await configuredStateDir(home, env, platform, cwd)) ?? home;
 }
 
 /** FNV-1a 64-bit of the UTF-8 bytes, 16 lowercase hex digits (Go's `hash/fnv` New64a). */
@@ -131,21 +184,29 @@ export function reasonixWorkspaceSlug(dir: string, platform: NodeJS.Platform = p
   const slug = abs.replace(/[/\\:]/g, '-');
   if (Buffer.byteLength(slug, 'utf8') <= 255) return slug;
   // boundFilenameComponent: 255 bytes minus "-" and 16 hex digits; back off to a rune boundary.
-  let prefix = slug.slice(0, 255 - 17);
-  while (prefix.length > 0 && Buffer.byteLength(prefix, 'utf8') > 255 - 17) prefix = prefix.slice(0, -1);
+  let prefix = '';
+  let bytes = 0;
+  for (const ch of slug) {
+    const n = Buffer.byteLength(ch, 'utf8');
+    if (bytes + n > 255 - 17) break;
+    prefix += ch;
+    bytes += n;
+  }
   return `${prefix}-${fnv1a64(slug)}`;
 }
 
+const sessionDirAt = (state: string, platform: NodeJS.Platform): string => (platform === 'win32' ? path.win32 : path.posix).join(state, 'sessions');
+const projectSessionDirAt = (state: string, root: string, platform: NodeJS.Platform): string =>
+  (platform === 'win32' ? path.win32 : path.posix).join(state, 'projects', reasonixWorkspaceSlug(root, platform), 'sessions');
+
 /** The global sessions folder: `<state root>/sessions`. */
 export function reasonixSessionDir(env: Env = process.env, platform: NodeJS.Platform = process.platform, cwd = process.cwd()): string {
-  const p = platform === 'win32' ? path.win32 : path.posix;
-  return p.join(reasonixStateRoot(env, platform, cwd), 'sessions');
+  return sessionDirAt(reasonixStateRoot(env, platform, cwd), platform);
 }
 
 /** A workspace's sessions folder: `<state root>/projects/<slug>/sessions`. */
 export function reasonixProjectSessionDir(root: string, env: Env = process.env, platform: NodeJS.Platform = process.platform, cwd = process.cwd()): string {
-  const p = platform === 'win32' ? path.win32 : path.posix;
-  return p.join(reasonixStateRoot(env, platform, cwd), 'projects', reasonixWorkspaceSlug(root, platform), 'sessions');
+  return projectSessionDirAt(reasonixStateRoot(env, platform, cwd), root, platform);
 }
 
 // Sidecars that end in .jsonl but are not transcripts (`store.jsonlSidecarSuffixes`).
@@ -392,6 +453,7 @@ export class ReasonixSession {
   private readonly order: Call[] = [];
   private lastAssistantText = '';
   private pendingAsk: string[] = [];
+  private todos: TodoItem[] | undefined;
 
   constructor(cwd?: string) {
     this.rec = emptyRecord('reasonix');
@@ -496,9 +558,21 @@ export class ReasonixSession {
         if (run) rec.commands.push(run);
       } else if (call.name === 'todo_write') {
         if (!ok) continue;
-        const plan = reasonixTodoPlan(call.args.todos);
-        if (plan) {
-          rec.plan = plan;
+        const items = todoItems(call.args.todos);
+        if (items) {
+          this.todos = items;
+          rec.plan = planOf(items);
+          rec.planTool = 'todo_write';
+        }
+      } else if (call.name === 'complete_step') {
+        // Reasonix's canonical list: the latest successful todo_write, advanced by each successful complete_step
+        // after it (`rebuildTodoState`; the host rejects a todo_write that marks such a step completed on its own).
+        if (!ok || !this.todos) continue;
+        const step = completeStepIdentity(call.args);
+        const at = step === '' ? undefined : matchTodoStep(step, this.todos);
+        if (at === undefined) continue;
+        if (advanceSerialTodo(this.todos, at)) {
+          rec.plan = planOf(this.todos);
           rec.planTool = 'todo_write';
         }
       } else if (call.name === 'ask') {
@@ -517,18 +591,144 @@ export class ReasonixSession {
   }
 }
 
-/** A `todo_write` call's list: level-0 phases and their sub-steps, in order. */
-export function reasonixTodoPlan(raw: unknown): PlanStep[] | undefined {
+/** One item of a `todo_write` list (`internal/tools/builtin/todo.go` `todoItem`). */
+interface TodoItem {
+  content: string;
+  status: 'pending' | 'in_progress' | 'completed';
+  level: number;
+  activeForm: string;
+  stepId: string;
+}
+
+function todoItems(raw: unknown): TodoItem[] | undefined {
   if (!Array.isArray(raw)) return undefined;
-  const out: PlanStep[] = [];
+  const out: TodoItem[] = [];
   for (const item of raw) {
     const t = obj(item);
-    const step = str(t.content);
-    if (!step) continue;
-    const status = str(t.status) ?? 'pending';
-    out.push({ step, status: status === 'completed' || status === 'in_progress' ? status : 'pending' });
+    const content = str(t.content);
+    if (!content) continue;
+    const status = str(t.status);
+    out.push({
+      content,
+      status: status === 'completed' || status === 'in_progress' ? status : 'pending',
+      level: t.level === 1 ? 1 : 0,
+      activeForm: typeof t.activeForm === 'string' ? t.activeForm : '',
+      stepId: typeof t.step_id === 'string' ? t.step_id.trim() : '',
+    });
   }
   return out;
+}
+
+const planOf = (items: TodoItem[]): PlanStep[] => items.map((t) => ({ step: t.content, status: t.status }));
+
+/** A `todo_write` call's list: level-0 phases and their sub-steps, in order. */
+export function reasonixTodoPlan(raw: unknown): PlanStep[] | undefined {
+  const items = todoItems(raw);
+  return items ? planOf(items) : undefined;
+}
+
+/** `evidence.normalizeStepText`: fullwidth ASCII folded, whitespace dropped, lowercased. */
+function normalizeStepText(s: string): string {
+  let out = '';
+  for (const ch of s) {
+    const c = ch.codePointAt(0)!;
+    out += c >= 0xff01 && c <= 0xff5e ? String.fromCodePoint(c - 0xfee0) : ch;
+  }
+  return out.toLowerCase().replace(/\s+/g, '');
+}
+
+const sameStepText = (a: string, b: string): boolean => {
+  const na = normalizeStepText(a);
+  return na !== '' && na === normalizeStepText(b);
+};
+
+/** `evidence.stepTextContains`: substring match either way, only when the shorter side has at least 6 characters. */
+function stepTextContains(a: string, b: string): boolean {
+  if (a === '' || b === '') return false;
+  const short = [...b].length < [...a].length ? b : a;
+  if ([...short].length < 6) return false;
+  return a.includes(b) || b.includes(a);
+}
+
+/** `completestep.completeStepIdentity`: step_id, else the 1-based step_index, else the title. */
+function completeStepIdentity(args: Record<string, unknown>): string {
+  const id = typeof args.step_id === 'string' ? args.step_id.trim() : '';
+  if (id) return id;
+  const index = typeof args.step_index === 'number' && Number.isFinite(args.step_index) ? args.step_index : 0;
+  if (index > 0) return String(index);
+  return typeof args.step === 'string' ? args.step.trim() : '';
+}
+
+/** `evidence.matchTodoStep`: a stable step id, a 1-based number, the exact title, then a unique containment match. */
+function matchTodoStep(step: string, todos: TodoItem[]): number | undefined {
+  const id = step.trim();
+  if (id !== '') {
+    const byId = todos.findIndex((t) => t.stepId === id);
+    if (byId >= 0) return byId;
+  }
+  const index = step.trim().replace(/\.$/, '').trim();
+  if (/^[+-]?\d+$/.test(index)) {
+    const n = Number.parseInt(index, 10);
+    if (n >= 1 && n <= todos.length) return n - 1;
+  }
+  const exact = todos.findIndex((t) => sameStepText(step, t.content) || sameStepText(step, t.activeForm));
+  if (exact >= 0) return exact;
+  const norm = normalizeStepText(step);
+  let found = -1;
+  for (let i = 0; i < todos.length; i++) {
+    const t = todos[i]!;
+    if (stepTextContains(norm, normalizeStepText(t.content)) || stepTextContains(norm, normalizeStepText(t.activeForm))) {
+      if (found >= 0 && found !== i) return undefined; // ambiguous: stays unmatched rather than guessing
+      found = i;
+    }
+  }
+  return found >= 0 ? found : undefined;
+}
+
+/** `evidence.firstUnfinishedSubStep`: a phase's first sub-step not yet completed. */
+function firstUnfinishedSubStep(todos: TodoItem[], index: number): { index: number; ok: boolean } {
+  const t = todos[index];
+  if (!t || t.level !== 0 || todos[index + 1]?.level !== 1) return { index: -1, ok: false };
+  for (let i = index + 1; i < todos.length && todos[i]!.level === 1; i++) {
+    if (todos[i]!.status !== 'completed') return { index: i, ok: true };
+  }
+  return { index: -1, ok: true };
+}
+
+/** `evidence.advanceSerialTodo`: complete the in-progress item at `index` and promote the next, as complete_step does. */
+function advanceSerialTodo(todos: TodoItem[], index: number): boolean {
+  const item = todos[index];
+  if (!item || item.status !== 'in_progress') return false;
+  const unfinished = firstUnfinishedSubStep(todos, index);
+  if (unfinished.ok && unfinished.index >= 0) return false;
+  item.status = 'completed';
+  if (item.level === 1) {
+    for (let i = index + 1; i < todos.length && todos[i]!.level === 1; i++) {
+      if (todos[i]!.status === 'pending') {
+        todos[i]!.status = 'in_progress';
+        return true;
+      }
+    }
+    let head = index - 1;
+    while (head >= 0 && todos[head]!.level === 1) head--;
+    if (head >= 0) {
+      if (todos[head]!.status !== 'completed') todos[head]!.status = 'in_progress';
+      return true;
+    }
+    // No phase above: an orphan sub-step promotes the next pending unit like a plain step.
+  }
+  if (todos.some((t) => t.status === 'in_progress')) return true;
+  for (let i = 0; i < todos.length; i++) {
+    if (todos[i]!.status !== 'pending') continue;
+    const sub = firstUnfinishedSubStep(todos, i);
+    if (sub.ok && sub.index >= 0) {
+      if (todos[sub.index]!.status === 'pending') todos[sub.index]!.status = 'in_progress';
+      return true;
+    }
+    todos[i]!.status = 'in_progress';
+    return true;
+  }
+  return true;
 }
 
 /** How a `bash` call ended, from `tool_execution` (see the top of this file); undefined when it never ran. */
@@ -571,11 +771,13 @@ const NATIVE_EVENT_SCHEMAS = new Set([1, 3, 4, 5]);
 /**
  * The messages of the native event log `<stem>.events.jsonl` (schema 1, 3, 4 or 5: `replace` and `append` records),
  * replayed as Reasonix's `replaySessionEventRecords` does: a `replace` sets the whole transcript, an `append` lands
- * its messages at `message_index` (only at the current end). A record that does not parse or breaks the chain ends the
- * replay; undefined when the log is not native (a schema 2 DAG log, or anything else).
+ * its messages at `message_index` (omitted means 0; only at the current end, which may be the empty start). A record
+ * that does not parse, has no message array, or breaks the chain ends the replay; undefined when the log is not
+ * native (a schema 2 DAG log, or anything else) or holds no record. An empty array is a real, empty transcript.
  */
 export function replayReasonixEvents(text: string): unknown[] | undefined {
   let msgs: unknown[] | undefined;
+  let records = 0;
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let rec: Record<string, unknown>;
@@ -586,21 +788,24 @@ export function replayReasonixEvents(text: string): unknown[] | undefined {
     }
     const schema = rec.schema_version;
     if (typeof schema !== 'number' || !NATIVE_EVENT_SCHEMAS.has(schema)) {
-      return msgs && msgs.length > 0 ? msgs : undefined;
+      return records > 0 ? msgs : undefined;
     }
+    if (rec.messages !== undefined && rec.messages !== null && !Array.isArray(rec.messages)) break;
+    const messages = rec.messages === undefined || rec.messages === null ? [] : (rec.messages as unknown[]);
     const type = rec.type;
-    const messages = arr(rec.messages);
     if (type === 'replace') {
       msgs = [...messages];
     } else if (type === 'append') {
-      if (msgs === undefined) return undefined;
-      if (typeof rec.message_index === 'number' && rec.message_index !== msgs.length) break;
-      msgs.push(...messages);
+      const cur = msgs ?? [];
+      const index = typeof rec.message_index === 'number' ? rec.message_index : 0;
+      if (index !== cur.length) break;
+      msgs = [...cur, ...messages];
     } else {
       break;
     }
+    records++;
   }
-  return msgs && msgs.length > 0 ? msgs : undefined;
+  return records > 0 ? msgs : undefined;
 }
 
 /** Read a Reasonix session: the event log when it is the native schema, else the `.jsonl` transcript. */
@@ -613,7 +818,7 @@ export async function readReasonixSession(session: SessionFile): Promise<Session
     // no event log: the transcript is the whole session
   }
   const replayed = events !== '' ? replayReasonixEvents(events) : undefined;
-  if (replayed) {
+  if (replayed !== undefined) {
     for (const m of replayed) parser.message(m);
   } else {
     let text = '';
@@ -668,7 +873,8 @@ async function listDir(dir: string, fallbackCwd: string | undefined, roots: stri
     if (!info || info.superseded) continue;
     const cwd = info.cwd ?? fallbackCwd;
     if (!cwd) continue;
-    if (requireMatch && !roots.some((r) => samePath(cwd, r, process.platform))) continue;
+    // A session that ran in the checkout or a folder inside it (as for the other agents): a sub-folder is still ours.
+    if (requireMatch && !roots.some((r) => samePath(cwd, r, process.platform) || within(cwd, r))) continue;
     out.push({ agent: 'reasonix', id: info.id ?? name.slice(0, -'.jsonl'.length), file, modified: info.modified, cwd });
   }
   return out;
@@ -690,10 +896,12 @@ export async function findReasonixSessions(root: string | string[], env: NodeJS.
       found.push(f);
     }
   };
+  // The state root: REASONIX_STATE_HOME, else [storage] state in the home's config.toml, else the home.
+  const state = await reasonixStateRootFor(env);
   // Each alias's project folder (the real path and the /private spelling can differ on macOS).
-  for (const r of roots) add(await listDir(reasonixProjectSessionDir(r, env), r, roots, false));
+  for (const r of roots) add(await listDir(projectSessionDirAt(state, r, process.platform), r, roots, false));
   // The global folder, and older workspace-slug sub-folders: only sessions naming this checkout.
-  const global = reasonixSessionDir(env);
+  const global = sessionDirAt(state, process.platform);
   add(await listDir(global, undefined, roots, true));
   for (const r of roots) {
     const legacy = path.join(global, reasonixWorkspaceSlug(r));
@@ -705,12 +913,13 @@ export async function findReasonixSessions(root: string | string[], env: NodeJS.
 /**
  * A Reasonix transcript named on the command line (or dragged in): its id and work folder from its `.meta` sidecar
  * or transcript, when the file sits in a Reasonix sessions folder (`<state root>/sessions`, `<state root>/projects/
- * <slug>/sessions`, or an older sub-folder of the sessions folder).
+ * <slug>/sessions`, or an older sub-folder of the sessions folder). Without a `.meta`, the transcript's own
+ * `<workspace>` text names the folder; a project transcript with neither falls back to its slug folder's name.
  */
 export async function reasonixSessionFile(file: string, env: NodeJS.ProcessEnv = process.env): Promise<{ id?: string; cwd?: string } | undefined> {
   const abs = path.resolve(file);
   if (!isReasonixTranscriptName(path.basename(abs)) || path.basename(abs).startsWith('subagent-')) return undefined;
-  const state = path.resolve(reasonixStateRoot(env));
+  const state = path.resolve(await reasonixStateRootFor(env));
   const global = path.join(state, 'sessions');
   const projects = path.join(state, 'projects');
   const dir = path.dirname(abs);
@@ -718,13 +927,16 @@ export async function reasonixSessionFile(file: string, env: NodeJS.ProcessEnv =
   const inProject = dir.startsWith(projects + path.sep) && path.basename(dir) === 'sessions' && dir.split(path.sep).length === projects.split(path.sep).length + 2;
   if (!inGlobal && !inProject) return undefined;
   const meta = await readMeta(abs);
-  let cwd = meta?.workspaceRoot;
-  if (!cwd) {
-    // The slug folder's own name is the workspace: `<slug>` was the absolute path with separators as `-`.
-    if (inProject) {
-      const slug = path.basename(path.dirname(dir));
-      cwd = slug.replace(/-/g, path.sep);
-    } else cwd = reasonixWorkspaceInText(await headText(abs));
-  }
+  let cwd = meta?.workspaceRoot ?? reasonixWorkspaceInText(await headText(abs));
+  if (!cwd && inProject) cwd = workspaceFromSlug(path.basename(path.dirname(dir)), process.platform);
   return { ...(meta?.id ? { id: meta.id } : {}), ...(cwd ? { cwd } : {}) };
+}
+
+/** The best reading of a workspace slug (`WorkspaceSlug` is lossy: a hyphen in a folder name reads as a separator). */
+function workspaceFromSlug(slug: string, platform: NodeJS.Platform): string | undefined {
+  if (platform === 'win32') {
+    const m = /^([a-z])--(.*)$/.exec(slug);
+    return m ? `${m[1]!.toUpperCase()}:\\${m[2]!.split('-').join('\\')}` : undefined;
+  }
+  return slug.startsWith('-') ? slug.split('-').join('/') : undefined;
 }

@@ -16,6 +16,7 @@ import {
   reasonixSessionDir,
   reasonixSessionFile,
   reasonixStateRoot,
+  reasonixStateRootFor,
   reasonixWorkspaceSlug,
   reasonixWorkspaceInText,
   reasonixUserSaidText,
@@ -121,6 +122,12 @@ test('Reasonix home, state root and workspace slug: REASONIX_HOME, REASONIX_STAT
   // Baton's own override replaces the home (and so the state root).
   assert.equal(reasonixHome({ ...base, BATON_REASONIX_DIR: '/b/rxn', REASONIX_HOME: '/data/r' }, 'darwin', '/w'), '/b/rxn');
   assert.equal(reasonixStateRoot({ ...base, BATON_REASONIX_DIR: '/b/rxn' }, 'darwin', '/w'), '/b/rxn');
+  // ${VAR} and ${VAR:-default} are expanded as Reasonix's ExpandVars does (an unset variable with no default is '').
+  assert.equal(reasonixHome({ ...base, RXN: '/data', REASONIX_HOME: '${RXN}/rxn' }, 'darwin', '/w'), '/data/rxn');
+  assert.equal(reasonixHome({ ...base, REASONIX_HOME: '${RXN:-/fallback}/rxn' }, 'darwin', '/w'), '/fallback/rxn');
+  assert.equal(reasonixHome({ ...base, RXN: '', REASONIX_HOME: '${RXN:-/fallback}/rxn' }, 'darwin', '/w'), '/fallback/rxn');
+  assert.equal(reasonixHome({ ...base, REASONIX_HOME: '${RXN}/rxn' }, 'darwin', '/w'), '/rxn');
+  assert.equal(reasonixStateRoot({ ...base, RXN: '/data', REASONIX_HOME: '/h', REASONIX_STATE_HOME: '${RXN}/st' }, 'darwin', '/w'), '/data/st');
   // Windows: %APPDATA%\reasonix, %USERPROFILE%\AppData\Roaming\reasonix without APPDATA.
   assert.equal(reasonixHome({ USERPROFILE: 'C:\\Users\\me', APPDATA: 'C:\\Users\\me\\AppData\\Roaming' }, 'win32', 'C:\\w'), 'C:\\Users\\me\\AppData\\Roaming\\reasonix');
   assert.equal(reasonixHome({ USERPROFILE: 'C:\\Users\\me' }, 'win32', 'C:\\w'), 'C:\\Users\\me\\AppData\\Roaming\\reasonix');
@@ -291,6 +298,157 @@ test('Reasonix native event log: replace then append records replayed; a torn ta
   assertStory(await readSession({ agent: 'reasonix', id: 'ev', file, modified: 1, cwd: repo }, env), repo);
 });
 
+test('Reasonix event log edges: append at index 0, omitted message_index, schema 1/4/5, an empty replace is an empty session, non-array messages or a future schema fall back to the checkpoint', async () => {
+  const { env, repo } = await home('events2');
+  const story = reasonixStory(repo);
+  const projectDir = reasonixProjectSessionDir(repo, env);
+  const file = await writeReasonixSession(projectDir, repo, { id: 'ev2', name: reasonixFileName(9), messages: story.slice(0, 4) });
+  const rec = () => readSession({ agent: 'reasonix', id: 'ev2', file, modified: 1, cwd: repo }, env);
+  const line = (o: Record<string, unknown>) => JSON.stringify(o);
+  // An append at the empty start (message_index omitted means 0) is a native log too.
+  const atZero = line({ schema_version: 3, type: 'append', messages: [{ role: 'user', id: 'u', content: 'Hello from zero', raw_content: 'Hello from zero', createdAt: at(0) }] });
+  assert.equal(replayReasonixEvents(atZero)!.length, 1);
+  await writeFile(reasonixEventLogPath(file), atZero + '\n');
+  assert.deepEqual((await rec()).prompts, ['Hello from zero']);
+  // An append without message_index after a non-empty transcript lands at 0, not at the end: the replay stops there.
+  const omitted = [line({ schema_version: 1, type: 'replace', messages: story.slice(0, 1) }), line({ schema_version: 1, type: 'append', messages: [story[2]] })].join('\n');
+  assert.equal(replayReasonixEvents(omitted)!.length, 1);
+  // Schema 1, 4 and 5 are native too.
+  for (const schema of [1, 4, 5]) {
+    const log = line({ schema_version: schema, type: 'replace', messages: story.slice(0, 4) });
+    assert.equal(replayReasonixEvents(log)!.length, 4, `schema ${schema}`);
+  }
+  // A replace with no messages is an empty transcript: the event log is authoritative over the checkpoint.
+  const empty = line({ schema_version: 3, type: 'replace', messages: [] });
+  assert.deepEqual(replayReasonixEvents(empty), []);
+  await writeFile(reasonixEventLogPath(file), empty + '\n');
+  const none = await rec();
+  assert.deepEqual(none.prompts, []);
+  assert.equal(none.toolCalls, 0);
+  assert.equal(none.id, 'ev2');
+  // A record whose messages are not an array ends the replay, and the checkpoint is read.
+  const badShape = [line({ schema_version: 3, type: 'replace', messages: { nope: true } }), line({ schema_version: 3, type: 'append', message_index: 0, messages: [story[2]] })].join('\n');
+  assert.equal(replayReasonixEvents(badShape), undefined);
+  await writeFile(reasonixEventLogPath(file), badShape + '\n');
+  assert.ok((await rec()).prompts.length >= 1);
+  // A future schema (6+) is not replayed here: Reasonix refuses the log, and Baton reads the checkpoint beside it.
+  const future = line({ schema_version: 6, type: 'replace', messages: story.slice(0, 4) });
+  assert.equal(replayReasonixEvents(future), undefined);
+  await writeFile(reasonixEventLogPath(file), future + '\n');
+  assert.ok((await rec()).prompts.length >= 1);
+  // An empty event log is no event log: the checkpoint.
+  await writeFile(reasonixEventLogPath(file), '');
+  assert.ok((await rec()).prompts.length >= 1);
+});
+
+test('Reasonix plan: the last todo_write advanced by each successful complete_step, as the host rebuilds it; an empty todo_write clears it', () => {
+  const tc = (id: string, name: string, args: unknown) => ({ id, name, arguments: JSON.stringify(args) });
+  const step = (id: string, name: string, args: unknown, content: string, extra: Record<string, unknown> = {}) => [
+    { role: 'assistant', id: `a-${id}`, createdAt: at(1), tool_calls: [tc(id, name, args)] },
+    { role: 'tool', id: `t-${id}`, tool_call_id: id, name, content, createdAt: at(1, 1), ...extra },
+  ];
+  const phase = { content: 'Phase one', status: 'pending', level: 0, step_id: 'plan_step_01' };
+  const sub1 = { content: 'Trim GREETING in greet.js', status: 'in_progress', level: 1, step_id: 'plan_step_02' };
+  const sub2 = { content: 'Cover GREETING in test.js', status: 'pending', level: 1, step_id: 'plan_step_03' };
+  const phase2 = { content: 'Phase two', status: 'pending', level: 0, step_id: 'plan_step_04' };
+  const msgs: Record<string, unknown>[] = [{ role: 'user', id: 'u', content: 'go', raw_content: 'go', createdAt: at(0) }];
+  const plan = () => parseReasonixSession(jsonl(msgs as never[]), '/w/app');
+  // A complete_step before any todo_write has no list to advance.
+  msgs.push(...step('cs0', 'complete_step', { step_id: 'plan_step_02', result: 'x' }, 'Step "plan_step_02" done.'));
+  assert.deepEqual(plan().plan, []);
+  assert.equal(plan().planTool, undefined);
+  msgs.push(...step('td1', 'todo_write', { todos: [phase, sub1, sub2, phase2] }, 'Todos updated: 4 total — 0 completed, 1 in progress, 3 pending.'));
+  // A sign-off on a step that is not in progress (the pending phase) leaves the list as it is.
+  msgs.push(...step('cs1', 'complete_step', { step_id: 'plan_step_01', result: 'done' }, 'Step "plan_step_01" done. The matched todo was already completed; the task list is unchanged.'));
+  // Sign off sub1 by step_id: it completes and promotes sub2.
+  msgs.push(...step('cs2', 'complete_step', { step_id: 'plan_step_02', result: 'trimmed' }, 'Step "plan_step_02" done. The host advanced the task list; the next step is 3 "Cover GREETING in test.js".'));
+  // A failed complete_step (refused) changes nothing.
+  msgs.push(...step('cs3', 'complete_step', { step_id: 'plan_step_03', result: 'no' }, 'error: refused', { tool_failure: { refusalCode: 'plan.stale', blocked: false } }));
+  assert.equal(plan().planTool, 'todo_write');
+  assert.deepEqual(plan().plan, [
+    { step: 'Phase one', status: 'pending' },
+    { step: 'Trim GREETING in greet.js', status: 'completed' },
+    { step: 'Cover GREETING in test.js', status: 'in_progress' },
+    { step: 'Phase two', status: 'pending' },
+  ]);
+  // sub2 by 1-based step_index: no sibling left, so its phase becomes the current item.
+  msgs.push(...step('cs4', 'complete_step', { step_index: 3, result: 'tested' }, 'Step "3" done.'));
+  assert.deepEqual(plan().plan.map((s) => s.status), ['in_progress', 'completed', 'completed', 'pending']);
+  // The phase by title completes; the next phase starts.
+  msgs.push(...step('cs5', 'complete_step', { step: 'Phase one', result: 'phase done' }, 'Step "Phase one" done.'));
+  assert.deepEqual(plan().plan.map((s) => s.status), ['completed', 'completed', 'completed', 'in_progress']);
+  msgs.push(...step('cs6', 'complete_step', { step_id: 'plan_step_04', result: 'done' }, 'Step "plan_step_04" done. Every step in the task list is now complete.'));
+  assert.deepEqual(plan().plan.map((s) => s.status), ['completed', 'completed', 'completed', 'completed']);
+  // A later todo_write is the new base (the host's sign-off list); an empty one clears the plan.
+  msgs.push(...step('td2', 'todo_write', { todos: [phase2] }, 'Todos updated: 1 total — 0 completed, 1 in progress, 0 pending.'));
+  assert.deepEqual(plan().plan, [{ step: 'Phase two', status: 'pending' }]);
+  msgs.push(...step('td3', 'todo_write', { todos: [] }, 'Todos updated: 0 total — 0 completed, 0 in progress, 0 pending.'));
+  assert.deepEqual(plan().plan, []);
+  assert.equal(plan().planTool, 'todo_write');
+  msgs.push(...step('cs7', 'complete_step', { step_index: 1, result: 'x' }, 'Step "1" done.'));
+  assert.deepEqual(plan().plan, []);
+});
+
+test('Reasonix discovery: a global session run in a sub-folder of the checkout counts, a sibling folder does not; --from-session without .meta reads the transcript workspace, else the slug', async () => {
+  const { env, h, repo } = await home('sub');
+  const sub = path.join(repo, 'packages', 'app');
+  await mkdir(sub, { recursive: true });
+  const globalDir = reasonixSessionDir(env);
+  const inSub = await writeReasonixSession(globalDir, sub, { id: 'sub-1', name: reasonixFileName(10), messages: reasonixStory(sub).slice(0, 4) });
+  const sibling = path.join(h, 'app-other');
+  await mkdir(sibling, { recursive: true });
+  const outside = await writeReasonixSession(globalDir, sibling, { id: 'sib-1', name: reasonixFileName(11), messages: reasonixStory(sibling).slice(0, 4) });
+  const found = await findReasonixSessions(repo, env);
+  assert.deepEqual(found.map((s) => s.file), [inSub]);
+  assert.ok(!found.some((s) => s.file === outside));
+  // A project transcript with no .meta: the <workspace> text in the transcript names the folder.
+  const projectDir = reasonixProjectSessionDir(repo, env);
+  const story = reasonixStory(repo);
+  const noMeta = await writeReasonixSession(projectDir, repo, { id: 'nm', name: reasonixFileName(12), messages: story.slice(0, 4), meta: false });
+  assert.deepEqual(await reasonixSessionFile(noMeta, env), { cwd: repo });
+  // A global transcript with no .meta and no workspace text has no folder.
+  const bareGlobal = await writeReasonixSession(globalDir, repo, { id: 'bg', name: reasonixFileName(14), messages: [{ role: 'user', id: 'x', content: 'hi' }], meta: false });
+  assert.deepEqual(await reasonixSessionFile(bareGlobal, env), {});
+  // No .meta and no workspace text in a project folder: the slug folder's name is the best reading (a hyphen-free path).
+  const clean = await realpath(await mkdtemp(path.join(os.tmpdir(), 'rxslug')));
+  try {
+    const cleanRepo = path.join(clean, 'app');
+    await mkdir(cleanRepo, { recursive: true });
+    const cleanEnv = { ...env, HOME: clean };
+    const bare = await writeReasonixSession(reasonixProjectSessionDir(cleanRepo, cleanEnv), cleanRepo, { id: 'bare', name: reasonixFileName(13), messages: [{ role: 'user', id: 'x', content: 'hi' }], meta: false });
+    assert.deepEqual(await reasonixSessionFile(bare, cleanEnv), { cwd: cleanRepo });
+  } finally {
+    await rm(clean, { recursive: true, force: true });
+  }
+});
+
+test('Reasonix state root: [storage] state in the home\'s config.toml moves sessions; REASONIX_STATE_HOME wins; malformed TOML is ignored', async () => {
+  const { env, h, repo } = await home('statecfg');
+  const rxnHome = env.BATON_REASONIX_DIR!;
+  await mkdir(rxnHome, { recursive: true });
+  const moved = path.join(h, 'moved-state');
+  const env2 = { ...env, HOME: h };
+  // An inline table works too; a table is the usual form.
+  await writeFile(path.join(rxnHome, 'config.toml'), 'config_version = 1\n\n[storage]\nstate = "~/moved-state"\n');
+  assert.equal(await reasonixStateRootFor(env2, process.platform, h), moved);
+  const file = await writeReasonixSession(reasonixProjectSessionDir(repo, { ...env2, REASONIX_STATE_HOME: moved }), repo, { id: 'moved', name: reasonixFileName(8), messages: reasonixStory(repo).slice(0, 4) });
+  assert.deepEqual((await findReasonixSessions(repo, env2)).map((s) => s.file), [file]);
+  assert.deepEqual(await reasonixSessionFile(file, env2), { id: 'moved', cwd: repo });
+  // REASONIX_STATE_HOME outranks the config file.
+  const env3 = { ...env2, REASONIX_STATE_HOME: path.join(h, 'env-state') };
+  assert.equal(await reasonixStateRootFor(env3, process.platform, h), path.join(h, 'env-state'));
+  assert.deepEqual(await findReasonixSessions(repo, env3), []);
+  // Malformed config.toml: the [storage] table is ignored and the home is the state root.
+  await writeFile(path.join(rxnHome, 'config.toml'), '[storage\nstate = "/x"\n');
+  assert.equal(await reasonixStateRootFor(env2, process.platform, h), rxnHome);
+  // An inline table, and a relative path (from the working folder, as Reasonix resolves it).
+  await writeFile(path.join(rxnHome, 'config.toml'), 'storage = { state = "rel-state" }\n');
+  assert.equal(await reasonixStateRootFor(env2, process.platform, h), path.resolve(h, 'rel-state'));
+  // No config.toml: the home.
+  await rm(path.join(rxnHome, 'config.toml'));
+  assert.equal(await reasonixStateRootFor(env2, process.platform, h), rxnHome);
+});
+
 test('Reasonix brief: format reasonix, REASONIX.md loaded with AGENTS.md and CLAUDE.md, to-dos for todo_write; callingAgent reads REASONIX_AGENT_CHILD', () => {
   assert.equal(formatFor('reasonix'), 'reasonix');
   assert.equal(formatFor('Reasonix'), 'reasonix');
@@ -364,6 +522,8 @@ test('Reasonix mcp-config: the project\'s .mcp.json (Claude Code\'s file) by def
   assert.equal(configFile('reasonix', mac, { ...opts, global: true, env: { REASONIX_HOME: 'rel/rh' } }), path.posix.join('/p', 'rel', 'rh', 'config.toml'));
   assert.equal(configFile('reasonix', mac, { ...opts, global: true, env: { REASONIX_HOME: '/rh', REASONIX_STATE_HOME: '/st' } }), path.posix.join('/rh', 'config.toml'));
   assert.equal(configFile('reasonix', mac, { ...opts, global: true, env: { REASONIX_HOME: '/rh', BATON_REASONIX_DIR: '/b' } }), path.posix.join('/b', 'config.toml'));
+  assert.equal(configFile('reasonix', mac, { ...opts, global: true, env: { RXN: '/rh', REASONIX_HOME: '${RXN}/home' } }), path.posix.join('/rh', 'home', 'config.toml'));
+  assert.equal(configFile('reasonix', mac, { ...opts, global: true, env: { REASONIX_HOME: '${RXN:-/fb}/home' } }), path.posix.join('/fb', 'home', 'config.toml'));
   assert.equal(configFile('reasonix', win, { home: 'C:\\Users\\u', env: { APPDATA: 'C:\\Users\\u\\AppData\\Roaming' } }), path.win32.join('C:\\p', '.mcp.json'));
   assert.equal(configFile('reasonix', win, { home: 'C:\\Users\\u', env: { APPDATA: 'C:\\Users\\u\\AppData\\Roaming' }, global: true }), path.win32.join('C:\\Users\\u\\AppData\\Roaming', 'reasonix', 'config.toml'));
   assert.equal(configFile('reasonix', win, { home: 'C:\\Users\\u', env: {}, global: true }), path.win32.join('C:\\Users\\u', 'AppData', 'Roaming', 'reasonix', 'config.toml'));
@@ -451,4 +611,25 @@ test('Reasonix mcp-config --write / --remove: project .mcp.json (JSON) and --glo
   const grm = await run('remove', { global: true });
   assert.equal(grm.code, 0, grm.out);
   assert.equal(await readFile(cfg, 'utf8'), before);
+});
+
+test('Reasonix mcp-config --global: an existing baton plugin keeps its own keys and sub-tables; a [plugins] table or broken TOML is refused', () => {
+  const entry = { command: 'node', args: ['/mcp.js', '--agent', 'reasonix'] };
+  // The person's own keys (auto_start, env, load) and sub-table on the baton entry survive an update...
+  const existing = '# mine\n[[plugins]]\nname = "baton"\ncommand = "node"\nargs = ["/old.js"]\nauto_start = true\nenv = { FOO = "bar" }\nload = "always"\n[plugins.tool_timeout_seconds]\nlist = 5\n\n[[plugins]]\nname = "other"\ncommand = "o"\n';
+  const updated = planReasonixConfig(existing, entry);
+  assert.equal(updated.status, 'update');
+  assert.equal(updated.text, '# mine\n[[plugins]]\nname = "baton"\ncommand = "node"\nargs = ["/mcp.js", "--agent", "reasonix"]\nauto_start = true\nenv = { FOO = "bar" }\nload = "always"\n[plugins.tool_timeout_seconds]\nlist = 5\n\n[[plugins]]\nname = "other"\ncommand = "o"\n');
+  // ...and a baton entry with its own keys already carrying this server is left as it is.
+  assert.equal(planReasonixConfig(updated.text, entry).status, 'same');
+  // Removing it takes its sub-table with it and leaves the comment and the other plugin.
+  assert.equal(removeReasonixConfig(updated.text).text, '# mine\n\n[[plugins]]\nname = "other"\ncommand = "o"\n');
+  // A [plugins] table is not the [[plugins]] list Reasonix reads: appending to it would make the file invalid TOML.
+  assert.throws(() => planReasonixConfig('[plugins]\nname = "x"\n', entry), /plugins is a table/);
+  // Broken TOML is refused, never rewritten.
+  assert.throws(() => planReasonixConfig('[[plugins]]\nname = "x"\nargs = ["a"\n', entry), /not valid TOML/);
+  assert.throws(() => planReasonixConfig('[[plugins]]\nname = "x"\nname = "y"\n', entry), /defined twice/);
+  // A baton entry written with single-quoted strings and a one-line array matches too.
+  const single = '[[plugins]]\nname = \'baton\'\ncommand = \'node\'\nargs = [\'/mcp.js\', \'--agent\', \'reasonix\']\n';
+  assert.equal(planReasonixConfig(single, entry).status, 'same');
 });
