@@ -16,7 +16,7 @@
 import { el } from '../render';
 
 /** The recovery an empty list offers: back to all artifacts, or clear the search. */
-export type EmptyActionId = 'browse-all' | 'clear-search' | 'retry-connect';
+export type EmptyActionId = 'browse-all' | 'clear-search' | 'clear-filter' | 'retry-connect';
 
 export interface EmptyAction {
   id: EmptyActionId;
@@ -28,9 +28,11 @@ export interface EmptyListModel {
   action?: EmptyAction;
 }
 
-/** What an empty list says: the inbox and a search each name their own way out. */
-export function emptyListModel(view: 'all' | 'inbox', q: string, surfaceHint: string): EmptyListModel {
+/** What an empty list says: the inbox, a filter and a search each name their own way out. */
+export function emptyListModel(view: 'all' | 'inbox', q: string, surfaceHint: string, by = ''): EmptyListModel {
+  if (view === 'inbox' && by) return { text: `No open handoffs for you from ${by}.`, action: { id: 'clear-filter', label: 'Clear filter' } };
   if (view === 'inbox') return { text: 'No open handoffs for you.', action: { id: 'browse-all', label: 'Browse all artifacts' } };
+  if (by) return { text: q ? `No artifacts from ${by} match that search.` : `No artifacts from ${by}.`, action: { id: 'clear-filter', label: 'Clear filter' } };
   if (q) return { text: 'No artifacts match that search.', action: { id: 'clear-search', label: 'Clear search' } };
   return { text: surfaceHint };
 }

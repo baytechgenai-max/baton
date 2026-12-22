@@ -150,3 +150,10 @@ test('capNote: the inbox reports its real total; the full list only that a full 
   assert.equal(capNote('all', 99, undefined, 100), '');
   assert.equal(capNote('all', 100), '', 'no page size: nothing to say');
 });
+
+test('empty list: a publisher filter names who is missing and offers to clear it', () => {
+  assert.deepEqual(emptyListModel('all', '', 'hint', 'bob'), { text: 'No artifacts from bob.', action: { id: 'clear-filter', label: 'Clear filter' } });
+  assert.deepEqual(emptyListModel('all', 'plan', 'hint', 'bob'), { text: 'No artifacts from bob match that search.', action: { id: 'clear-filter', label: 'Clear filter' } });
+  assert.deepEqual(emptyListModel('inbox', '', 'hint', 'codex'), { text: 'No open handoffs for you from codex.', action: { id: 'clear-filter', label: 'Clear filter' } });
+  assert.deepEqual(emptyListModel('all', '', 'hint'), { text: 'hint' }, 'no filter keeps the old behaviour');
+});

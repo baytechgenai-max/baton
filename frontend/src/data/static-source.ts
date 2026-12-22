@@ -16,6 +16,7 @@
 import type { ArtifactFull } from 'baton-protocol';
 import type { Artifact, Body, Snapshot, Source } from '../types';
 import type { GalleryRoute } from '../ui/route';
+import { artifactMatches } from '../filter';
 
 /** A command run for the step and what it printed, word for word (recorded from the real CLI). */
 export interface ReplayTerminal {
@@ -105,12 +106,6 @@ export function parseReplay(raw: unknown): Replay {
   return r as Replay;
 }
 
-/** Search the way the hub does for the viewer: name, message, tags and the addressee. */
-function matches(a: Artifact, q: string): boolean {
-  const needle = q.toLowerCase();
-  return [a.name, a.message ?? '', a.to ?? '', ...a.tags].some((field) => field.toLowerCase().includes(needle));
-}
-
 /**
  * A read-only `Source` over a replay. `step()` names the step on screen; it is
  * read on every call, so moving through the story needs no new source.
@@ -129,12 +124,14 @@ export function staticSource(replay: Replay, step: () => number): Source {
     return content === undefined ? {} : { content };
   };
   return {
-    async load(q) {
+    async load(q, by = '') {
       const s = structuredClone(at().snapshot);
       const query = q.trim();
-      if (query) {
-        s.artifacts = s.artifacts.filter((a) => matches(a, query));
-        s.inbox = s.inbox.filter((a) => matches(a, query));
+      const filter = by.trim();
+      if (query || filter) {
+        // Search and filter the way the hub does: every word, and the publisher's three labels.
+        s.artifacts = s.artifacts.filter((a) => artifactMatches(a, query, filter));
+        s.inbox = s.inbox.filter((a) => artifactMatches(a, query, filter));
         s.inboxTotal = s.inbox.length;
       }
       return s;

@@ -96,6 +96,19 @@ test('restSource load: one snapshot from three calls, inbox total and page size 
   assert.ok(hub.calls.some((c) => c.url === '/v1/artifacts?limit=50&q=auth%20plan'));
 });
 
+test('restSource load: the publisher filter travels as the hub author query', async () => {
+  const hub = fakeFetch({
+    '/v1/space': json({ space: { id: 'spc_1', name: 'demo', created_at: '' }, role: 'write', you: who, hub: '', stats: {}, members: [] }),
+    '/v1/artifacts': json({ artifacts: [], seq: 1 }),
+    '/v1/inbox': json({ artifacts: [], total: 0, you: who }),
+  });
+  const source = restSource(hubApi({ token: 't', fetch: hub.fetch }), { maxBytes: 1000, listLimit: 50 });
+  await source.load('', 'codex');
+  assert.ok(hub.calls.some((c) => c.url === '/v1/artifacts?limit=50&q=&author=codex'), hub.calls.map((c) => c.url).join(' '));
+  await source.load('plan', 'alice mbp');
+  assert.ok(hub.calls.some((c) => c.url === '/v1/artifacts?limit=50&q=plan&author=alice%20mbp'));
+});
+
 test('restSource reads with the surface limit and fetches bytes for images and downloads', async () => {
   const hub = fakeFetch({
     '/v1/artifacts/art_1': json({ artifact: { ...artifact(), content: 'hi', truncated: false } }),

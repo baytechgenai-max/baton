@@ -89,10 +89,10 @@ export function restSource(api: HubApi, options: RestSourceOptions): Source {
   const objectUrl = options.objectUrl ?? ((blob: Blob) => URL.createObjectURL(blob));
   const raw = async (a: Artifact): Promise<Blob> => (await api.send(`/v1/artifacts/${enc(a.id)}/raw`)).blob();
   return {
-    async load(q) {
+    async load(q, by = '') {
       const [space, list, inbox] = await Promise.all([
         api.json<SpaceOverview>('/v1/space'),
-        api.json<ListResponse>(`/v1/artifacts?limit=${listLimit}&q=${enc(q)}`),
+        api.json<ListResponse>(`/v1/artifacts?limit=${listLimit}&q=${enc(q)}${by ? `&author=${enc(by)}` : ''}`),
         api.json<InboxResponse>('/v1/inbox'),
       ]);
       return {

@@ -9,7 +9,7 @@
  * DOM contract: .baton[data-role="gallery"][data-surface] >
  *   header[data-role="header"] > h1.brand > [data-role="space"]; [data-role="stats"]
  *   [data-role="toolbar"] > [data-role="search"], [data-role="tab"][data-view]*,
- *     [data-role="inbox-count"], [data-role="refresh"]
+ *     [data-role="filter-by"], [data-role="inbox-count"], [data-role="refresh"]
  *   .panes[role="main"] > ul[data-role="list"][aria-label="Artifacts"],
  *     section[data-role="detail"][aria-label="Preview"]
  *   [data-role="status"]
@@ -25,6 +25,7 @@ export interface ShellProps {
   viewMenu: HTMLElement;
   onSearch(value: string): void;
   onTab(view: ListView): void;
+  onFilter(by: string): void;
   onRefresh(): void;
 }
 
@@ -37,6 +38,8 @@ export interface Shell {
   status: HTMLElement;
   inboxCount: HTMLElement;
   search: HTMLInputElement;
+  /** The publisher filter (everyone, or one user, agent or machine). */
+  filter: HTMLSelectElement;
   /** Show which list is open. */
   setTab(view: ListView): void;
 }
@@ -64,6 +67,8 @@ export function galleryShell(props: ShellProps): Shell {
   tabs.inbox.addEventListener('click', () => props.onTab('inbox'));
   const reload = el('button', { class: 'ghost', type: 'button', title: 'Refresh', 'aria-label': 'Refresh', 'data-role': 'refresh' }, '↻');
   reload.addEventListener('click', () => props.onRefresh());
+  const filter = el('select', { class: 'tab filter', 'aria-label': 'Filter by user, agent or machine', 'data-role': 'filter-by' });
+  filter.addEventListener('change', () => props.onFilter(filter.value));
 
   const root = el(
     'div',
@@ -75,7 +80,7 @@ export function galleryShell(props: ShellProps): Shell {
       el('h1', { class: 'brand' }, el('span', { class: 'logo', 'aria-hidden': 'true' }, '⇄'), el('b', {}, 'Baton'), space),
       stats,
     ),
-    el('div', { class: 'tools', 'data-role': 'toolbar' }, search, tabs.all, tabs.inbox, props.viewMenu, reload),
+    el('div', { class: 'tools', 'data-role': 'toolbar' }, search, tabs.all, tabs.inbox, filter, props.viewMenu, reload),
     el('div', { class: 'panes', role: 'main' }, list, detail),
     status,
   );
@@ -89,6 +94,7 @@ export function galleryShell(props: ShellProps): Shell {
     status,
     inboxCount,
     search,
+    filter,
     setTab(view) {
       for (const id of ['all', 'inbox'] as const) {
         tabs[id].className = id === view ? 'tab on' : 'tab';

@@ -43,7 +43,8 @@ export interface Body {
  * `Env` (`data/env.ts`).
  */
 export interface Source {
-  load(q: string): Promise<Snapshot>;
+  /** `by` narrows to artifacts whose publisher (user, agent or machine) is that name. */
+  load(q: string, by?: string): Promise<Snapshot>;
   read(a: Artifact): Promise<Body>;
   /** Re-read one artifact, including the acknowledgements a listing omits. */
   get?(id: string): Promise<Artifact & Body>;

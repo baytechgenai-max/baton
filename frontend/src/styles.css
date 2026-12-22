@@ -170,6 +170,17 @@ button:disabled {
   border-bottom: 1px solid var(--baton-color-border);
 }
 
+.tools select.filter {
+  max-width: 11em;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.tools select.filter:not(:has(option:checked[value=''])) {
+  border-color: var(--baton-color-accent);
+}
+
 .tools input,
 .rowform input {
   flex: 1;

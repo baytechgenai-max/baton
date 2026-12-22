@@ -24,12 +24,15 @@ export interface GalleryRoute {
   view?: RouteView;
   /** Search text; omitted means none. */
   q?: string;
+  /** Publisher filter (user, agent or machine name); omitted means everyone. */
+  by?: string;
 }
 
-export const ROUTE_KEYS = ['view', 'q', 'artifact', 'compare'] as const;
+export const ROUTE_KEYS = ['view', 'q', 'by', 'artifact', 'compare'] as const;
 
 const ARTIFACT_ID = /^[A-Za-z0-9_-]{1,80}$/;
 const MAX_Q = 200;
+const MAX_BY = 64;
 const MAX_VERSION = 1_000_000;
 
 export function isArtifactId(value: unknown): value is string {
@@ -55,6 +58,8 @@ export function parseRoute(search: string): GalleryRoute {
   if (view === 'inbox') route.view = 'inbox';
   const q = params.get('q')?.trim();
   if (q) route.q = q.slice(0, MAX_Q);
+  const by = params.get('by')?.trim();
+  if (by) route.by = by.slice(0, MAX_BY);
   const artifact = params.get('artifact');
   if (isArtifactId(artifact)) {
     route.artifact = artifact;
@@ -70,6 +75,7 @@ export function routeQuery(route: GalleryRoute): string {
   const params = new URLSearchParams();
   if (route.view === 'inbox') params.set('view', 'inbox');
   if (route.q) params.set('q', route.q.slice(0, MAX_Q));
+  if (route.by) params.set('by', route.by.slice(0, MAX_BY));
   if (route.artifact && isArtifactId(route.artifact)) {
     params.set('artifact', route.artifact);
     if (route.compare && Number.isInteger(route.compare) && route.compare > 0) params.set('compare', String(route.compare));

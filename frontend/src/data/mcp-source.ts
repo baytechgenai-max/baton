@@ -8,6 +8,7 @@
  */
 import type { GalleryContent } from 'baton-protocol';
 import type { Artifact, Body, Snapshot, Source } from '../types';
+import { authorMatches } from '../filter';
 
 /** The slice of a tool result the gallery reads. */
 export interface ToolResult {
@@ -93,9 +94,14 @@ export interface McpSourceOptions {
 export function mcpSource(host: ToolCaller, options: McpSourceOptions): Source {
   const tool = (name: string, args: Record<string, unknown>) => callTool(host, name, args);
   return {
-    async load(q) {
+    async load(q, by = '') {
       const snapshot = toSnapshot(await tool('baton_gallery', q ? { q } : {}));
       if (!snapshot) throw new Error('Unexpected response from baton_gallery.');
+      // baton_gallery has no publisher filter; narrow the snapshot it returned (bounded by the gallery page).
+      if (by.trim()) {
+        snapshot.artifacts = snapshot.artifacts.filter((a) => authorMatches(a.author, by));
+        snapshot.inbox = snapshot.inbox.filter((a) => authorMatches(a.author, by));
+      }
       return snapshot;
     },
     async read(a) {

@@ -108,6 +108,27 @@ test('static source: search filters the listing and the inbox, and the inbox tot
   assert.deepEqual((await source.load('SECOND')).artifacts.map((a) => a.id), ['art_2']);
 });
 
+test('static source: the publisher filter narrows the listing and the inbox, like the hub', async () => {
+  const other = artifact({ id: 'art_4', name: 'bob/notes.md', seq: 3, author: { user: 'bob', agent: 'codex', machine: 'bob-linux' } });
+  const r = replay();
+  const two = r.steps[1] as ReplayStep & HubView;
+  two.snapshot.artifacts = [other, ...two.snapshot.artifacts];
+  two.snapshot.inbox = [v2, other];
+  two.snapshot.inboxTotal = 2;
+  const source = staticSource(r, () => 1);
+  const byAgent = await source.load('', 'CODEX');
+  assert.deepEqual(byAgent.artifacts.map((a) => a.id), ['art_4']);
+  assert.deepEqual(byAgent.inbox.map((a) => a.id), ['art_4']);
+  assert.equal(byAgent.inboxTotal, 1);
+  const byMachine = await source.load('', 'alice-mbp');
+  assert.deepEqual(byMachine.artifacts.map((a) => a.id), ['art_2', 'art_3']);
+  assert.deepEqual(byMachine.inbox.map((a) => a.id), ['art_2']);
+  assert.deepEqual((await source.load('', 'nobody')).artifacts, []);
+  // The author labels are searchable too, as the hub's search does.
+  assert.deepEqual((await source.load('bob-linux')).artifacts.map((a) => a.id), ['art_4']);
+  assert.deepEqual((await source.load('review', 'bob')).artifacts, [], 'search and filter combine');
+});
+
 test('static source: read-only, so the gallery offers no pickup and no public link', async () => {
   const source = staticSource(replay(), () => 0);
   assert.equal(source.ack, undefined);

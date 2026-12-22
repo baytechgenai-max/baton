@@ -1,4 +1,5 @@
 import { isExternalLink, type Env } from './data/env';
+import { authorMatches, identityOptions, type IdentityOption } from './filter';
 import { DetailFlow, type DetailPorts } from './flows/detail';
 import { el, errorText } from './render';
 import { actionBar, type ActionBar } from './ui/action-bar';
@@ -16,7 +17,7 @@ import { sameRoute, type GalleryRoute } from './ui/route';
 import { galleryShell, type ListView } from './ui/shell';
 import { capNote, shownNote, spaceStats } from './ui/space-stats';
 import { ViewMenu } from './ui/view-menu';
-import type { Artifact, Body, Snapshot, Source } from './types';
+import type { Artifact, Body, Identity, Snapshot, Source } from './types';
 
 // Kept as re-exports: entries and tests imported these from here before the
 // components were extracted.
@@ -81,6 +82,10 @@ export class Gallery {
   #selectedId = '';
   #view: View = 'all';
   #q = '';
+  /** Publisher filter: one user, agent or machine name (empty means everyone). */
+  #by = '';
+  #identities = new Map<string, IdentityOption>();
+  #filterSignature = '';
   #ticket = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #listSignature = '';
@@ -116,6 +121,7 @@ export class Gallery {
   readonly #inboxCount: HTMLElement;
   readonly #setTab: (view: View) => void;
   readonly #searchInput: HTMLInputElement;
+  readonly #filterEl: HTMLSelectElement;
   /** Chat only (`preset.lastUpdated`): "Updated 2m ago · Refresh" in the status line. */
   readonly #lastUpdated?: LastUpdatedLine;
 
@@ -137,6 +143,11 @@ export class Gallery {
         this.#timer = setTimeout(() => void this.refresh(), 220);
       },
       onTab: (view) => this.#setView(view),
+      onFilter: (by) => {
+        this.#by = by.trim();
+        this.#emitRoute();
+        void this.refresh();
+      },
       onRefresh: () => void this.refresh(),
     });
     this.#shell = shell.root;
@@ -147,6 +158,7 @@ export class Gallery {
     this.#statusEl = shell.status;
     this.#inboxCount = shell.inboxCount;
     this.#searchInput = shell.search;
+    this.#filterEl = shell.filter;
     this.#setTab = shell.setTab;
     root.replaceChildren(this.#shell);
     // Roving tab stop: the list is one Tab stop (the open or last-focused row),
@@ -163,6 +175,7 @@ export class Gallery {
       this.#q = initial.q;
       this.#searchInput.value = initial.q;
     }
+    if (initial.by) this.#by = initial.by;
     if (initial.view === 'inbox') this.#setView('inbox', false);
     if (initial.artifact) this.#pendingLink = initial;
     this.#lastRoute = { ...initial };
@@ -251,6 +264,7 @@ export class Gallery {
     const route: GalleryRoute = {};
     if (this.#view === 'inbox') route.view = 'inbox';
     if (this.#q) route.q = this.#q;
+    if (this.#by) route.by = this.#by;
     if (this.#selectedId) {
       route.artifact = this.#selectedId;
       if (this.#compareVersion !== undefined) route.compare = this.#compareVersion;
@@ -374,7 +388,7 @@ export class Gallery {
   async refresh(): Promise<void> {
     const ticket = ++this.#ticket;
     try {
-      const data = await this.#source.load(this.#q);
+      const data = await this.#source.load(this.#q, this.#by);
       if (ticket === this.#ticket) this.setData(data);
     } catch (err) {
       if (ticket !== this.#ticket) return;
@@ -412,7 +426,9 @@ export class Gallery {
     if (!data) return;
     const s = data.space;
     this.#spaceEl.textContent = s.space.name;
-    const items = this.#view === 'inbox' ? data.inbox : data.artifacts;
+    // The hub narrows the main list by publisher; the inbox is small and filtered here.
+    const items = this.#view === 'inbox' ? data.inbox.filter((a) => authorMatches(a.author, this.#by)) : data.artifacts;
+    this.#renderFilter(data.artifacts, data.inbox);
     const env = this.#env;
     this.#statsEl.replaceChildren(
       ...spaceStats({
@@ -435,8 +451,8 @@ export class Gallery {
     // Refreshes are frequent during bursts; rebuild the rows only when the
     // visible list actually changed.
     const signature = items.length
-      ? `${this.#view}|${this.#q}|${items.map((a) => `${a.id}:${a.version}:${ackCount(a)}:${a.to ?? ''}`).join(',')}`
-      : `empty|${this.#view}|${this.#q}`;
+      ? `${this.#view}|${this.#q}|${this.#by}|${items.map((a) => `${a.id}:${a.version}:${ackCount(a)}:${a.to ?? ''}`).join(',')}`
+      : `empty|${this.#view}|${this.#q}|${this.#by}`;
     if (signature === this.#listSignature) return;
     this.#listSignature = signature;
     if (items.length > 0) {
@@ -450,7 +466,7 @@ export class Gallery {
       }
       return;
     }
-    const model = emptyListModel(this.#view, this.#q, this.#preset.emptyHint);
+    const model = emptyListModel(this.#view, this.#q, this.#preset.emptyHint, this.#by);
     this.#listEl.replaceChildren(
       emptyState({
         ...model,
@@ -459,11 +475,42 @@ export class Gallery {
           else if (id === 'clear-search') {
             this.#searchInput.value = '';
             this.#q = '';
+            this.#emitRoute();
+            void this.refresh();
+          } else if (id === 'clear-filter') {
+            this.#by = '';
+            this.#emitRoute();
             void this.refresh();
           }
         },
       }),
     );
+  }
+
+  /** Fill the publisher filter from the identities seen so far; rebuild options only when they change. */
+  #renderFilter(shown: readonly Artifact[], inbox: readonly Artifact[]): void {
+    const authors: Iterable<Identity> = [...shown, ...inbox].map((a) => a.author);
+    identityOptions(authors, this.#identities);
+    if (this.#by) identityOptions([{ user: this.#by, agent: '', machine: '' }], this.#identities);
+    const entries = [...this.#identities.entries()];
+    const build = (): void => {
+      const labels: Record<IdentityOption['group'], string> = { user: 'Users', agent: 'Agents', machine: 'Machines' };
+      const options: HTMLElement[] = [el('option', { value: '' }, 'Anyone')];
+      for (const group of ['user', 'agent', 'machine'] as const) {
+        const groupEl = el('optgroup', { label: labels[group] });
+        for (const [, o] of entries) if (o.group === group) groupEl.append(el('option', { value: o.value }, o.value));
+        if (groupEl.children.length > 0) options.push(groupEl);
+      }
+      this.#filterEl.replaceChildren(...options);
+      this.#filterEl.value = this.#by;
+    };
+    const signature = `${this.#by}|${entries.map(([k, o]) => `${o.group}:${o.value}`).join(',')}`;
+    if (signature === this.#filterSignature) return;
+    this.#filterSignature = signature;
+    // Keep the open menu / focus: only rebuild when the option list or the value changed.
+    const focused = document.activeElement === this.#filterEl;
+    build();
+    if (focused) this.#filterEl.focus();
   }
 
   #select(a: Artifact, compare?: number): void {
