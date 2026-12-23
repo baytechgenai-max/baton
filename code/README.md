@@ -33,7 +33,7 @@ baton up [name]          # hub + MCP gateway on the LAN, with links another mach
 baton handoff -m NOTE    # hand off with this checkout's code state (unpushed commits, uncommitted changes)
 baton handoff --from-session --to codex [--to-user bob] [--prompts] [--yes]
                          # ... plus a brief from your Claude Code, Codex, Open Interpreter, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Deep Code CLI, MiMo Code, oh-my-pi, pi, jcode, Janus, Reasonix, Qoder CLI or Qoder CLI CN session, shown to you first
-                         # (--from-session cursor | gemini | opencode | copilot | cline | aider | roo | kilo | zed | vscode | goose | continue | qwen | crush | kimi | codebuff | codewhale | freehand | forge | openhands | vibe | amazon-q | deepcode | mimocode | omp | pi | jcode | janus | claude-code | codex picks that agent's newest)
+                         # (--from-session cursor | gemini | opencode | copilot | cline | aider | roo | kilo | zed | vscode | goose | continue | qwen | crush | kimi | codebuff | codewhale | freehand | forge | openhands | vibe | amazon-q | deepcode | mimocode | omp | pi | jcode | janus | reasonix | qoder | qodercn | open-interpreter | claude-code | codex picks that agent's newest)
                          # no hub set up (or --local): kept in the repository, .git/baton/, no daemon
 baton resume [name]      # rebuild that code state here on a new branch, check it matches, acknowledge
                          # no name: the newest handoff waiting in this repository; --list: all of them

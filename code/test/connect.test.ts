@@ -2126,6 +2126,9 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['reasonix', ['--global']],
     ['qoder', []],
     ['qoder', ['--global']],
+    // Qoder CLI CN's project file is the same .qoder/settings.local.json as Qoder CLI's (covered above and in
+    // qodercn-session.test.ts); its --global ~/.qoder-cn/settings.json is the one that must round-trip here.
+    ['qodercn', ['--global']],
     ['dsh', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // Goose's config.yaml must exist (its own first run makes it): a minimal one, as `goose configure` leaves it.
