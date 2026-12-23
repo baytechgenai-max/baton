@@ -207,7 +207,7 @@ test('summary text is masked like the rest: secrets and home folders never show'
   const result = verifyBundleText(serializeBundle(raw));
   assert.equal(result.ok, true);
   assert.equal(result.summary!.session, 'gh_***');
-  assert.equal(result.summary!.cwd, path.join('~', 'app'));
+  assert.equal(result.summary!.cwd, '~/app');
   assert.equal(result.summary!.title, '1 file changed in gh_***');
   const json = JSON.stringify(result);
   noLeaks(json);

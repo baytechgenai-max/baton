@@ -321,7 +321,7 @@ test('a corrupt handoff fails with the file named and a fix hint', async () => {
   const h = check(report, 'handoffs');
   assert.equal(h.state, 'fail');
   assert.equal(h.detail, '1 readable handoff in .git/baton/handoffs; 1 unreadable file: lh_badbad_000000.json (invalid JSON).');
-  assert.match(h.fix!, /\.git\/baton\/handoffs\/lh_badbad_000000\.json/);
+  assert.match(h.fix!, /\.git[\\/]baton[\\/]handoffs[\\/]lh_badbad_000000\.json/);
   assert.match(h.fix!, /baton resume --list/);
   assert.match(renderDoctor(report), /^ {17}fix: Remove or repair \.git\/baton\/handoffs\/lh_badbad_000000\.json/m);
   assert.equal(renderDoctor(report).split('\n').at(-1), 'Summary: 2 ok, 2 warn, 1 fail — needs attention.');
@@ -749,7 +749,7 @@ test('CLI: doctor prints the table, --json is { ok, checks }, exit 1 on a failed
   const handoffs = bad.checks.find((c) => c.name === 'handoffs')!;
   assert.deepEqual(Object.keys(handoffs), ['name', 'state', 'detail', 'fix']);
   assert.equal(handoffs.state, 'fail');
-  assert.match(handoffs.fix!, /\.git\/baton\/handoffs\/lh_badbad_000000\.json/);
+  assert.match(handoffs.fix!, /\.git[\\/]baton[\\/]handoffs[\\/]lh_badbad_000000\.json/);
 
   const badText = await baton(['doctor', '--repo', badRepo]);
   assert.equal(badText.code, 1);
