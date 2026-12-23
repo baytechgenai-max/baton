@@ -17,6 +17,8 @@ import { buildDiff, renderDiff } from './diff.js';
 import { briefNextStep, captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary, writeAiderHandoff, writeClineRules, writeCopilotInstructions, writeCursorRule, writeGeminiContext, writeGooseHints, writeCrushContext, writeForgeContext, writeOmpContext, writeKimiContext, writeAmazonQRules, writeCodebuffContext, writeCodewhaleContext, writeFreehandContext, writeVibeContext, writeDeepCodeContext, writeOpenHandsContext, writePiContext, writeJcodeContext, writeJanusContext, writeReasonixContext, writeQoderContext, writeQoderCNContext, writeDroidContext, writeDevinContext, writeOpenCodeInstructions, writeQwenContext, writeRooRules, writeZedRules, writeContinueRules } from './handoff.js';
 import type { CodeState } from './handoff.js';
 import { AGENT_LABEL, findSessions, pickSession, readSession } from './session.js';
+import type { SessionAgent, SessionRecord } from './session.js';
+import { bundleSummary, bundleToRecord, importBundle, listBundles, makeBundle, pickBundle, readBundleFile, serializeBundle } from './bundle.js';
 import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
 import { artifactLine, humanSize, readUpload, whoLabel } from './server.js';
@@ -220,6 +222,22 @@ const HELP = [
   '  send [name|id]         send a handoff kept in this repository to the hub, once one is set up (a teammate',
   '                         joined): same sender, addressee and brief; recorded here as sent. No name: the',
   '                         newest waiting one. [--to WHO] to address someone else [--repo DIR] [--version N]',
+  '',
+  'Portable session bundles: move a session brief to a machine with no session store and no hub [--repo DIR]',
+  '  export <session-id|latest|AGENT> --out FILE.baton.json',
+  '                         write one versioned JSON file with everything a brief is built from (id, agent,',
+  '                         folder, times, prompts, plan, file paths, commands, questions), masked, capped,',
+  '                         with a sha256 checksum; never reasoning, tool outputs or file contents.',
+  '                         <session-id|latest|AGENT> is picked as with --from-session.',
+  '  import <FILE.baton.json>',
+  '                         check the format version, checksum and fields, then register it as a local',
+  '                         session of this repository (.git/baton/sessions, never committed) so',
+  '                         `baton handoff --from-session <id>` finds it (then `baton resume` as usual).',
+  '  brief --from-bundle <FILE.baton.json> --agent <target>',
+  '                         build the brief from a bundle and print it the way <target> reads it',
+  '                         (AGENTS.md block for codex, CLAUDE.md for claude-code, ...); [--prompts]',
+  '                         also includes the goal and latest prompt; [--write] also writes it where',
+  '                         <target> reads project instructions; [--json]',
   '',
   'Artifacts (with no hub set up, ls and pull read the handoffs kept in this repository) [--repo DIR]',
   '  push <file>            publish a file          [--name N] [--to WHO] [-m MSG] [-t TAG]...',
@@ -871,6 +889,7 @@ const { values, positionals } = parseArgs({
     repo: { type: 'string' },
     branch: { type: 'string' },
     'from-session': { type: 'string' },
+    'from-bundle': { type: 'string' },
     'to-user': { type: 'string' },
     prompts: { type: 'boolean' },
     // The old opt-out, kept so scripts that pass it still work: prompts are now left out by default.
@@ -1045,6 +1064,33 @@ function shortPath(p: string): string {
 async function localIdentity(): Promise<{ user: string; agent: string; machine: string }> {
   const cfg = await loadConfig({ user: values.user, agent: values.agent, machine: values.machine });
   return { user: cfg.user, agent: cfg.agent === 'unknown' ? 'cli' : cfg.agent, machine: cfg.machine };
+}
+
+/**
+ * The session `handoff --from-session` builds its brief from: a session found in the local agent
+ * stores, or (when none matches, e.g. on a machine with no session store) a bundle registered
+ * with `baton import` in this repository.
+ */
+async function sessionForHandoff(
+  repo: string,
+  root: string[],
+  wanted: string,
+): Promise<{ rec: SessionRecord; agent: SessionAgent; id: string; modified: number; fromBundle: boolean }> {
+  const sessions = await findSessions(root);
+  let session;
+  try {
+    session = await pickSession(sessions, wanted, repo);
+  } catch (err) {
+    const imported = await listBundles(repo).catch(() => []);
+    if (imported.length === 0) throw err;
+    const bundle = pickBundle(imported, wanted);
+    const rec = bundleToRecord(bundle, { root: repo });
+    return { rec, agent: rec.agent, id: rec.id, modified: Date.parse(bundle.created_at) || Date.now(), fromBundle: true };
+  }
+  // OpenCode's database or Cline 4.x's could not be read here: its sessions were not (all) among those to pick from.
+  for (const [agent, why] of Object.entries(sessions.unreadableBy ?? {})) if (agent !== session.agent) console.error(`warning: ${why}`);
+  const rec = await readSession(session);
+  return { rec, agent: session.agent, id: session.id, modified: session.modified, fromBundle: false };
 }
 
 async function main(): Promise<void> {
@@ -1229,21 +1275,18 @@ async function main(): Promise<void> {
       let to = values.to;
       if (fromSession) {
         const root = [captured.root ?? repo, repo];
-        const sessions = await findSessions(root);
-        const session = await pickSession(sessions, fromSession, repo);
-        // OpenCode's database or Cline 4.x's could not be read here: its sessions were not (all) among those to pick from.
-        for (const [agent, why] of Object.entries(sessions.unreadableBy ?? {})) if (agent !== session.agent) console.error(`warning: ${why}`);
-        const rec = await readSession(session);
+        const { rec, agent: sourceAgent, id: sessionId, modified, fromBundle } = await sessionForHandoff(repo, root, fromSession);
         // The receiving agent: --to, or by default the other of Claude Code and Codex (from Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Deep Code CLI, MiMo Code, oh-my-pi, pi, jcode, Janus, Reasonix, Qoder CLI, Qoder CLI CN, Factory Droid CLI or Devin CLI: Codex; from Open Interpreter, a fork of Codex: Claude Code).
-        const target = values.to ?? (session.agent === 'codex' || session.agent === 'open-interpreter' ? 'claude-code' : 'codex');
+        const target = values.to ?? (sourceAgent === 'codex' || sourceAgent === 'open-interpreter' ? 'claude-code' : 'codex');
         // Published as the agent whose session this is (alice/claude-code), unless --agent or the config names one.
-        if (!values.agent && ident.agent === 'cli') ident.agent = session.agent;
-        brief = buildBrief(rec, { root, prompts: values.prompts === true, target, uncommitted: captured.state.files });
+        if (!values.agent && ident.agent === 'cli') ident.agent = sourceAgent;
+        const briefRoot = fromBundle ? [repo, ...(rec.cwd ? [rec.cwd] : [])] : root;
+        brief = buildBrief(rec, { root: briefRoot, prompts: values.prompts === true, target, uncommitted: captured.state.files });
         to = values['to-user'] ? `${values['to-user']}/${target}` : target;
         // The sender sees exactly what leaves this machine before it is published. The time is the
         // session's own (from its record), the same the brief states; else when its file was last written.
-        const ran = sessionSpan(brief) || `last written ${new Date(session.modified).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
-        const preview = [`Brief from your ${AGENT_LABEL[session.agent]} session ${session.id.slice(0, 8)} (${ran}), for ${to}:`, '', renderBriefSection(brief).replace(/^<!--.*?-->\n/, '')].join('\n');
+        const ran = sessionSpan(brief) || `last written ${new Date(modified).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+        const preview = [`Brief from your ${AGENT_LABEL[sourceAgent]} session ${sessionId.slice(0, 8)} (${ran}${fromBundle ? ', from an imported bundle' : ''}), for ${to}:`, '', renderBriefSection(brief).replace(/^<!--.*?-->\n/, '')].join('\n');
         console.error(preview);
         if (!values.yes) {
           if (!process.stdin.isTTY || rest[0] === '-') {
@@ -1397,6 +1440,66 @@ async function main(): Promise<void> {
           '',
           ...(brief ? [text] : ['The note:', '', sent]),
         ].join('\n'),
+      );
+      return;
+    }
+
+    case 'export': {
+      const out = need(values.out, '--out <file.baton.json> (where to write the bundle)');
+      const repoDir = path.resolve(values.repo ?? '.');
+      const wanted = rest[0] ?? 'latest';
+      const sessions = await findSessions([repoDir]);
+      const session = await pickSession(sessions, wanted, repoDir);
+      for (const [agent, why] of Object.entries(sessions.unreadableBy ?? {})) if (agent !== session.agent) console.error(`warning: ${why}`);
+      const rec = await readSession(session);
+      const bundle = makeBundle(rec, { cwd: repoDir });
+      const file = path.resolve(out);
+      await mkdir(path.dirname(file), { recursive: true });
+      const text = serializeBundle(bundle);
+      await writeFile(file, text);
+      const s = bundleSummary(bundle);
+      const bytes = Buffer.byteLength(text, 'utf8');
+      show({ bundle: s, file, bytes }, [
+        `Exported ${s.agent_label} session ${s.id.slice(0, 8)} to ${file} (${humanSize(bytes)}, bundle format v${s.version}, checksum ${s.checksum.slice(0, 12)}…):`,
+        `  ${s.prompts} prompt(s), ${s.plan} plan step(s), ${s.files} file(s), ${s.commands} command(s), ${s.questions} open question(s); ${s.masked} secret(s) masked${s.truncated ? '; shortened to fit' : ''}`,
+        '  reasoning, tool outputs and file contents are not in the bundle',
+        `  on the other machine: baton import ${path.basename(file)}   (or: baton brief --from-bundle ${path.basename(file)} --agent codex)`,
+      ].join('\n'));
+      return;
+    }
+
+    case 'import': {
+      const file = rest[0];
+      if (!file) throw new Error('Missing bundle file: baton import <file.baton.json> [--repo DIR].');
+      const repoDir = path.resolve(values.repo ?? '.');
+      const source = path.resolve(file);
+      const bundle = await readBundleFile(source);
+      const { file: stored, already } = await importBundle(repoDir, bundle);
+      const s = bundleSummary(bundle);
+      show({ bundle: s, file: stored, already, source }, [
+        `${already ? 'Already imported' : 'Imported'} ${s.agent_label} session ${s.id.slice(0, 8)} (${s.prompts} prompt(s), ${s.plan} plan step(s), ${s.files} file(s), ${s.commands} command(s), ${s.questions} open question(s)):`,
+        `  kept in ${shortPath(stored)} (inside .git: never committed)`,
+        `  build a brief for an agent:  baton brief --from-bundle ${file} --agent codex`,
+        `  or hand it off with this repository's code:  baton handoff --from-session ${s.id.slice(0, 8)} --to codex`,
+      ].join('\n'));
+      return;
+    }
+
+    case 'brief': {
+      const from = values['from-bundle'];
+      if (!from) throw new Error('baton brief needs --from-bundle <file.baton.json> (write one with `baton export <session> --out FILE`).');
+      const target = need(values.agent, '--agent <target> (the agent the brief is for, e.g. codex or claude-code)');
+      const repoDir = path.resolve(values.repo ?? '.');
+      const bundle = await readBundleFile(path.resolve(from));
+      const rec = bundleToRecord(bundle, { root: repoDir });
+      const roots = [repoDir, ...(rec.cwd && path.resolve(rec.cwd) !== repoDir ? [rec.cwd] : [])];
+      const brief = buildBrief(rec, { root: roots, prompts: values.prompts === true, target });
+      const format = formatFor(target);
+      const text = formatBrief(brief, format, { from: 'a handoff bundle' }).trimEnd();
+      const rule = values.write ? await writeFor(format, repoDir, text) : undefined;
+      show(
+        { bundle: bundleSummary(bundle), brief, format, text, ...(rule?.file ? { rule: rule.file } : {}) },
+        [...(rule ? [rule.line, ''] : []), text].join('\n'),
       );
       return;
     }

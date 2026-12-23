@@ -149,4 +149,19 @@ The `baton-mcp` server exposes the same operations as tools, so an agent needs n
 
 A receiver checks every field again (types, enums, the same caps) before using it, since the artifact comes from someone else. What goes in and what never does: [decision 015](../key_decisions/2026-12-19-015-session-brief-privacy.md).
 
+### Portable handoff bundles
+
+`baton export <session-id|latest|AGENT> --out FILE.baton.json` writes one JSON file (`HandoffBundle`, `code/src/bundle.ts`) that carries everything a brief is built from, so a session can move to a machine with no session store and no hub:
+
+| Field | Meaning |
+| --- | --- |
+| `format` | `baton-handoff-bundle` |
+| `version` | `1` (a bundle from a newer version is refused with its number) |
+| `created_at` | ISO time the bundle was written |
+| `masked`, `truncated` | secrets and home folders masked; whether anything was capped or trimmed to fit |
+| `record` | `{ id, agent, cwd?, start?, end?, prompts, plan, plan_tool?, files: [{ path, change }], commands: [{ command, failed, exit?, unrecorded? }], questions, tool_calls, commits? }` — file paths relative to `cwd`; prompts, plan steps, commands, questions and commits masked and capped (prompts 8,000 chars, plan steps 2,000, commands 2,000, questions 2,000); never reasoning, tool outputs or file contents |
+| `checksum` | sha256 hex over the canonical JSON (object keys sorted at every level) of every field above |
+
+`baton import FILE.baton.json` checks the size (at most 2 MB), JSON shape, `format`, `version`, `checksum`, field types, enums and the same caps, rejecting anything else with a clear error, then stores the bundle in `.git/baton/sessions/` (never committed) so `baton handoff --from-session <id|agent|latest>` finds it when the local session store has no match. `baton brief --from-bundle FILE.baton.json --agent TARGET [--prompts] [--write]` validates the bundle, turns it back into a `SessionRecord` (`bundleToRecord`) and builds the brief with `buildBrief` for the target agent's format.
+
 `baton_gallery` takes `q`, `tag` and `author` (a user, agent or machine name, the hub's `author` filter on `artifacts`; the view narrows its `inbox` by it too). Its structured content is `GalleryContent` in `baton-protocol`: `space` (as `GET /v1/space`), `artifacts` (the latest version of each matching name, at most `limit`), `limit`, `inbox` (a capped page of your open handoffs), `inbox_total` (their real count), `seq`, and `query` (`q` and `tag` the gallery was opened with).

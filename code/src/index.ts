@@ -13,6 +13,8 @@ export type { SseFrame } from './sse.js';
 export { VERSION } from './version.js';
 export { BRIEF_LIMITS, buildBrief, formatBrief, formatFor, parseBrief, renderBriefSection } from './brief.js';
 export type { BriefContext, BriefFormat, BriefOptions, SessionBrief } from './brief.js';
+export { BUNDLE_FORMAT, BUNDLE_LIMITS, BUNDLE_VERSION, bundleChecksum, bundleSummary, bundleToRecord, importBundle, listBundles, makeBundle, parseBundle, pickBundle, readBundleFile, serializeBundle } from './bundle.js';
+export type { BundleRecord, BundleSummary, HandoffBundle } from './bundle.js';
 export { DIFF_LIMITS, buildDiff, renderDiff } from './diff.js';
 export type { DiffChangedFile, DiffChangedStep, DiffFile, DiffOptions, DiffSide, DiffStep, SessionDiff } from './diff.js';
 export { maskSecrets } from './mask.js';

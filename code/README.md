@@ -66,6 +66,12 @@ baton resume [name]      # rebuild that code state here on a new branch, check i
                          # as Qwen Code (--agent qwen) to .qwen/QWEN.local.md, its personal context file (.baton/handoff.md when you have your own)
                          # as MiMo Code (--agent mimocode) to AGENTS.md (read with CLAUDE.md when a session starts; BATON-HANDOFF.md named in mimocode.json "instructions" when you have your own AGENTS.md)
                          # as oh-my-pi (--agent omp) to .omp/AGENTS.md, read as project context when a session starts at the top of the repo (.baton/handoff.md when you have your own)
+baton export <session-id|latest|AGENT> --out FILE.baton.json
+                         # one versioned JSON file with what a brief is built from (masked, capped, sha256 checksum)
+baton import FILE.baton.json
+                         # check version/checksum/fields; register it in .git/baton/sessions (never committed)
+baton brief --from-bundle FILE.baton.json --agent TARGET [--prompts] [--write]
+                         # build the brief from a bundle alone (no session store, no hub) and print it as TARGET reads it
 baton diff <A> <B> [--json]  # compare two agent sessions: prompts only in one and shared, files added / removed / with another status, commands only in one, plan steps added / removed / changed (A and B: an id, an id prefix, a path, an agent name or latest)
 baton init | join | whoami | mcp-config
 baton push <file> | pull <name|id> | ls [search] | history <name>
