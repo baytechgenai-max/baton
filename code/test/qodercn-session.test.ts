@@ -151,6 +151,7 @@ test('Qoder CLI CN paths: home (QODERCN_CONFIG_DIR, QODERCN_CLI_HOME, QODERCN_CO
   // QODERCN_CLI_HOME is the base folder; QODERCN_CONFIG_DIR_NAME its name.
   assert.equal(qodercnHome({ HOME: '/Users/me', QODERCN_CLI_HOME: '/opt/qcli' }, 'darwin'), path.posix.join('/opt/qcli', '.qoder-cn'));
   assert.equal(qodercnHome({ HOME: '/Users/me', QODERCN_CLI_HOME: '/opt/qcli', QODERCN_CONFIG_DIR_NAME: '.qoder-cn-alt' }, 'darwin'), path.posix.join('/opt/qcli', '.qoder-cn-alt'));
+  assert.equal(qodercnHome({ HOME: '/Users/me', QODERCN_CONFIG_DIR_NAME: '.qoder-cn-alt' }, 'darwin'), path.posix.join('/Users/me', '.qoder-cn-alt'));
   // BATON_QODERCN_DIR (Baton's own) wins over everything, for tests and unusual installs.
   assert.equal(qodercnHome({ HOME: '/Users/me', QODERCN_CONFIG_DIR: '/var/qodercn', BATON_QODERCN_DIR: '/b/q' }, 'darwin'), '/b/q');
   // An empty QODERCN_CONFIG_DIR is unset (as the CLI's env helper treats it).
@@ -237,6 +238,12 @@ test('Qoder CLI CN brief: format qodercn, the same .qoder/rules/baton-handoff.md
   assert.equal(callingAgent({ QODERCN_CLI: '0' }), undefined);
   assert.equal(callingAgent({ QODER_CLI: '1' }), 'qoder');
   assert.equal(callingAgent({}), undefined);
+  // The CN build's names pick the qodercn brief; Qoder CLI's own names still pick qoder.
+  for (const name of ['qodercn', 'qoderclicn', 'Qoder CLI CN', 'QoderCN']) {
+    assert.equal(formatFor(name), 'qodercn', name);
+    assert.equal(knownAgent(name), true, name);
+  }
+  for (const name of ['qoder', 'Qoder CLI']) assert.equal(formatFor(name), 'qoder', name);
   assert.match(briefNextStep('qodercn', {})!, /start a new Qoder CLI CN session \(qoderclicn\)/);
   assert.match(briefNextStep('qodercn', {})!, /trust the folder/);
   assert.match(briefNextStep('qodercn', { QODERCN_CLI: '1' })!, /Qoder CLI CN reads \.qoder\/rules when a session starts/);
@@ -323,6 +330,9 @@ test('Qoder CLI CN mcp-config: the project\'s .qoder/settings.local.json (defaul
   assert.equal(configFile('qodercn', mac, { ...opts, global: true, env: { QODERCN_CLI_HOME: '/opt/q' } }), path.posix.join('/opt', 'q', '.qoder-cn', 'settings.json'));
   assert.equal(configFile('qodercn', mac, { ...opts, global: true, env: { QODERCN_CLI_HOME: '/opt/q', QODERCN_CONFIG_DIR_NAME: '.qoder-cn2' } }), path.posix.join('/opt', 'q', '.qoder-cn2', 'settings.json'));
   assert.equal(configFile('qodercn', mac, { ...opts, global: true, env: { BATON_QODERCN_DIR: '/b/q' } }), path.posix.join('/b', 'q', 'settings.json'));
+  // QODERCN_CONFIG_DIR_NAME renames the CLI's project config folder too (Sle()); Baton keeps the default .qoder for
+  // the project file, as for Qoder CLI, and honours the variable only for the user home.
+  assert.equal(configFile('qodercn', mac, { ...opts, env: { QODERCN_CLI_HOME: '/opt/q', QODERCN_CONFIG_DIR_NAME: '.qoder-cn2' } }), path.posix.join('/p', '.qoder', 'settings.local.json'));
   // Windows: ~/.qoder-cn too (not %APPDATA%); the project file under .qoder\settings.local.json.
   assert.equal(configFile('qodercn', win, { home: 'C:\\Users\\u', env: {} }), path.win32.join('C:\\p', '.qoder', 'settings.local.json'));
   assert.equal(configFile('qodercn', win, { home: 'C:\\Users\\u', env: {}, global: true }), path.win32.join('C:\\Users\\u', '.qoder-cn', 'settings.json'));
