@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,11 +18,13 @@ import { renderSearch, searchAgent, searchSessions } from './search.js';
 import type { SearchSession } from './search.js';
 import { buildTimeline, readRepoMarks, renderTimeline } from './timeline.js';
 import type { TimelineInput } from './timeline.js';
+import { buildReport, renderReportHtml, renderReportMarkdown } from './report.js';
 import { briefNextStep, captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary, writeAiderHandoff, writeClineRules, writeCopilotInstructions, writeCursorRule, writeGeminiContext, writeGooseHints, writeCrushContext, writeForgeContext, writeOmpContext, writeKimiContext, writeAmazonQRules, writeCodebuffContext, writeCodewhaleContext, writeFreehandContext, writeVibeContext, writeDeepCodeContext, writeOpenHandsContext, writePiContext, writeJcodeContext, writeJanusContext, writeReasonixContext, writeQoderContext, writeQoderCNContext, writeDroidContext, writeDevinContext, writeOpenCodeInstructions, writeQwenContext, writeRooRules, writeZedRules, writeContinueRules } from './handoff.js';
 import type { CodeState } from './handoff.js';
 import { AGENT_LABEL, findSessions, pickSession, readSession } from './session.js';
 import type { SessionAgent, SessionRecord } from './session.js';
 import { bundleSummary, bundleToRecord, importBundle, listBundles, makeBundle, pickBundle, readBundleFile, serializeBundle } from './bundle.js';
+import type { HandoffBundle } from './bundle.js';
 import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
 import { artifactLine, humanSize, readUpload, whoLabel } from './server.js';
@@ -252,6 +254,14 @@ const HELP = [
   '                         (AGENTS.md block for codex, CLAUDE.md for claude-code, ...); [--prompts]',
   '                         also includes the goal and latest prompt; [--write] also writes it where',
   '                         <target> reads project instructions; [--json]',
+  '  report <session-id|latest|AGENT|bundle.baton.json>',
+  '                         write the session brief as a readable handoff report: goal, what was done,',
+  '                         files changed, commands, next steps. Markdown to stdout by default;',
+  '                         --html FILE writes one self-contained HTML file (inline CSS, no scripts,',
+  '                         no external requests, escaped text, print-friendly) to open or print;',
+  '                         --md FILE writes the Markdown to a file. Reads a session as handoff does,',
+  '                         or a bundle written by `baton export`; masked as in the brief. The goal',
+  '                         and latest prompt are included unless --no-prompt. [--repo DIR] [--json]',
   '',
   'Artifacts (with no hub set up, ls and pull read the handoffs kept in this repository) [--repo DIR]',
   '  push <file>            publish a file          [--name N] [--to WHO] [-m MSG] [-t TAG]...',
@@ -904,6 +914,8 @@ const { values, positionals } = parseArgs({
     branch: { type: 'string' },
     'from-session': { type: 'string' },
     'from-bundle': { type: 'string' },
+    html: { type: 'string' },
+    md: { type: 'string' },
     'to-user': { type: 'string' },
     prompts: { type: 'boolean' },
     // The old opt-out, kept so scripts that pass it still work: prompts are now left out by default.
@@ -1107,6 +1119,46 @@ async function sessionForHandoff(
   for (const [agent, why] of Object.entries(sessions.unreadableBy ?? {})) if (agent !== session.agent) console.error(`warning: ${why}`);
   const rec = await readSession(session);
   return { rec, agent: session.agent, id: session.id, modified: session.modified, fromBundle: false };
+}
+
+/** Whether a file starts like a handoff bundle (`"format": "baton-handoff-bundle"`), read from its first bytes. */
+async function looksLikeBundle(file: string): Promise<boolean> {
+  const fh = await open(file, 'r').catch(() => undefined);
+  if (!fh) return false;
+  try {
+    const buf = Buffer.alloc(4096);
+    const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+    return /"format"\s*:\s*"baton-handoff-bundle"/.test(buf.subarray(0, bytesRead).toString('utf8'));
+  } finally {
+    await fh.close();
+  }
+}
+
+/**
+ * What `baton report` reads: a bundle file (`*.baton.json`, or any existing `.json` that holds a
+ * bundle), else a session picked the way `handoff --from-session` picks it (falling back to a
+ * bundle imported into this repository), else that imported bundle.
+ */
+async function reportSource(repoDir: string, wanted: string): Promise<{ rec: SessionRecord; roots: string[] }> {
+  const rootsFor = (rec: SessionRecord): string[] => [repoDir, ...(rec.cwd && path.resolve(rec.cwd) !== repoDir ? [path.resolve(rec.cwd)] : [])];
+  const fromBundle = (bundle: HandoffBundle): { rec: SessionRecord; roots: string[] } => {
+    const rec = bundleToRecord(bundle, { root: repoDir });
+    return { rec, roots: rootsFor(rec) };
+  };
+  const resolved = path.resolve(wanted);
+  if (/\.baton\.json$/i.test(wanted) || (/\.json$/i.test(wanted) && existsSync(resolved) && (await looksLikeBundle(resolved)))) return fromBundle(await readBundleFile(resolved));
+  const sessions = await findSessions([repoDir]);
+  let session;
+  try {
+    session = await pickSession(sessions, wanted, repoDir);
+  } catch (err) {
+    const imported = await listBundles(repoDir).catch(() => []);
+    if (imported.length === 0) throw err;
+    return fromBundle(pickBundle(imported, wanted));
+  }
+  for (const [agent, why] of Object.entries(sessions.unreadableBy ?? {})) if (agent !== session.agent) console.error(`warning: ${why}`);
+  const rec = await readSession(session);
+  return { rec, roots: rootsFor(rec) };
 }
 
 async function main(): Promise<void> {
@@ -1588,6 +1640,34 @@ async function main(): Promise<void> {
         { bundle: bundleSummary(bundle), brief, format, text, ...(rule?.file ? { rule: rule.file } : {}) },
         [...(rule ? [rule.line, ''] : []), text].join('\n'),
       );
+      return;
+    }
+
+    case 'report': {
+      // The brief turned the right way up for a person: Markdown to stdout, or one self-contained
+      // HTML file; a session picked the way handoff/export pick it, or a bundle file.
+      const wanted = rest[0];
+      if (!wanted) throw new Error('Which session or bundle: baton report <session-id|latest|AGENT|bundle.baton.json> [--repo DIR] [--html FILE | --md FILE] [--json]');
+      if (values.html !== undefined && values.md !== undefined) throw new Error('Give one of --html FILE or --md FILE, not both.');
+      const repoDir = path.resolve(values.repo ?? '.');
+      const { rec, roots } = await reportSource(repoDir, wanted);
+      const brief = buildBrief(rec, { root: roots, prompts: values['no-prompt'] !== true });
+      const report = buildReport(brief);
+      const writeTo = async (format: 'html' | 'md'): Promise<void> => {
+        const file = path.resolve(format === 'html' ? values.html! : values.md!);
+        const text = format === 'html' ? renderReportHtml(report) : renderReportMarkdown(report);
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, text);
+        const bytes = Buffer.byteLength(text, 'utf8');
+        const kind = format === 'html' ? 'self-contained HTML' : 'Markdown';
+        show(
+          { report, format, file, bytes },
+          [`Report written to ${file} (${humanSize(bytes)}, ${kind}):`, `  ${report.title}`, ...(format === 'html' ? ['  Open it in a browser, or print it from there.'] : [])].join('\n'),
+        );
+      };
+      if (values.html !== undefined) return writeTo('html');
+      if (values.md !== undefined) return writeTo('md');
+      show(report, renderReportMarkdown(report));
       return;
     }
 

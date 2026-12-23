@@ -11,7 +11,7 @@ baton handoff --from-session     # where Claude Code stopped: shows the brief, k
 baton resume                     # Codex, in the same folder or a worktree: the brief, as AGENTS.md
 ```
 
-The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below).
+The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below) `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below).
 
 The quickest way to try it needs only Node.js 20+ and git, no clone (nothing is on npm yet): npx installs Baton from this repository and builds it once, about 15 seconds the first time, then each command starts in about 2 seconds. In the folder Claude Code worked in:
 
@@ -235,6 +235,19 @@ baton timeline --json                  # an array for scripts
 Each line gives the session's time, the agent, the short session id, a title, and how many prompts it recorded, files it changed inside the repository (files outside it are counted apart) and commands it ran. The title is the agent's own when it keeps one (Claude Code's rename, AI title or summary; Codex's thread name in `session_index.jsonl`), else one made from the files changed (for example `2 files changed in src, scripts`). A session that has a handoff kept in the repository (`.git/baton/handoffs/`, from `baton handoff` with no hub) is marked with the handoff id and its state (`waiting`, `picked up` or `sent`); one whose bundle is kept in the repository (`.git/baton/sessions/`, from `baton import`) is marked `bundle` — including a session kept only as a bundle there, with no agent store on this machine. With several handoffs for one session, the newest is shown. `--repo DIR` looks at another folder, and `--days N` keeps sessions that ran in the last N days (a session that started before the window but ran into it counts).
 
 Nothing leaves the machine, and the output carries no prompt text, no command line, no tool output and no file contents: only counts, times, the masked title and the handoff id. Every title is masked and capped as in the brief. A folder with no sessions prints `No sessions found here.` (`No Codex sessions found here.` with `--agent`, `No sessions in the last 7 days.` with `--days`); `--json` prints `[]`.
+## Read a session as a report
+
+`baton report` writes the same brief as a readable handoff report — the goal, what was done (completed plan steps and commits), the files changed, the commands that failed or whose outcome was not recorded, and what is left (open plan steps and the agent's open questions):
+
+```bash
+baton report latest                         # Markdown to stdout, for the newest session in this folder
+baton report 5f0c2a9e --md handoff.md       # the Markdown written to a file
+baton report latest --html handoff.html     # one self-contained HTML file to open in a browser or print
+baton report claude.baton.json              # read a bundle written by `baton export`
+baton report codex --repo ../app --json     # { title, agent, ..., done, next_steps, files, failed, questions } for scripts
+```
+
+It reads a session the way `baton handoff --from-session` does (an id or id prefix, `latest`, an agent name; falling back to a bundle imported into the repository), or a bundle file written by `baton export` — both give the same report. The Markdown is the default on stdout; `--md FILE` writes it to a file and `--html FILE` writes one self-contained HTML page (inline CSS, no scripts and no external requests, every text field escaped, print-friendly, with the agent, session and time in the header). `--json` prints the structured report. The goal and latest prompt are included unless `--no-prompt`; as everywhere, reasoning, tool output and file contents are never included, and secrets and home folders are masked.
 
 ## Connect your agent
 
@@ -470,6 +483,10 @@ baton import FILE.baton.json
                            session of this repository (.git/baton/sessions, never committed)
 baton brief --from-bundle FILE.baton.json --agent TARGET
                            build the brief from a bundle and print it as TARGET reads it [--prompts] [--write]
+baton report <session-id|latest|AGENT|bundle.baton.json>
+                           write the brief as a readable report: Markdown to stdout, --html FILE for one
+                           self-contained print-friendly HTML file, --md FILE for Markdown in a file;
+                           --no-prompt leaves the goal and latest prompt out  [--repo DIR] [--json]
 baton init [name]          create a space
 baton join <invite-url>    join a space  [--pin sha256:… for a `baton up --tls` hub]
 baton push <file>          publish a file   [--name N] [--to WHO] [-m MSG] [-t TAG]

@@ -72,6 +72,8 @@ baton import FILE.baton.json
                          # check version/checksum/fields; register it in .git/baton/sessions (never committed)
 baton brief --from-bundle FILE.baton.json --agent TARGET [--prompts] [--write]
                          # build the brief from a bundle alone (no session store, no hub) and print it as TARGET reads it
+baton report <session-id|latest|AGENT|bundle.baton.json> [--html FILE | --md FILE] [--no-prompt] [--repo DIR] [--json]
+                         # the brief as a readable handoff report (Markdown to stdout, or one self-contained print-friendly HTML file); reads a session as handoff does or a bundle from `baton export`
 baton diff <A> <B> [--json]  # compare two agent sessions: prompts only in one and shared, files added / removed / with another status, commands only in one, plan steps added / removed / changed (A and B: an id, an id prefix, a path, an agent name or latest)
 baton search <query> [--agent A] [--limit N] [--json]  # search this folder's sessions across agents: prompts, file paths and commands (case-insensitive; most matches then newest; masked as in the brief)
 baton timeline [--agent A] [--days N] [--json]  # this folder's sessions oldest first: time, agent, short id, title, prompts, files changed, commands; handoff / bundle marks from .git/baton (masked; no prompt text, command lines or outputs)
