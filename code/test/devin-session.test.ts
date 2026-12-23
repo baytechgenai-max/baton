@@ -90,7 +90,8 @@ const asLog = (cwd: string, nodes = devinStory(cwd)): string =>
 
 test('a Devin CLI session: prompts (is_user_input only), todo_write and update_plan, edits/writes/apply_patch, exec exit codes, open ask_user_question; reasoning, outputs, file bodies and compaction copies never read', async () => {
   const cwd = path.join(dir, 'parse', 'app');
-  const outside = '/elsewhere/notes.txt';
+  // Root-relative: resolved against the repo (on Windows that picks the repo's drive).
+  const outside = path.resolve(cwd, '/elsewhere/notes.txt');
   const rec: SessionRecord = parseSession('devin', asLog(cwd, devinStory(cwd, outside)), cwd);
   assert.equal(rec.agent, 'devin');
   assert.deepEqual(rec.prompts, [
@@ -352,7 +353,10 @@ test('Devin CLI mcp-config: the project\'s .devin/mcp_config.local.json and --gl
   assert.deepEqual(afterRemove.mcpServers, { other: { command: 'other', args: ['--flag'], disabled: true } });
 
   // --global: ~/.config/devin/mcp_config.json (XDG_CONFIG_HOME unset in this env).
-  const userFile = path.join(homeDir, '.config', 'devin', 'mcp_config.json');
+  // ~/.config/devin/mcp_config.json; %APPDATA%\devin\mcp_config.json on Windows.
+  const userFile = process.platform === 'win32'
+    ? path.join(env.APPDATA!, 'devin', 'mcp_config.json')
+    : path.join(homeDir, '.config', 'devin', 'mcp_config.json');
   await mkdir(path.dirname(userFile), { recursive: true });
   await writeFile(userFile, JSON.stringify({ agent: { model: 'opus' }, mcpServers: { other: { command: 'other', args: [] } } }, null, 2));
   const gw = await run('write', { global: true });

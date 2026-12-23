@@ -66,7 +66,7 @@ async function home(name: string): Promise<{ env: NodeJS.ProcessEnv; h: string; 
   return { env, h, repo, factory: path.join(h, '.factory') };
 }
 
-function assertStory(rec: SessionRecord, repo: string, outside = path.resolve('/elsewhere/notes.txt')): void {
+function assertStory(rec: SessionRecord, repo: string, outside = path.resolve(repo, '/elsewhere/notes.txt')): void {
   assert.equal(rec.agent, 'droid');
   assert.equal(rec.cwd, repo);
   // The person's prompts; the llm_only context, the hook run, the user_only message, the system notice and the
