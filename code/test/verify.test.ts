@@ -61,7 +61,7 @@ test('a real bundle made by makeBundle/serializeBundle verifies ok and summarize
   assert.equal(s.masked, bundle.masked);
   assert.ok(s.masked > 0);
   assert.equal(s.truncated, false);
-  assert.equal(s.cwd, '~/app');
+  assert.equal(s.cwd, path.join('~', 'app'));
   assert.equal(s.started, new Date(bundle.record.start!).toISOString());
   assert.equal(s.ended, new Date(bundle.record.end!).toISOString());
   assert.deepEqual(Object.keys(result), ['ok', 'errors', 'summary']);
@@ -207,7 +207,7 @@ test('summary text is masked like the rest: secrets and home folders never show'
   const result = verifyBundleText(serializeBundle(raw));
   assert.equal(result.ok, true);
   assert.equal(result.summary!.session, 'gh_***');
-  assert.equal(result.summary!.cwd, '~/app');
+  assert.equal(result.summary!.cwd, path.join('~', 'app'));
   assert.equal(result.summary!.title, '1 file changed in gh_***');
   const json = JSON.stringify(result);
   noLeaks(json);
