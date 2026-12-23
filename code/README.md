@@ -74,6 +74,8 @@ baton verify <FILE.baton.json> [--json]
                          # check a bundle without importing or writing anything: format, version, checksum and fields; print OK and a masked summary (session id, agent, title, time, files changed, commands, next steps, exported at), or exit 1 with the reason; --json prints { ok, errors, summary }
 baton bundles [--repo DIR] [--json]
                          # list the bundles in this folder (*.baton.json at the top and one level down, skipping node_modules and .git) newest first: file, short session id, agent, exported at, title, ok or broken with the checksum error, and a summary line; read-only; --json prints [{ file, ok, error?, session, agent, exportedAt, title }]
+baton gc [--days N] [--space S] [--apply]
+                         # clean up old handoffs and imported sessions in this repository's local store (.git/baton) older than N days (default 30); dry run by default (count by kind, total bytes, oldest 5 with age); --apply deletes only those local files (never the hub or another machine); --space names the space (only "local" is cleaned); --json prints { days, candidates: [{ kind, id, ageDays, bytes }], totals, removed? }
 baton doctor [--repo DIR] [--json]
                          # check this Baton setup, read-only: config file, hub reachability (2 s, http or pinned TLS), certificate pin, .git/baton handoffs and identity; a small table and a summary line, exit 1 on a failed check; --json prints { ok, checks: [{ name, state, detail, fix? }] }
 baton brief --from-bundle FILE.baton.json --agent TARGET [--prompts] [--write]

@@ -497,8 +497,11 @@ export async function importBundle(repoDir: string, bundle: HandoffBundle): Prom
   return { file, already: false };
 }
 
-/** Imported bundles kept for this repository, newest first. Damaged files are skipped. */
-export async function listBundles(repoDir: string): Promise<HandoffBundle[]> {
+/**
+ * Imported bundles kept for this repository (`.git/baton/sessions/*.baton.json`) with their files,
+ * newest first. Damaged files are skipped.
+ */
+export async function listBundleFiles(repoDir: string): Promise<{ file: string; bundle: HandoffBundle }[]> {
   const dir = await bundleDir(repoDir);
   let names: string[];
   try {
@@ -506,16 +509,22 @@ export async function listBundles(repoDir: string): Promise<HandoffBundle[]> {
   } catch {
     return [];
   }
-  const out: HandoffBundle[] = [];
+  const out: { file: string; bundle: HandoffBundle }[] = [];
   for (const n of names) {
     if (!n.endsWith('.baton.json')) continue;
+    const file = path.join(dir, n);
     try {
-      out.push(parseBundle(await readFile(path.join(dir, n), 'utf8')));
+      out.push({ file, bundle: parseBundle(await readFile(file, 'utf8')) });
     } catch {
       // Half-written or not ours: skip it.
     }
   }
-  return out.sort((a, b) => b.created_at.localeCompare(a.created_at) || b.record.id.localeCompare(a.record.id));
+  return out.sort((a, b) => b.bundle.created_at.localeCompare(a.bundle.created_at) || b.bundle.record.id.localeCompare(a.bundle.record.id));
+}
+
+/** Imported bundles kept for this repository, newest first. Damaged files are skipped. */
+export async function listBundles(repoDir: string): Promise<HandoffBundle[]> {
+  return (await listBundleFiles(repoDir)).map((e) => e.bundle);
 }
 
 /**

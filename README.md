@@ -11,7 +11,7 @@ baton handoff --from-session     # where Claude Code stopped: shows the brief, k
 baton resume                     # Codex, in the same folder or a worktree: the brief, as AGENTS.md
 ```
 
-The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To see which agent did how much here, `baton stats` totals the folder's sessions per agent — counts and times only (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below). To check that this machine's Baton setup is healthy — the config file, the hub, a pinned certificate, the repository's handoffs and who you are — `baton doctor` prints a short table (below). To see the handoff bundles sitting in this folder and whether each still verifies, `baton bundles` lists them newest first with ok or the checksum error (below).
+The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To see which agent did how much here, `baton stats` totals the folder's sessions per agent — counts and times only (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below). To check that this machine's Baton setup is healthy — the config file, the hub, a pinned certificate, the repository's handoffs and who you are — `baton doctor` prints a short table (below). To see the handoff bundles sitting in this folder and whether each still verifies, `baton bundles` lists them newest first with ok or the checksum error (below). To clean up old handoffs and imported sessions kept in the repository, `baton gc` lists what is older than 30 days and removes it with `--apply` (below).
 The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. `baton status` shows where you are in one screen — who you are, the hub and whether it answers, the handoffs waiting for you, what this folder keeps and its newest session (below). To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To see which agent did how much here, `baton stats` totals the folder's sessions per agent — counts and times only (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below).
 
 The quickest way to try it needs only Node.js 20+ and git, no clone (nothing is on npm yet): npx installs Baton from this repository and builds it once, about 15 seconds the first time, then each command starts in about 2 seconds. In the folder Claude Code worked in:
@@ -242,6 +242,32 @@ Summary: 3 bundles, 2 ok, 1 broken.
 Each file is checked the same way `baton verify` checks one: the format, the version, the sha256 checksum recomputed the way `baton export` writes it, and every field and cap. The table gives the file (relative to the folder, `/` separators), the short session id, the agent, when it was exported (UTC), the title made from the files changed, and `ok` or `broken`, with the error under any broken row (a checksum mismatch, bad JSON, a wrong format or version). `--json` prints the array in the same order, each entry `{ file, ok, error?, session, agent, exportedAt, title }`: `error` only when broken, `session` the full id (the table shows its first 8 characters), `agent` the agent as people read it, `exportedAt` the bundle's `created_at`, and the strings masked and capped as in `baton verify`. A file named `*.baton.json` that is not a bundle is still listed, broken, with `unknown` / empty fields.
 
 `baton bundles` is read-only: it never imports a bundle into `.git/baton` and never writes a file. A folder with no bundles prints `No handoff bundles (*.baton.json) found here.` and `--json` prints `[]`.
+
+## Clean up old handoffs and sessions
+
+`baton gc` finds the handoffs and imported sessions in this repository's local store (`.git/baton/`) that are older than N days and shows what it would remove:
+
+```bash
+baton gc                              # dry run: what is older than 30 days
+baton gc --days 7                     # older than 7 days
+baton gc --space local                # name the space (only the local store, "local", is cleaned)
+baton gc --apply                      # delete them from this repository's local store
+baton gc --days 30 --json             # { days, candidates, totals, removed? } for scripts
+```
+
+```
+Would remove 3 items older than 30 days: 2 handoffs, 1 session, 1.4 KB total.
+  handoff  lh_m1a2b60_00b060  60 days  1.2 KB
+  session  0193aaaa-bbbb-7ccc-8ddd-eeeeffff0001  50 days  160 B
+  handoff  lh_m1a2b45_00a045  45 days  40 B
+Run again with --apply to remove them (this repository only; the hub and other machines are not touched).
+```
+
+The local store is what `baton resume --list`, `baton ls`, `baton pull`, `baton timeline` and `baton stats` read: handoffs kept in `.git/baton/handoffs/` (a record `<id>.json` and its markdown `<id>.md`) and session bundles kept in `.git/baton/sessions/` (from `baton import`). A record is a candidate when its own timestamp — a handoff's `created_at`, a session bundle's export time — is strictly older than the cutoff (`now - days`, default 30): recent items are never candidates, whether they are waiting, picked up, sent or freshly imported. An old waiting handoff is a candidate too. `--days 0` puts the cutoff at this instant: anything already stored is older than now; a record stamped now or later is kept. Records with no readable timestamp are left alone, and a damaged bundle is not listed or touched.
+
+The text gives the count by kind, total bytes and the oldest five with their age (whole days, floored), then `... and N more` when there are more; an empty store prints `Nothing to remove: no handoffs or sessions older than 30 days in this repository's local store.` `--json` prints `{ days, candidates: [{ kind, id, ageDays, bytes }], totals: { count, handoffs, sessions, bytes } }` (oldest first; `kind` is `handoff` or `session`; `id` is the handoff id or the session id; `bytes` is what removing it frees — both files of a handoff, the bundle file of a session), plus `removed` (the same shape as `totals`, with what was actually deleted) when `--apply` is given.
+
+`--apply` deletes only those files from this repository's local store: both files of a handoff and the one bundle file of a session. The folder's own config and unrelated files are never touched, and nothing is sent to a hub or another machine. `--space` names the space to clean: only this repository's local store, `local`, exists here, so any other name is refused rather than guessed at.
 
 ## Compare two sessions
 
@@ -598,6 +624,14 @@ baton bundles [--repo DIR] [--json]
                            verify state: file, short session id, agent, exported at, title, ok or
                            broken with the checksum error; never imports or writes
                            [--json: array of { file, ok, error?, session, agent, exportedAt, title }]
+baton gc [--days N] [--space S] [--apply]
+                           clean up old sessions and handoffs in this repository's local store
+                           (.git/baton): handoffs and imported sessions older than N days (default
+                           30). Dry run by default: count by kind, total bytes and the oldest 5 with
+                           age; --apply deletes them from this repository only (never the hub or
+                           another machine); --space names the space (only "local" is cleaned)
+                           [--repo DIR] [--json: { days, candidates: [{ kind, id, ageDays, bytes }],
+                           totals, removed? }]
 baton doctor               check this Baton setup, read-only: the config file exists and parses; the hub
                            address (if configured) answers within 2 s (http or pinned TLS); a pinned
                            certificate matches the config; the repository's .git/baton handoffs parse;

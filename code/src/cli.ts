@@ -30,6 +30,7 @@ import { bundleSummary, bundleToRecord, importBundle, listBundles, makeBundle, p
 import type { HandoffBundle } from './bundle.js';
 import { renderVerify, verifyBundleFile } from './verify.js';
 import { inspectBundles, renderBundles } from './bundles.js';
+import { GC_DEFAULT_DAYS, renderGc, runGc } from './gc.js';
 import { renderDoctor, runDoctor } from './doctor.js';
 import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
@@ -65,6 +66,13 @@ const HELP = [
   '                         (count and the newest few, on the hub or in this repository), handoffs kept in',
   '                         the repository (.git/baton), bundles exported in this folder and the newest',
   '                         session of this folder (agent and time); read-only [--repo DIR] [--json]',
+  '  gc                     clean up old sessions and handoffs in this repository\'s local store',
+  '                         (.git/baton): handoffs and imported sessions older than N days (default 30).',
+  '                         Dry-run by default: count by kind, total bytes and the oldest 5 with age;',
+  '                         --apply deletes them from this repository only (never the hub or another',
+  '                         machine); --space names the space (only the local store, "local", is cleaned)',
+  '                         [--days N] [--space S] [--repo DIR] [--json] [--apply]',
+  '                         [--json: { days, candidates: [{ kind, id, ageDays, bytes }], totals, removed? }]',
   '  mcp-config             print the MCP client config snippet for this machine',
   '                         [--client claude-code|claude-desktop|codex|open-interpreter|cursor|vscode|gemini|opencode|copilot|cline|roo|kilo|zed|continue|goose|qwen|crush|kimi|codebuff|codewhale|freehand|forge|openhands|vibe|amazon-q|deepcode|mimocode|omp|pi|jcode|janus|reasonix|qoder|qodercn|droid|devin|dsh]',
   '                         [--agent NAME]',
@@ -956,6 +964,8 @@ const { values, positionals } = parseArgs({
     list: { type: 'boolean' },
     limit: { type: 'string' },
     days: { type: 'string' },
+    space: { type: 'string' },
+    apply: { type: 'boolean' },
     format: { type: 'string' },
     json: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' },
@@ -1701,6 +1711,20 @@ async function main(): Promise<void> {
         return;
       }
       console.log(renderVerify(result.summary!, { file: shortPath(resolved) }));
+      return;
+    }
+
+    case 'gc': {
+      // Clean up old handoffs and imported sessions in this repository's local store (.git/baton).
+      // Dry-run by default; --apply deletes only those local files (never the hub or other machines).
+      const repo = path.resolve(values.repo ?? '.');
+      let days = GC_DEFAULT_DAYS;
+      if (values.days !== undefined) {
+        if (!/^\d+$/.test(values.days) || !Number.isFinite(Number(values.days))) throw new Error('--days must be a whole number of days (0 or more).');
+        days = Number(values.days);
+      }
+      const report = await runGc(repo, { days, space: values.space, apply: Boolean(values.apply) });
+      show(report, renderGc(report));
       return;
     }
 

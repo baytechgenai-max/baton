@@ -13,7 +13,7 @@ export type { SseFrame } from './sse.js';
 export { VERSION } from './version.js';
 export { BRIEF_LIMITS, buildBrief, formatBrief, formatFor, parseBrief, renderBriefSection } from './brief.js';
 export type { BriefContext, BriefFormat, BriefOptions, SessionBrief } from './brief.js';
-export { BUNDLE_FORMAT, BUNDLE_LIMITS, BUNDLE_VERSION, bundleChecksum, bundleSummary, bundleToRecord, importBundle, listBundles, makeBundle, parseBundle, pickBundle, readBundleFile, serializeBundle } from './bundle.js';
+export { BUNDLE_FORMAT, BUNDLE_LIMITS, BUNDLE_VERSION, bundleChecksum, bundleSummary, bundleToRecord, importBundle, listBundleFiles, listBundles, makeBundle, parseBundle, pickBundle, readBundleFile, serializeBundle } from './bundle.js';
 export type { BundleRecord, BundleSummary, HandoffBundle } from './bundle.js';
 export { DIFF_LIMITS, buildDiff, renderDiff } from './diff.js';
 export type { DiffChangedFile, DiffChangedStep, DiffFile, DiffOptions, DiffSide, DiffStep, SessionDiff } from './diff.js';
@@ -29,6 +29,8 @@ export { buildReport, escapeHtml, renderReportHtml, renderReportMarkdown } from 
 export type { ReportCounts, SessionReport } from './report.js';
 export { VERIFY_LIMITS, renderVerify, verifyBundleFile, verifyBundleText } from './verify.js';
 export type { VerifyResult, VerifySummary } from './verify.js';
+export { GC_DEFAULT_DAYS, GC_DAY_MS, GC_OLDEST_SHOWN, renderGc, runGc } from './gc.js';
+export type { GcCandidate, GcKind, GcOptions, GcReport, GcTotals } from './gc.js';
 export { BUNDLE_SKIP_DIRS, BUNDLE_SUFFIX, findBundleFiles, inspectBundles, renderBundles } from './bundles.js';
 export type { BundleEntry, BundlesReport } from './bundles.js';
 export { renderDoctor, runDoctor } from './doctor.js';
