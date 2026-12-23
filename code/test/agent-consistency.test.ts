@@ -167,6 +167,11 @@ test('README, code/README and docs/api.md list every agent and client, with a la
     assert.ok(codeReadme.includes(`--agent ${agent}`), `code/README layout note missing --agent ${agent}`);
   }
 
+  // The brief's contents table has one row per capability (no stale duplicate left beside the newer one).
+  for (const prefix of ['| The plan or todo list', '| Files the session changed', '| Commands whose most recent run failed', '| Questions the agent asked']) {
+    assert.equal(readme.split('\n').filter((l) => l.startsWith(prefix)).length, 1, `README table: one row for ${prefix}`);
+  }
+
   // docs/api.md: the agent field row names every session agent.
   const row = lineWith(api, '| `agent` |');
   for (const agent of SESSION_AGENTS) assert.ok(row.includes(`\`${agent}\``), `docs/api.md agent row missing ${agent}`);
