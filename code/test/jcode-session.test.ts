@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -309,6 +309,37 @@ test('where jcode keeps its sessions: <home>/sessions/<id>.json and the journal 
   // None here: the message says where jcode's are read from.
   const none = await home('where-none');
   await assert.rejects(pickSession(await findSessions(none.repo, none.env), 'jcode', none.repo), /No jcode session found for app\..*~\/\.jcode\/sessions \(jcode\).*jcode: JCODE_HOME \/ BATON_JCODE_DIR/);
+});
+
+test('jcode edges: an empty snapshot reads as an empty record, junk and unreadable files are skipped, a missing home lists nothing, a symlinked checkout finds the same session, win32 forms', async () => {
+  const { env, h, repo, jhome } = await home('edges');
+  const sessions = path.join(jhome, 'sessions');
+  await mkdir(sessions, { recursive: true });
+  const empty = path.join(sessions, 'j-empty.json');
+  await writeFile(empty, JSON.stringify({ id: 'j-empty', created_at: '2026-12-23T00:00:00Z', updated_at: '2026-12-23T00:00:00Z', working_dir: repo, messages: [] }));
+  await writeFile(path.join(sessions, 'j-junk.json'), '{"hello":"world","messages":[]}');
+  await writeFile(path.join(sessions, 'j-broken.json'), '{');
+  const found = (await findSessions(repo, env)).filter((s) => s.agent === 'jcode');
+  assert.deepEqual(found.map((s) => [s.id, s.file, s.cwd]), [['j-empty', empty, repo]]);
+  const rec = await readSession(found[0]!, env);
+  assert.equal(rec.agent, 'jcode');
+  assert.equal(rec.cwd, repo);
+  assert.deepEqual(rec.prompts, []);
+  assert.deepEqual(rec.plan, []);
+
+  // A symlinked checkout finds the same session (folder aliases cover the real path).
+  const link = path.join(h, 'app-link');
+  await symlink(repo, link);
+  assert.deepEqual((await findSessions(link, env)).filter((s) => s.agent === 'jcode').map((s) => s.id), ['j-empty']);
+
+  // No jcode home: nothing listed, no error; other readers unaffected.
+  const none = path.join(h, 'none');
+  assert.deepEqual((await findSessions(repo, { ...env, BATON_JCODE_DIR: path.join(none, 'jcode'), JCODE_HOME: undefined })).filter((s) => s.agent === 'jcode'), []);
+
+  // win32 path forms (built with path.win32, never path.posix.resolve on this host). A relative JCODE_HOME resolves
+  // against process.cwd(), as jcode's own current_dir does; on darwin with platform win32 that is path.win32.resolve(cwd, rel).
+  assert.equal(jcodeHome({ USERPROFILE: 'C:\\Users\\me', JCODE_HOME: 'D:\\jh' }, 'win32'), 'D:\\jh');
+  assert.equal(jcodeHome({ USERPROFILE: 'C:\\Users\\me', JCODE_HOME: 'rel' }, 'win32'), path.win32.resolve(process.cwd(), 'rel'));
 });
 
 test('the todo result: the JSON array before Plan/Goals; cancelled items dropped, synonyms mapped', () => {

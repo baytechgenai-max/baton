@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -205,6 +205,35 @@ test('Janus custom session folder ($JANUS_CODING_AGENT_SESSION_DIR / sessionDir)
   const e = { ...env, JANUS_CODING_AGENT_SESSION_DIR: custom };
   assert.deepEqual((await findJanusSessions(repo, e)).map((s) => s.file), [mine]);
   assert.deepEqual(await janusSessionFile(mine, e), { id: PI_ID, cwd: repo });
+});
+
+test('Janus edges: an empty or junk session file is skipped, a header-only file reads as an empty record, a missing home lists nothing, a symlinked checkout finds the same sessions, junk settings are ignored, win32 forms', async () => {
+  const { env, h, repo, agent } = await home('edges');
+  const dir = path.join(agent, 'sessions', janusFolderName(repo));
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, '2026-12-23T00-00-00_empty.jsonl'), '');
+  await writeFile(path.join(dir, '2026-12-23T00-00-01_junk.jsonl'), 'not json\n');
+  const header = path.join(dir, '2026-12-23T00-00-02_header.jsonl');
+  await writeFile(header, JSON.stringify({ type: 'session', version: 3, id: 'jan-hdr', timestamp: '2026-12-23T00:00:00Z', cwd: repo }) + '\n');
+  await writeFile(path.join(agent, 'settings.json'), 'not json');
+  const found = (await findSessions(repo, env)).filter((s) => s.agent === 'janus');
+  assert.deepEqual(found.map((s) => [s.id, s.file, s.cwd]), [['jan-hdr', header, repo]]);
+  const rec = await readSession(found[0]!, env);
+  assert.equal(rec.agent, 'janus');
+  assert.equal(rec.cwd, repo);
+  assert.deepEqual(rec.prompts, []);
+
+  const link = path.join(h, 'app-link');
+  await symlink(repo, link);
+  assert.deepEqual((await findSessions(link, env)).filter((s) => s.agent === 'janus').map((s) => s.id), ['jan-hdr']);
+
+  const none = path.join(h, 'none');
+  assert.deepEqual((await findSessions(repo, { ...env, HOME: none, USERPROFILE: none, BATON_JANUS_DIR: path.join(none, 'janus'), JANUS_HOME: undefined, ANUS_HOME: undefined })).filter((s) => s.agent === 'janus'), []);
+
+  // win32 path forms: relative homes and agent dirs resolve from the cwd given, with path.win32.
+  assert.equal(janusHome({ USERPROFILE: 'C:\\Users\\me', JANUS_HOME: 'rel' }, 'win32', 'C:\\w'), 'C:\\w\\rel');
+  assert.equal(janusAgentDir({ USERPROFILE: 'C:\\Users\\me', JANUS_CODING_AGENT_DIR: 'rel' }, 'win32', 'C:\\w'), 'C:\\w\\rel');
+  assert.equal(janusFolderName('C:\\Users\\me\\app', 'win32'), '--C--Users-me-app--');
 });
 
 function gitRepo(name: string): string {

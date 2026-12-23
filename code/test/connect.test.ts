@@ -2117,8 +2117,14 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['omp', []],
     ['pi', []],
     ['pi', ['--global']],
+    ['jcode', []],
+    ['jcode', ['--global']],
     ['janus', []],
     ['janus', ['--global']],
+    ['reasonix', []],
+    ['reasonix', ['--global']],
+    ['qoder', []],
+    ['qoder', ['--global']],
     ['dsh', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // Goose's config.yaml must exist (its own first run makes it): a minimal one, as `goose configure` leaves it.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -184,6 +184,42 @@ test('finding Codebuff chats: by the basename of the checkout and of folders ins
   // None here: the message says where Codebuff's chats are read from.
   const none = await home('find-none');
   await assert.rejects(pickSession(await findSessions(none.repo, none.env), 'codebuff', none.repo), /No Codebuff session found for app\..*~\/\.config\/manicode\/projects\/<folder>\/chats \(Codebuff, FREEBUFF_CONFIG_DIR\).*FREEBUFF_CONFIG_DIR \/ BATON_CODEBUFF_DIR/);
+});
+
+test('Codebuff edges: an empty or unreadable chat is skipped, a missing store lists nothing, a symlinked checkout finds the same chats, junk run-state falls back to the checkout, win32 forms', async () => {
+  const { env, h, repo, store } = await home('edges');
+  const e = { ...env, BATON_CODEBUFF_DIR: store };
+  const chat = await writeCodebuffChat(store, repo, CODEBUFF_ID, codebuffShortStory());
+  await writeFile(path.join(path.dirname(chat), 'run-state.json'), 'not json');
+  const chats = path.join(store, 'projects', path.basename(repo), 'chats');
+  const empty = path.join(chats, '2026-12-23T00-00-00.000Z');
+  await mkdir(empty, { recursive: true });
+  await writeFile(path.join(empty, 'chat-messages.json'), '[]');
+  const found = (await findSessions(repo, e)).filter((s) => s.agent === 'codebuff');
+  assert.deepEqual(found.map((s) => [s.id, s.cwd]), [[CODEBUFF_ID, repo]]);
+  assert.equal((await readSession(found[0]!, e)).cwd, repo, 'junk run-state.json falls back to the checkout');
+
+  const link = path.join(h, 'app-link');
+  await symlink(repo, link);
+  assert.deepEqual((await findSessions(link, e)).filter((s) => s.agent === 'codebuff').map((s) => s.id), [CODEBUFF_ID]);
+
+  assert.deepEqual((await findSessions(repo, { ...e, BATON_CODEBUFF_DIR: path.join(h, 'none') })).filter((s) => s.agent === 'codebuff'), []);
+
+  // An unreadable chat-messages.json is skipped (on a platform where mode 000 denies the owner's read).
+  if (process.platform !== 'win32') {
+    const badDir = path.join(chats, 'unreadable');
+    await mkdir(badDir, { recursive: true });
+    const bad = path.join(badDir, 'chat-messages.json');
+    await writeFile(bad, JSON.stringify([{ id: 'm1', variant: 'user', content: 'x' }]));
+    await chmod(bad, 0o000);
+    try {
+      assert.deepEqual((await findSessions(repo, e)).filter((s) => s.agent === 'codebuff').map((s) => s.id), [CODEBUFF_ID]);
+    } finally {
+      await chmod(bad, 0o600);
+    }
+  }
+
+  assert.equal(codebuffConfigDir({ USERPROFILE: 'C:\\Users\\me' }, 'win32'), path.win32.join('C:\\Users\\me', '.config', 'manicode'));
 });
 
 test('the structured tool value behind a block: outputRaw, a JSON output (the person\'s own terminal run), or the YAML of a no-output result; plain output has none', () => {
