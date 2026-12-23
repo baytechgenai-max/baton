@@ -546,7 +546,8 @@ async function checkHandoffs(repo: string): Promise<DoctorCheck> {
     }
     return { name, state: 'warn', detail: `Not inside a git repository (${repo}); no .git/baton handoffs to check.`, fix: 'Run `baton doctor` from inside your repository, or pass --repo DIR.' };
   }
-  const rel = path.relative(repo, dir) || '.';
+  // Shown with forward slashes on every platform (Windows path.relative gives backslashes).
+  const rel = (path.relative(repo, dir) || '.').split(path.sep).join('/');
   let names: string[];
   try {
     names = await readdir(dir);
