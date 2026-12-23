@@ -298,6 +298,24 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   `.baton/handoff.md`). `baton mcp-config --client droid [--write|--remove]` edits the project's `.factory/mcp.json`
   or, with `--global`, `<factory home>/mcp.json` (JSONC: comments and trailing commas kept, other settings and entry
   keys kept). Factory Droid CLI draws no MCP Apps views.
+- Devin CLI, both ways: `baton handoff --from-session` also reads Devin CLI's sessions (Cognition's terminal agent, npm
+  `devin` 3000.18.2, the successor of Windsurf's Cascade CLI; its binary's strings, docs and a scratch-home `devin acp`
+  session were read, not installed or run). The store is `<data>/cli` (`~/.local/share/devin/cli` on macOS and Linux,
+  `$XDG_DATA_HOME/devin/cli`, `%LOCALAPPDATA%\devin\cli` on Windows; `$DEVIN_SESSIONS_DIR` replaces the data folder,
+  `BATON_DEVIN_DIR` in Baton): the folder store's `sessions/<id>/meta.json` + `log.jsonl` (nodes of `ChatMessageInner`
+  messages; `session_store: "files"` or `$DEVIN_SESSION_STORE=files`), or the SQLite store `sessions.db` (its `sessions`
+  and `message_nodes` rows; the default in 3000.18.2). Only user messages with `metadata.is_user_input === true` are
+  prompts; compaction copies (same `message_id`) are read once. `edit` / `write` / `multi_edit` / `notebook_edit` and
+  `apply_patch` give the files; `exec` / `shell_command` runs with their exit code (the result's
+  `chisel/terminal_output.exit_code` or its `Exit code: N` line); `todo_write` and `update_plan` the plan;
+  `ask_user_question` and last-message questions the open questions. Reasoning, tool output, file bodies and injected
+  context are never read. Published as `<user>/devin`. `baton resume --agent devin` (or `--to devin`) writes the brief to
+  `.devin/rules/baton-handoff.md` with frontmatter `trigger: always_on` (read with `AGENTS.md`; `.baton/handoff.md` when
+  you have your own), kept out of git. `baton mcp-config --client devin [--write|--remove]` edits the project's
+  `.devin/mcp_config.local.json` (gitignored; the default scope of `devin mcp add`; `"mcpServers"` `{ command, args }` or
+  `{ url, headers }`, JSONC comments and trailing commas kept, other entry keys kept) or, with `--global`,
+  `~/.config/devin/mcp_config.json` ($XDG_CONFIG_HOME/devin; %APPDATA%\devin on Windows). Devin CLI draws no MCP Apps
+  views.
 - Janus, both ways: `baton handoff --from-session` also reads Janus's sessions. Janus (janus-sh/Janus v0.3.2, commit
   acf2763, MIT; source read, Janus not run) runs the pi engine (`@earendil-works/pi-coding-agent` 1.6.1) with a front
   package naming it `janus` with config folder `.janus`, so its session files are pi's JSONL under Janus's own agent dir:
