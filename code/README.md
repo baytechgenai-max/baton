@@ -73,6 +73,7 @@ baton import FILE.baton.json
 baton brief --from-bundle FILE.baton.json --agent TARGET [--prompts] [--write]
                          # build the brief from a bundle alone (no session store, no hub) and print it as TARGET reads it
 baton diff <A> <B> [--json]  # compare two agent sessions: prompts only in one and shared, files added / removed / with another status, commands only in one, plan steps added / removed / changed (A and B: an id, an id prefix, a path, an agent name or latest)
+baton search <query> [--agent A] [--limit N] [--json]  # search this folder's sessions across agents: prompts, file paths and commands (case-insensitive; most matches then newest; masked as in the brief)
 baton init | join | whoami | mcp-config
 baton push <file> | pull <name|id> | ls [search] | history <name>
 baton inbox [--wait 30] | ack <id> [note] | share <id> | rm <id> | watch

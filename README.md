@@ -11,7 +11,7 @@ baton handoff --from-session     # where Claude Code stopped: shows the brief, k
 baton resume                     # Codex, in the same folder or a worktree: the brief, as AGENTS.md
 ```
 
-The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below).
+The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below).
 
 The quickest way to try it needs only Node.js 20+ and git, no clone (nothing is on npm yet): npx installs Baton from this repository and builds it once, about 15 seconds the first time, then each command starts in about 2 seconds. In the folder Claude Code worked in:
 
@@ -205,6 +205,21 @@ baton diff <A> <B> --json         # { a, b, prompts, files, commands, plan } for
 It is the brief's own material, side by side: the prompts only in A, only in B and shared; the files each session changed — added, removed, or the same path with a different status (created, edited, deleted, written by a command); the shell commands only one ran, with the shared ones; and the plan or todo list with steps added, removed or at a different status. A heading per side opens it, aligned sections follow, and a summary line ("prompts 1 shared, 1 only in A, 1 only in B; files …") closes it. The same session twice says "No differences."
 
 Nothing leaves the machine: both sessions are already here. The output carries only what the brief carries — prompts, plan, files and commands, never reasoning, tool output or file contents — masked and capped the same way (`--prompts` is not needed because nothing is published).
+
+## Search your sessions
+
+`baton search` looks through the agent sessions of this folder — every agent Baton reads, the same sessions `baton handoff --from-session` and `baton diff` see — and prints what matches:
+
+```bash
+baton search health                        # prompts, file paths and commands that mention health
+baton search "retry test" --agent codex    # only Codex sessions
+baton search port --limit 5                # the 5 best results
+baton search health --json                 # { query, total, sessions, results, masked, truncated } for scripts
+```
+
+It searches only the fields a brief exposes: the user's prompts, the files the session changed inside the repository (paths relative to it), and the shell command lines it ran. Reasoning, tool output and file contents are never read. Each result is one matching item — the session id, the agent, the session's time, its kind (`prompt`, `file` or `command`), a one-line snippet around the match and how many times the query appears in it — and results are ranked by match count, then the newest session. Matching is case-insensitive, Unicode included. `--agent` takes an agent id (`claude-code`, `codex`, …) or its label (`Claude Code`); `--repo DIR` searches another folder; `--limit N` caps the results (default 20) while `total` keeps the full count. When nothing matches it says so (`No matches for "…" in N sessions.`).
+
+Every string is masked and capped as in the brief before it is matched or printed, so secrets and home directories cannot be found through the search and a snippet shows them masked. Nothing leaves the machine.
 
 ## Connect your agent
 
@@ -420,6 +435,10 @@ baton diff <A> <B>         compare two agent sessions (an id, an id prefix, a tr
                            name or latest, across agents like --from-session): prompts only in one and
                            shared, files added / removed / with another status, commands only in one,
                            plan steps added / removed / changed  [--repo DIR] [--json]
+baton search <query>       search this folder's agent sessions (across every agent Baton reads) for prompts,
+                           file paths and shell commands: case-insensitive, most matches then newest first,
+                           masked as in the brief; never reasoning, tool output or file contents
+                           [--agent A] [--repo DIR] [--limit N] [--json]
 baton send [name|id]       move a handoff kept in the repository to the hub once one is set up: same sender,
                            addressee (or --to WHO) and brief; recorded in the repository as sent
 baton export <session-id|latest|AGENT> --out FILE.baton.json

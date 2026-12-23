@@ -17,6 +17,8 @@ export { BUNDLE_FORMAT, BUNDLE_LIMITS, BUNDLE_VERSION, bundleChecksum, bundleSum
 export type { BundleRecord, BundleSummary, HandoffBundle } from './bundle.js';
 export { DIFF_LIMITS, buildDiff, renderDiff } from './diff.js';
 export type { DiffChangedFile, DiffChangedStep, DiffFile, DiffOptions, DiffSide, DiffStep, SessionDiff } from './diff.js';
+export { SEARCH_LIMITS, renderSearch, searchAgent, searchSessions } from './search.js';
+export type { SearchHit, SearchKind, SearchOptions, SearchResult, SearchSession } from './search.js';
 export { maskSecrets } from './mask.js';
 export { ClaudeSession, CodexSession, findSessions, parseSession, pickSession, readSession } from './session.js';
 export type { SessionAgent, SessionFile, SessionRecord } from './session.js';

@@ -14,6 +14,8 @@ import { createInterface } from 'node:readline/promises';
 import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, REASONIX_CONTEXT, REASONIX_FALLBACK, QODER_RULES, QODER_FALLBACK, QODERCN_RULES, QODERCN_FALLBACK, DROID_CONTEXT, DROID_FALLBACK, DEVIN_RULES, DEVIN_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_HANDOFF, BRIEF_FORMATS, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_CONTEXT, GOOSE_FALLBACK, GOOSE_HINTS, OPENCODE_CONTEXT, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, buildBrief, formatBrief, formatFor, knownAgent, parseBrief, renderBriefSection, sessionSpan } from './brief.js';
 import type { BriefFormat } from './brief.js';
 import { buildDiff, renderDiff } from './diff.js';
+import { renderSearch, searchAgent, searchSessions } from './search.js';
+import type { SearchSession } from './search.js';
 import { briefNextStep, captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary, writeAiderHandoff, writeClineRules, writeCopilotInstructions, writeCursorRule, writeGeminiContext, writeGooseHints, writeCrushContext, writeForgeContext, writeOmpContext, writeKimiContext, writeAmazonQRules, writeCodebuffContext, writeCodewhaleContext, writeFreehandContext, writeVibeContext, writeDeepCodeContext, writeOpenHandsContext, writePiContext, writeJcodeContext, writeJanusContext, writeReasonixContext, writeQoderContext, writeQoderCNContext, writeDroidContext, writeDevinContext, writeOpenCodeInstructions, writeQwenContext, writeRooRules, writeZedRules, writeContinueRules } from './handoff.js';
 import type { CodeState } from './handoff.js';
 import { AGENT_LABEL, findSessions, pickSession, readSession } from './session.js';
@@ -219,6 +221,10 @@ const HELP = [
   '                         only in one, how the plan differs; A and B are an id, an id prefix, a',
   '                         transcript path, an agent name or latest, across agents like --from-session',
   '                         [--repo DIR] [--json]',
+  '  search <query>         search this folder\'s agent sessions (across every agent Baton reads) for',
+  '                         prompts, file paths and shell commands: case-insensitive, most matches',
+  '                         then newest first, masked as in the brief; never reasoning, tool output',
+  '                         or file contents [--agent A] [--repo DIR] [--limit N] [--json]',
   '  send [name|id]         send a handoff kept in this repository to the hub, once one is set up (a teammate',
   '                         joined): same sender, addressee and brief; recorded here as sent. No name: the',
   '                         newest waiting one. [--to WHO] to address someone else [--repo DIR] [--version N]',
@@ -896,6 +902,7 @@ const { values, positionals } = parseArgs({
     'no-prompt': { type: 'boolean' },
     yes: { type: 'boolean', short: 'y' },
     list: { type: 'boolean' },
+    limit: { type: 'string' },
     format: { type: 'string' },
     json: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' },
@@ -1370,6 +1377,36 @@ async function main(): Promise<void> {
       const [ra, rb] = [await readSession(sa), await readSession(sb)];
       const diff = buildDiff(ra, rb, { aRoot: [sa.cwd ?? repo, repo], bRoot: [sb.cwd ?? repo, repo] });
       show(diff, renderDiff(diff));
+      return;
+    }
+
+    case 'search': {
+      // Every session of this folder, across every agent Baton reads (found as `handoff --from-session`
+      // finds them); only the brief's own fields are searched: prompts, file paths and commands.
+      const repo = path.resolve(values.repo ?? '.');
+      const query = rest.join(' ').trim();
+      if (!query) throw new Error('What to search for: baton search <query> [--agent A] [--repo DIR] [--limit N] [--json]');
+      const agent = values.agent === undefined ? undefined : searchAgent(values.agent);
+      let limit: number | undefined;
+      if (values.limit !== undefined) {
+        if (!/^\d+$/.test(values.limit) || Number(values.limit) < 1) throw new Error('--limit must be a positive whole number.');
+        limit = Number(values.limit);
+      }
+      const sessions = await findSessions(repo);
+      for (const [name, why] of Object.entries(sessions.unreadableBy ?? {})) if (agent === undefined || name === agent) console.error(`warning: ${why}`);
+      if (agent === undefined && sessions.unreadable) console.error(`warning: ${sessions.unreadable}`);
+      const inputs: SearchSession[] = [];
+      for (const s of sessions) {
+        if (agent && s.agent !== agent) continue;
+        try {
+          const record = await readSession(s);
+          inputs.push({ record, root: [s.cwd ?? repo, repo], modified: s.modified });
+        } catch (err) {
+          console.error(`warning: could not read ${AGENT_LABEL[s.agent]} session ${s.id.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      const result = searchSessions(inputs, query, { agent, limit });
+      show(result, renderSearch(result));
       return;
     }
 
