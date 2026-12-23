@@ -29,6 +29,7 @@ import type { SessionAgent, SessionRecord } from './session.js';
 import { bundleSummary, bundleToRecord, importBundle, listBundles, makeBundle, pickBundle, readBundleFile, serializeBundle } from './bundle.js';
 import type { HandoffBundle } from './bundle.js';
 import { renderVerify, verifyBundleFile } from './verify.js';
+import { inspectBundles, renderBundles } from './bundles.js';
 import { renderDoctor, runDoctor } from './doctor.js';
 import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
@@ -274,6 +275,12 @@ const HELP = [
   '                         what it holds (session id, agent, title, time, files changed, commands,',
   '                         next steps, exported at). Exit code 1 on a missing or bad file, wrong',
   '                         format or checksum mismatch; [--json]: { ok, errors, summary }',
+  '  bundles [--repo DIR] [--json]',
+  '                         list the handoff bundles in this folder (*.baton.json at the top and one',
+  '                         level down, skipping node_modules and .git), newest first, with their',
+  '                         verify state: file, short session id, agent, exported at, title, ok or',
+  '                         broken with the checksum error; never imports or writes.',
+  '                         [--json: array of { file, ok, error?, session, agent, exportedAt, title }]',
   '  brief --from-bundle <FILE.baton.json> --agent <target>',
   '                         build the brief from a bundle and print it the way <target> reads it',
   '                         (AGENTS.md block for codex, CLAUDE.md for claude-code, ...); [--prompts]',
@@ -1694,6 +1701,16 @@ async function main(): Promise<void> {
         return;
       }
       console.log(renderVerify(result.summary!, { file: shortPath(resolved) }));
+      return;
+    }
+
+    case 'bundles': {
+      // Read-only: the *.baton.json files at the top of the folder and one level down (skipping
+      // node_modules and .git), each checked the way `baton verify` checks one, newest first.
+      // Never imports a bundle or writes a file.
+      const repo = path.resolve(values.repo ?? '.');
+      const report = await inspectBundles(repo);
+      show(report.bundles, renderBundles(report));
       return;
     }
 
