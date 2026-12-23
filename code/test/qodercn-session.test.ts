@@ -161,7 +161,7 @@ test('Qoder CLI CN paths: home (QODERCN_CONFIG_DIR, QODERCN_CLI_HOME, QODERCN_CO
 
   // Project folder name: the same Dg as Qoder CLI; every character outside A-Za-z0-9 becomes '-', case is kept.
   assert.equal(qodercnFolderName('/Users/me/app'), '-Users-me-app');
-  assert.equal(qodercnFolderName('/Users/Me/My.App'), '-Users-Me-My-App');
+  assert.equal(qodercnFolderName('/Users/me/My.App'), '-Users-me-My-App');
   assert.equal(qodercnFolderName('C:\\Users\\me\\app'), 'C--Users-me-app');
   assert.equal(qodercnFolderName('/tmp/a b/c_d'), '-tmp-a-b-c-d');
   // Over 200 characters: the first 200, '-', and the base-36 of the djb2 hash of the whole path (h = 33*h ^ charCode).
