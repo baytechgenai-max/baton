@@ -23,6 +23,8 @@ export { TIMELINE_LIMITS, buildTimeline, readRepoMarks, renderTimeline } from '.
 export type { HandoffState, TimelineBundleMark, TimelineEntry, TimelineHandoff, TimelineHandoffMark, TimelineInput, TimelineOptions } from './timeline.js';
 export { buildStats, formatDuration, renderStats } from './stats.js';
 export type { AgentStats, FolderStats, StatsInput, StatsOptions, StatsTotals } from './stats.js';
+export { STATUS_LIMITS, buildStatus, countExportedBundles, hasBatonConfig, hubStatus, localStatus, newestSession, renderStatus } from './status.js';
+export type { ConfigFlags, HubStatus, LocalStatus, RenderStatusOptions, StatusHub, StatusInbox, StatusInboxItem, StatusParts, StatusReport, StatusSession, StatusWhoami } from './status.js';
 export { buildReport, escapeHtml, renderReportHtml, renderReportMarkdown } from './report.js';
 export type { ReportCounts, SessionReport } from './report.js';
 export { VERIFY_LIMITS, renderVerify, verifyBundleFile, verifyBundleText } from './verify.js';

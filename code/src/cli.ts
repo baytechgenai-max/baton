@@ -19,6 +19,8 @@ import type { SearchSession } from './search.js';
 import { buildTimeline, readRepoMarks, renderTimeline } from './timeline.js';
 import type { TimelineBundleMark, TimelineHandoffMark, TimelineInput } from './timeline.js';
 import { buildStats, renderStats } from './stats.js';
+import { STATUS_LIMITS, buildStatus, hasBatonConfig, hubStatus, localStatus, renderStatus } from './status.js';
+import type { StatusInbox } from './status.js';
 import { buildReport, renderReportHtml, renderReportMarkdown } from './report.js';
 import { briefNextStep, captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary, writeAiderHandoff, writeClineRules, writeCopilotInstructions, writeCursorRule, writeGeminiContext, writeGooseHints, writeCrushContext, writeForgeContext, writeOmpContext, writeKimiContext, writeAmazonQRules, writeCodebuffContext, writeCodewhaleContext, writeFreehandContext, writeVibeContext, writeDeepCodeContext, writeOpenHandsContext, writePiContext, writeJcodeContext, writeJanusContext, writeReasonixContext, writeQoderContext, writeQoderCNContext, writeDroidContext, writeDevinContext, writeOpenCodeInstructions, writeQwenContext, writeRooRules, writeZedRules, writeContinueRules } from './handoff.js';
 import type { CodeState } from './handoff.js';
@@ -57,6 +59,11 @@ const HELP = [
   '  doctor                 check this Baton setup (read-only): the config file, the hub address (short',
   '                         timeout, http or pinned TLS), the certificate pin, the repository\'s .git/baton',
   '                         handoffs and who you are  [--repo DIR] [--json]',
+  '  status                 one screen: who you are (user, agent, machine, space), the hub and whether it',
+  '                         answers (2 s timeout; "no hub" when none is set up), handoffs waiting for you',
+  '                         (count and the newest few, on the hub or in this repository), handoffs kept in',
+  '                         the repository (.git/baton), bundles exported in this folder and the newest',
+  '                         session of this folder (agent and time); read-only [--repo DIR] [--json]',
   '  mcp-config             print the MCP client config snippet for this machine',
   '                         [--client claude-code|claude-desktop|codex|open-interpreter|cursor|vscode|gemini|opencode|copilot|cline|roo|kilo|zed|continue|goose|qwen|crush|kimi|codebuff|codewhale|freehand|forge|openhands|vibe|amazon-q|deepcode|mimocode|omp|pi|jcode|janus|reasonix|qoder|qodercn|droid|devin|dsh]',
   '                         [--agent NAME]',
@@ -1813,6 +1820,41 @@ async function main(): Promise<void> {
       });
       show(report, renderDoctor(report));
       if (!report.ok) process.exitCode = 1;
+      return;
+    }
+
+    case 'status': {
+      // One screen: where am I? Read-only: never writes, imports, publishes or acknowledges. With
+      // a hub set up it is asked in one round (the space, the inbox and the open-handoff listing),
+      // each request cut off after 2 s; when there is no hub or it does not answer, the handoffs
+      // waiting are the repository's. The folder is read while the hub is asked, so a slow hub
+      // does not add to the local work.
+      const repo = path.resolve(values.repo ?? '.');
+      const c = await client();
+      const cfg = c.cfg;
+      const localP = localStatus(repo);
+      const configuredP = hubConfigured({ hub: values.hub, token: values.token });
+      const noConfigP = hasBatonConfig({ hub: values.hub, token: values.token, user: values.user, agent: values.agent, machine: values.machine, pin: values.pin });
+      let hub: { address: string | null; reachable: boolean } = { address: null, reachable: false };
+      let space: string | null = null;
+      let hubInbox: StatusInbox | null = null;
+      if (await configuredP) {
+        hub = { address: cfg.hub, reachable: false };
+        const probed = await hubStatus(c, STATUS_LIMITS.hubTimeoutMs);
+        hub.reachable = probed.reachable;
+        space = probed.space;
+        hubInbox = probed.inbox;
+      }
+      const [local, noConfig] = await Promise.all([localP, noConfigP.then((has) => !has)]);
+      const report = buildStatus({
+        whoami: { user: cfg.user, agent: cfg.agent, machine: cfg.machine, space },
+        hub,
+        inbox: hubInbox ?? local.repoInbox,
+        repoHandoffs: local.repoHandoffs,
+        bundles: local.bundles,
+        latestSession: local.latestSession,
+      });
+      show(report, renderStatus(report, { inboxFrom: hubInbox ? 'hub' : 'repository', noConfig }));
       return;
     }
 
