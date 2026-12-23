@@ -105,6 +105,8 @@ function homeEnv(home: string, user: string): Record<string, string> {
     BATON_REASONIX_DIR: path.join(home, 'reasonix-home'),
     // Qoder CLI's home (sessions, settings.json): never the real ~/.qoder.
     BATON_QODER_DIR: path.join(home, 'qoder-home'),
+    // Qoder CLI CN's home (sessions, settings.json): never the real ~/.qoder-cn.
+    BATON_QODERCN_DIR: path.join(home, 'qodercn-home'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: user,
     GIT_AUTHOR_EMAIL: `${user}@example.invalid`,

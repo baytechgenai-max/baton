@@ -130,7 +130,7 @@ test('join says what is already waiting and the command that picks each up', asy
   assert.match(joined.stdout, /handoff\/feat\/x v1 from alice\/cli@a1 to carol: "continue feat\/x"/);
   assert.match(joined.stdout, /run {2}baton resume handoff\/feat\/x/);
   assert.match(joined.stdout, /baton pull docs\/review\.md {4}then {2}baton ack art_/);
-  assert.match(joined.stdout, /Connect your agent to this space: {2}baton mcp-config --client claude-code --write {3}\(or claude-desktop, codex, open-interpreter, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazon-q, deepcode, mimocode, omp, pi, jcode, janus, reasonix, qoder, dsh\)/);
+  assert.match(joined.stdout, /Connect your agent to this space: {2}baton mcp-config --client claude-code --write {3}\(or claude-desktop, codex, open-interpreter, cursor, vscode, gemini, opencode, copilot, cline, roo, kilo, zed, continue, goose, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazon-q, deepcode, mimocode, omp, pi, jcode, janus, reasonix, qoder, qodercn, dsh\)/);
   // The same, for scripts.
   const json = JSON.parse((await baton('carol2.json', ['join', invite, '--user', 'carol', '--json'])).stdout);
   assert.equal(json.inbox.total, 3);
@@ -279,9 +279,9 @@ test('helpful errors and config snippet', async () => {
   assert.equal(help.code, 0);
   assert.ok(help.stdout.includes('Usage: baton <command>'));
   const formatLine = help.stdout.split('\n').find((l) => l.includes('[--format ')) ?? '';
-  assert.ok(formatLine.includes('janus') && formatLine.includes('reasonix') && formatLine.includes('qoder') && !formatLine.includes('dsh'), formatLine);
+  assert.ok(formatLine.includes('janus') && formatLine.includes('reasonix') && formatLine.includes('qoder') && formatLine.includes('qodercn') && !formatLine.includes('dsh'), formatLine);
   assert.equal(badFormat.code, 1);
-  assert.match(badFormat.stderr, /--format must be .*janus, reasonix or qoder\./);
+  assert.match(badFormat.stderr, /--format must be .*janus, reasonix, qoder or qodercn\./);
   assert.ok(!badFormat.stderr.includes('dsh'), badFormat.stderr);
 
   const parsed = JSON.parse(snippet.stdout);

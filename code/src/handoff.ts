@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, REASONIX_CONTEXT, REASONIX_FALLBACK, QODER_RULES, QODER_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, REASONIX_CONTEXT, REASONIX_FALLBACK, QODER_RULES, QODER_FALLBACK, QODERCN_RULES, QODERCN_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 import { freehandHomeDir } from './freehand-session.js';
 
@@ -342,11 +342,13 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * `internal/base/secrets/redact.go` `AgentChildEnv`), so it names Reasonix and nothing else.
  * Qoder CLI puts `QODER_CLI=1` in the environment of every shell it starts (`beforeSanitization` in
  * `@qoder-ai/qodercli` 1.2.3) and of every MCP server it launches, so it names Qoder CLI and nothing else.
+ * Qoder CLI CN, the Chinese build of the same CLI (`@qodercn-ai/qoderclicn` 1.2.3), puts `QODERCN_CLI=1` there
+ * (`beforeSanitization`, `BRAND_CLI_IDENTIFICATION_ENV_VAR: "QODERCN_CLI"`), so it names Qoder CLI CN and nothing else.
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
-export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode' | 'janus' | 'reasonix' | 'qoder' | undefined {
-  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode' | 'janus' | 'reasonix' | 'qoder')[] = [];
+export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode' | 'janus' | 'reasonix' | 'qoder' | 'qodercn' | undefined {
+  const found: ('claude-code' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'roo' | 'kilo' | 'qwen' | 'crush' | 'codewhale' | 'freehand' | 'mimocode' | 'pi' | 'jcode' | 'janus' | 'reasonix' | 'qoder' | 'qodercn')[] = [];
   if (env.CLAUDECODE === '1') found.push('claude-code');
   if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED) found.push('codex');
   if (env.GEMINI_CLI === '1') found.push('gemini');
@@ -367,6 +369,7 @@ export function callingAgent(env: NodeJS.ProcessEnv = process.env): 'claude-code
   if (env.JCODE_SESSION_ID) found.push('jcode');
   if (env.REASONIX_AGENT_CHILD === '1') found.push('reasonix');
   if (env.QODER_CLI === '1') found.push('qoder');
+  if (env.QODERCN_CLI === '1') found.push('qodercn');
   return found.length === 1 ? found[0] : undefined;
 }
 
@@ -425,6 +428,13 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // workspace (@qoder-ai/qodercli 1.2.3, docs.qoder.com/cli/memory); a running session keeps the context it began with.
     if (callingAgent(env) === 'qoder') return `The brief is in Qoder CLI's project rules now (${QODER_RULES}, or the file named above): Qoder CLI reads .qoder/rules when a session starts, so read the file now or start a new session in this folder.`;
     return `Next: start a new Qoder CLI session (qoder) at the top of this repository and trust the folder when it asks (Qoder CLI reads .qoder/rules and AGENTS.md only in a trusted workspace): when the line above says ${QODER_RULES}, the session has the brief. Otherwise tell Qoder CLI "read ${QODER_FALLBACK}" in your first message. Delete the file once the work is picked up.`;
+  }
+  if (format === 'qodercn') {
+    // Qoder CLI CN (the Chinese build, @qodercn-ai/qoderclicn 1.2.3) loads the same project rules (.qoder/rules/**/*.md)
+    // and AGENTS.md when a session starts, in a trusted workspace; its home is ~/.qoder-cn. A running session keeps
+    // the context it began with.
+    if (callingAgent(env) === 'qodercn') return `The brief is in Qoder CLI CN's project rules now (${QODERCN_RULES}, or the file named above): Qoder CLI CN reads .qoder/rules when a session starts, so read the file now or start a new session in this folder.`;
+    return `Next: start a new Qoder CLI CN session (qoderclicn) at the top of this repository and trust the folder when it asks (Qoder CLI CN reads .qoder/rules and AGENTS.md only in a trusted workspace): when the line above says ${QODERCN_RULES}, the session has the brief. Otherwise tell Qoder CLI CN "read ${QODERCN_FALLBACK}" in your first message. Delete the file once the work is picked up.`;
   }
   if (format === 'codebuff') {
     // Codebuff reads the root AGENTS.md (or CLAUDE.md) into the system prompt when a chat starts; a chat resumed from
@@ -1996,10 +2006,27 @@ export interface QoderContextResult {
  * brief is printed).
  */
 export async function writeQoderContext(repoDir: string, text: string): Promise<QoderContextResult> {
+  return writeQoderRules(repoDir, text, 'Qoder CLI', QODER_RULES, QODER_FALLBACK);
+}
+
+/**
+ * Write the brief, in the Qoder CLI CN format, where Qoder CLI CN reads project rules, and keep it out of git.
+ * Qoder CLI CN (`@qodercn-ai/qoderclicn` 1.2.3) is the Chinese build of Qoder CLI: it loads the same
+ * `<project>/.qoder/rules/**\/*.md` (its `BRAND_PROJECT_CONFIG_DIR_NAME` is `.qoder`) and `AGENTS.md`,
+ * `AGENTS.local.md` and `AGENTS.override.md` when a session starts in a trusted workspace, and keeps its user
+ * configuration in `~/.qoder-cn`. The same rules as {@link writeQoderContext} apply: no rule of the person's, no
+ * symlinked `.qoder` or `.qoder/rules`, nothing git tracks; otherwise {@link QODERCN_FALLBACK}.
+ */
+export async function writeQoderCNContext(repoDir: string, text: string): Promise<QoderContextResult> {
+  return writeQoderRules(repoDir, text, 'Qoder CLI CN', QODERCN_RULES, QODERCN_FALLBACK);
+}
+
+/** The brief file of Qoder CLI and Qoder CLI CN (both read `.qoder/rules/`), for the agent named by `label`. */
+async function writeQoderRules(repoDir: string, text: string, label: string, rules: string, fallbackPath: string): Promise<QoderContextResult> {
   const repo = await topOf(repoDir);
   const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
-  const why = 'The handoff brief `baton resume` writes for Qoder CLI (never committed)';
+  const why = `The handoff brief \`baton resume\` writes for ${label} (never committed)`;
   const names = await readdir(repo).catch(() => [] as string[]);
   // AGENTS.md in any letter case: on a case-insensitive disk Qoder CLI reads any of them.
   const top = names.find((n) => n.toLowerCase() === 'agents.md');
@@ -2013,7 +2040,7 @@ export async function writeQoderContext(repoDir: string, text: string): Promise<
   const rulesLink = await lstat(rulesPath).then((st) => st.isSymbolicLink()).catch(() => false);
   const entries = ruleDirLink || rulesLink ? [] : await readdir(rulesPath).catch(() => [] as string[]);
   const existing = entries.find((n) => n.toLowerCase() === 'baton-handoff.md');
-  let free = !ruleDirLink && !rulesLink && !(await tracked(repo, QODER_RULES));
+  let free = !ruleDirLink && !rulesLink && !(await tracked(repo, rules));
   if (existing) {
     const existingText = await readFile(path.join(rulesPath, existing), 'utf8').catch(() => undefined);
     if ((existingText !== undefined && !ours(existingText)) || (await tracked(repo, `${ruleDir ?? '.qoder'}/rules/${existing}`))) free = false;
@@ -2026,14 +2053,14 @@ export async function writeQoderContext(repoDir: string, text: string): Promise<
     await writeFile(file, body);
     return { file, via: 'rules', excluded: await excludeFromGit(repo, rel, why), beside };
   }
-  const fallback = await readFile(path.join(repo, ...QODER_FALLBACK.split('/')), 'utf8').catch(() => undefined);
-  if ((fallback === undefined || ours(fallback)) && !(await tracked(repo, QODER_FALLBACK))) {
-    const file = path.join(repo, ...QODER_FALLBACK.split('/'));
+  const fallback = await readFile(path.join(repo, ...fallbackPath.split('/')), 'utf8').catch(() => undefined);
+  if ((fallback === undefined || ours(fallback)) && !(await tracked(repo, fallbackPath))) {
+    const file = path.join(repo, ...fallbackPath.split('/'));
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, body);
-    return { file, via: 'file', excluded: await excludeFromGit(repo, QODER_FALLBACK, why), beside };
+    return { file, via: 'file', excluded: await excludeFromGit(repo, fallbackPath, why), beside };
   }
-  throw new Error(`This repository has a ${QODER_RULES} that Baton did not write (or git tracks it) and a ${QODER_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
+  throw new Error(`This repository has a ${rules} that Baton did not write (or git tracks it) and a ${fallbackPath} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface AiderHandoffResult {
