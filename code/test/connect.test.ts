@@ -253,6 +253,12 @@ function fixture(client: Client, stale: boolean): { text: string; keep: string[]
         text: `{\n  // kept: a comment at the top\n  "settings": { "model": "claude-sonnet-4-5", },\n  "mcpServers": {\n    "other": { "command": "other-server", "args": ["--flag"], "timeout": 30, },\n${stale ? `    "baton": { "command": "node", "args": [${old}] },\n` : ''}  },\n}\n`,
         keep: ['  // kept: a comment at the top\n', '  "settings": { "model": "claude-sonnet-4-5", },', '    "other": { "command": "other-server", "args": ["--flag"], "timeout": 30, },'],
       };
+    case 'devin':
+      // Devin CLI's mcp_config.local.json is JSONC (comments and trailing commas allowed and kept): other settings, a comment at the top, a trailing comma and a stdio entry with its user's keys beside baton.
+      return {
+        text: `{\n  // kept: a comment at the top\n  "settings": { "theme": "dark", },\n  "mcpServers": {\n    "other": { "command": "other-server", "args": ["--flag"], "disabled": true, },\n${stale ? `    "baton": { "command": "node", "args": [${old}] },\n` : ''}  },\n}\n`,
+        keep: ['  // kept: a comment at the top\n', '  "settings": { "theme": "dark", },', '    "other": { "command": "other-server", "args": ["--flag"], "disabled": true, },'],
+      };
     case 'jcode':
       // jcode's mcp.json is plain JSON (McpConfig::load_for_dir): another server with env beside baton.
       return {
@@ -662,6 +668,8 @@ test('the entries: the printed server and agent; an absolute Node for the deskto
   assert.deepEqual(entryFor('omp', input), { type: 'stdio', command: 'node', args });
   // Factory Droid CLI: { command, args } (type omitted is stdio) under "mcpServers"; a terminal agent, so `node`.
   assert.deepEqual(entryFor('droid', input), { command: 'node', args });
+  // Devin CLI: { command, args } (stdio by default) under "mcpServers"; a terminal agent, so `node`.
+  assert.deepEqual(entryFor('devin', input), { command: 'node', args });
   // pi: { command, args } as `pi mcp add` writes them; a terminal agent, so `node`.
   assert.deepEqual(entryFor('pi', input), { command: 'node', args });
   // jcode: { command, args }, plain JSON under "mcpServers" (type defaults to stdio); a terminal agent, so `node`.
@@ -2140,6 +2148,8 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['qodercn', ['--global']],
     ['droid', []],
     ['droid', ['--global']],
+    ['devin', []],
+    ['devin', ['--global']],
     ['dsh', []],
   ].filter(([client]) => client !== 'claude-desktop' || ['darwin', 'win32', 'linux'].includes(process.platform)) as [Client, string[]][];
   // Goose's config.yaml must exist (its own first run makes it): a minimal one, as `goose configure` leaves it.

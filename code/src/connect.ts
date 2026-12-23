@@ -390,6 +390,18 @@
  *   answer in text and the gallery is a link. The agent label is `droid`, the name a handoff `--to droid` is addressed
  *   to (and `<user>/droid` in the roster).
  *
+ * - Devin CLI (Cognition's terminal coding agent, `devin`, npm `devin` 3000.18.2; "Devin for Terminal", the Devin Local
+ *   agent that carries over Windsurf/Cascade's controls; docs.devin.ai/cli, MCP Configuration), as read in its
+ *   published package, its binary's strings and its docs, and tried in a scratch home; no account was used. Its user
+ *   MCP file is `~/.config/devin/mcp_config.json` (`%APPDATA%\devin\mcp_config.json` on Windows; `$XDG_CONFIG_HOME`
+ *   moves it on macOS and Linux). Its project files are `.devin/mcp_config.local.json` (gitignored; the default scope of
+ *   `devin mcp add`) and `.devin/mcp_config.json` (shared); Baton writes the local one, and a shared server of the same
+ *   name is loaded instead. Top-level `mcpServers`, entries `{ command, args, env?, disabled? }` for stdio or `{ url,
+ *   transport?, headers?, oauthClientId?, oauthClientSecret?, oauthResource?, oauthScopes?, disabled?, disabledTools? }`
+ *   for HTTP; JSONC (comments and trailing commas allowed), other settings and entry keys kept. Devin CLI draws no MCP
+ *   Apps views (its terminal answers in text): the tools answer in text and the gallery is a link. The agent label is
+ *   `devin`, the name a handoff `--to devin` is addressed to (and `<user>/devin` in the roster).
+ *
  * - Amazon Q Developer CLI (AWS's terminal agent, `q`, github.com/aws/amazon-q-developer-cli), as read at tag v1.19.7
  *   (cf39ab6); Amazon Q was not run here. Its global MCP file: `~/.aws/amazonq/mcp.json` (`crates/chat-cli/src/util/paths.rs`
  *   `global::MCP_CONFIG`, `src/cli/mcp.rs` default scope); a project `.amazonq/mcp.json`
@@ -455,7 +467,7 @@ import { planVibeConfig, removeVibeConfig, VibeTomlError } from './vibe-toml.js'
 import { DshYamlError, planDshPatch, removeDshPatch } from './dsh-yaml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp', 'pi', 'jcode', 'janus', 'reasonix', 'qoder', 'qodercn', 'droid', 'dsh'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp', 'pi', 'jcode', 'janus', 'reasonix', 'qoder', 'qodercn', 'droid', 'devin', 'dsh'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -494,9 +506,10 @@ export const CLIENT_NAMES: Record<Client, string> = {
   qoder: 'Qoder CLI',
   qodercn: 'Qoder CLI CN',
   droid: 'Factory Droid CLI',
+  devin: 'Devin CLI',
 };
 /** Clients with a second, user-wide file (`--global`). */
-export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue', 'mimocode', 'pi', 'jcode', 'janus', 'reasonix', 'qoder', 'qodercn', 'droid'];
+export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue', 'mimocode', 'pi', 'jcode', 'janus', 'reasonix', 'qoder', 'qodercn', 'droid', 'devin'];
 /** Desktop apps that may start a server without the shell's PATH: they get an absolute Node (OpenCode as Cursor). */
 const GUI_CLIENTS: readonly Client[] = ['claude-desktop', 'vscode', 'cursor', 'opencode', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'dsh'];
 /** Platforms Claude Desktop runs on (Linux as a beta). */
@@ -585,6 +598,8 @@ export const QODER_KEEP = ['type', 'env', 'cwd', 'url', 'headers', 'tcp', 'timeo
 export const QODERCN_KEEP = QODER_KEEP;
 /** Factory Droid CLI's entry keys that are the user's (docs.factory.com/harness/mcp: every field an entry takes besides `command` and `args`), kept on update. */
 export const DROID_KEEP = ['type', 'env', 'url', 'headers', 'oauth', 'disabled', 'enabledTools', 'disabledTools', 'timeout', 'connectTimeout'] as const;
+/** Devin CLI's entry keys that are the user's (docs.devin.ai/cli, MCP Configuration: every field an entry takes besides `command` and `args`), kept on update. */
+export const DEVIN_KEEP = ['env', 'disabled', 'url', 'transport', 'headers', 'oauthClientId', 'oauthClientSecret', 'oauthResource', 'oauthScopes', 'disabledTools', 'enabledTools'] as const;
 
 /** The file VS Code's entry goes in: its own `.vscode/mcp.json` (its docs: deprecated, removed February 2027) or the project's `.mcp.json`. */
 export type VscodeFile = 'vscode' | 'root';
@@ -886,6 +901,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'droid':
       // The user mcp.json under the Factory home (~/.factory, $FACTORY_HOME_OVERRIDE) for every project; the project's .factory/mcp.json for one project.
       return options.global ? p.join(droidHomeDir(p, home, input.project, env), 'mcp.json') : p.join(input.project, '.factory', 'mcp.json');
+    case 'devin':
+      // The user mcp_config.json under the Devin config folder (~/.config/devin; %APPDATA%\devin on Windows) for every project; the project's .devin/mcp_config.local.json (gitignored; the default scope of `devin mcp add`).
+      return options.global ? p.join(devinConfigDir(p, home, input.project, env), 'mcp_config.json') : p.join(input.project, '.devin', 'mcp_config.local.json');
   }
 }
 
@@ -1170,6 +1188,22 @@ export function droidHomeDir(p: path.PlatformPath, home: string, project: string
   return p.join(home, '.factory');
 }
 
+/**
+ * Devin CLI's configuration folder: `$BATON_DEVIN_CONFIG_DIR` (Baton's own, for tests and unusual installs; relative from
+ * the project), else `$XDG_CONFIG_HOME/devin` on macOS and Linux (`~/.config/devin`), and `%APPDATA%\devin` on Windows
+ * (`~/AppData/Roaming/devin` when APPDATA is unset; docs.devin.ai/cli, Configuration).
+ */
+export function devinConfigDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
+  const ours = env.BATON_DEVIN_CONFIG_DIR?.trim();
+  if (ours) return p.isAbsolute(ours) ? ours : p.resolve(project, ours);
+  if (p === path.win32) {
+    const roaming = env.APPDATA?.trim();
+    return p.join(roaming || p.join(home, 'AppData', 'Roaming'), 'devin');
+  }
+  const xdg = env.XDG_CONFIG_HOME?.trim();
+  return p.join(xdg || p.join(home, '.config'), 'devin');
+}
+
 export class ConfigError extends Error {}
 
 export interface Target {
@@ -1196,10 +1230,10 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
     format: client === 'codex' || client === 'open-interpreter' ? 'toml' : client === 'vibe' ? 'vibe-toml' : client === 'continue' ? 'yaml' : client === 'goose' ? 'goose-yaml' : client === 'dsh' ? 'dsh-yaml' : client === 'reasonix' && options.global ? 'reasonix-toml' : 'json',
     key: ownVscodeFile || client === 'codewhale' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' || client === 'mimocode' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'goose' ? 'extensions' : client === 'freehand' || client === 'vibe' ? 'mcp_servers' : 'mcpServers',
     // The project's .mcp.json is shared with Claude Code, which reads plain JSON: no comments there.
-    comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'mimocode' || client === 'copilot' || client === 'zed' || client === 'droid',
-    trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed' || client === 'mimocode' || client === 'droid',
+    comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'mimocode' || client === 'copilot' || client === 'zed' || client === 'droid' || client === 'devin',
+    trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed' || client === 'mimocode' || client === 'droid' || client === 'devin',
     entry: entryFor(client, input),
-    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : client === 'forge' ? { keep: FORGE_KEEP } : client === 'openhands' ? { keep: OPENHANDS_KEEP } : client === 'pi' ? { keep: PI_KEEP } : client === 'jcode' ? { keep: JCODE_KEEP } : client === 'reasonix' ? { keep: REASONIX_KEEP } : client === 'qoder' ? { keep: QODER_KEEP } : client === 'qodercn' ? { keep: QODERCN_KEEP } : client === 'droid' ? { keep: DROID_KEEP } : {}),
+    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : client === 'forge' ? { keep: FORGE_KEEP } : client === 'openhands' ? { keep: OPENHANDS_KEEP } : client === 'pi' ? { keep: PI_KEEP } : client === 'jcode' ? { keep: JCODE_KEEP } : client === 'reasonix' ? { keep: REASONIX_KEEP } : client === 'qoder' ? { keep: QODER_KEEP } : client === 'qodercn' ? { keep: QODERCN_KEEP } : client === 'droid' ? { keep: DROID_KEEP } : client === 'devin' ? { keep: DEVIN_KEEP } : {}),
   };
 }
 
@@ -2446,6 +2480,14 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         "Factory Droid CLI reloads when an mcp.json changes: `droid mcp list` lists the servers, and /mcp in a session shows them.",
         "Factory Droid CLI does not draw MCP Apps views (its terminal answers in text), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
       ].join('\n');
+    case 'devin':
+      return [
+        global
+          ? "That is Devin CLI's user mcp_config.json under its config folder ($XDG_CONFIG_HOME/devin or ~/.config/devin; %APPDATA%\\devin on Windows): its mcpServers apply to every project (Baton is not tied to one). A project's .devin/mcp_config.local.json or .devin/mcp_config.json of the same name is loaded instead there."
+          : `That is the project's .devin/mcp_config.local.json (gitignored; the default scope of \`devin mcp add\`), read when Devin CLI runs in ${input.project}; a shared .devin/mcp_config.json of the same name is loaded instead of it.`,
+        "Devin CLI reads its MCP servers when a session starts: start devin in " + (global ? 'any folder' : 'this folder') + '; `devin mcp list` lists the servers and /mcp in a session shows them.',
+        "Devin CLI does not draw MCP Apps views (its terminal answers in text), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
+      ].join('\n');
     case 'kimi':
       return [
         "That is Kimi CLI's MCP file: it applies to every project (Baton is not tied to one).",
@@ -2527,7 +2569,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json), continue (~/.continue/mcpServers/), pi (~/.pi/agent/mcp.json), jcode (~/.jcode/mcp.json, $JCODE_HOME/mcp.json), janus (~/.janus/agent/mcp.json, $JANUS_HOME/agent/mcp.json), reasonix (~/.reasonix/config.toml, $REASONIX_HOME/config.toml), qoder (~/.qoder/settings.json, $QODER_CONFIG_DIR/settings.json), qodercn (~/.qoder-cn/settings.json, $QODERCN_CONFIG_DIR/settings.json), droid (~/.factory/mcp.json, $FACTORY_HOME_OVERRIDE/mcp.json) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' || client === 'omp' || client === 'janus' || client === 'dsh' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json), continue (~/.continue/mcpServers/), pi (~/.pi/agent/mcp.json), jcode (~/.jcode/mcp.json, $JCODE_HOME/mcp.json), janus (~/.janus/agent/mcp.json, $JANUS_HOME/agent/mcp.json), reasonix (~/.reasonix/config.toml, $REASONIX_HOME/config.toml), qoder (~/.qoder/settings.json, $QODER_CONFIG_DIR/settings.json), qodercn (~/.qoder-cn/settings.json, $QODERCN_CONFIG_DIR/settings.json), droid (~/.factory/mcp.json, $FACTORY_HOME_OVERRIDE/mcp.json), devin (~/.config/devin/mcp_config.json, %APPDATA%\\devin\\mcp_config.json on Windows) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' || client === 'omp' || client === 'janus' || client === 'dsh' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {

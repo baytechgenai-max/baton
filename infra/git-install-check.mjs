@@ -88,6 +88,8 @@ const env = {
   BATON_QODER_DIR: path.join(scratch, 'qoder'),
   BATON_QODERCN_DIR: path.join(scratch, 'qodercn'),
   BATON_DROID_DIR: path.join(scratch, 'droid'),
+  BATON_DEVIN_DIR: path.join(scratch, 'devin'),
+  BATON_DEVIN_CONFIG_DIR: path.join(scratch, 'devin-config'),
   // jcode's home (~/.jcode, $JCODE_HOME): the scratch one, via our own override.
   BATON_JCODE_DIR: path.join(scratch, 'jcode'),
   GIT_CONFIG_GLOBAL: path.join(scratch, 'gitconfig'),

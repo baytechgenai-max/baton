@@ -57,8 +57,8 @@ const proseLists = (): [string, string][] => {
 
 test('the agent table is one list: every reader has a label, a brief format, a resume format, a next step and an MCP client (Aider excepted, not an MCP client)', () => {
   assert.deepEqual(uniq(SESSION_AGENTS), [...SESSION_AGENTS], 'SESSION_AGENTS has no duplicate');
-  // The newest agents are in the union (Codebuff, jcode, Reasonix, Qoder CLI, Qoder CLI CN, Factory Droid CLI).
-  for (const a of ['codebuff', 'jcode', 'reasonix', 'qoder', 'qodercn', 'droid']) assert.ok(SESSION_AGENTS.includes(a as (typeof SESSION_AGENTS)[number]), a);
+  // The newest agents are in the union (Codebuff, jcode, Reasonix, Qoder CLI, Qoder CLI CN, Factory Droid CLI, Devin CLI).
+  for (const a of ['codebuff', 'jcode', 'reasonix', 'qoder', 'qodercn', 'droid', 'devin']) assert.ok(SESSION_AGENTS.includes(a as (typeof SESSION_AGENTS)[number]), a);
   const labels = new Set<string>();
   for (const agent of SESSION_AGENTS) {
     const label = AGENT_LABEL[agent];
@@ -194,7 +194,7 @@ test('the check scripts have a synthetic session and both legs for every agent',
   const tryHandoff = read('infra/try-handoff.mjs');
   const synthetic = read('infra/synthetic-sessions.mjs');
   const writers: Record<string, string> = {
-    'claude-code': 'writeClaudeSession', codex: 'writeCodexRollout', 'open-interpreter': 'writeOpenInterpreterRollout', cursor: 'writeCursorSession', gemini: 'writeGeminiSession', opencode: 'writeOpenCodeSession', copilot: 'writeCopilotSession', cline: 'writeClineTask', aider: 'writeAiderHistory', roo: 'writeRooTask', kilo: 'writeKiloSession', zed: 'writeZedThread', vscode: 'writeVscodeChat', goose: 'writeGooseSession', continue: 'writeContinueSession', qwen: 'writeQwenSession', crush: 'writeCrushSession', kimi: 'writeKimiSession', codebuff: 'writeCodebuffSession', codewhale: 'writeCodewhaleSession', freehand: 'writeFreehandSession', forge: 'writeForgeSession', openhands: 'writeOpenHandsSession', vibe: 'writeVibeSession', 'amazon-q': 'writeAmazonQSession', deepcode: 'writeDeepCodeSession', mimocode: 'writeMimoCodeSession', omp: 'writeOmpSession', pi: 'writePiSession', jcode: 'writeJcodeSession', janus: 'writeJanusSession', reasonix: 'writeReasonixSession', qoder: 'writeQoderSession', qodercn: 'writeQodercnSession', droid: 'writeDroidSession',
+    'claude-code': 'writeClaudeSession', codex: 'writeCodexRollout', 'open-interpreter': 'writeOpenInterpreterRollout', cursor: 'writeCursorSession', gemini: 'writeGeminiSession', opencode: 'writeOpenCodeSession', copilot: 'writeCopilotSession', cline: 'writeClineTask', aider: 'writeAiderHistory', roo: 'writeRooTask', kilo: 'writeKiloSession', zed: 'writeZedThread', vscode: 'writeVscodeChat', goose: 'writeGooseSession', continue: 'writeContinueSession', qwen: 'writeQwenSession', crush: 'writeCrushSession', kimi: 'writeKimiSession', codebuff: 'writeCodebuffSession', codewhale: 'writeCodewhaleSession', freehand: 'writeFreehandSession', forge: 'writeForgeSession', openhands: 'writeOpenHandsSession', vibe: 'writeVibeSession', 'amazon-q': 'writeAmazonQSession', deepcode: 'writeDeepCodeSession', mimocode: 'writeMimoCodeSession', omp: 'writeOmpSession', pi: 'writePiSession', jcode: 'writeJcodeSession', janus: 'writeJanusSession', reasonix: 'writeReasonixSession', qoder: 'writeQoderSession', qodercn: 'writeQodercnSession', droid: 'writeDroidSession', devin: 'writeDevinSession',
   };
   for (const agent of SESSION_AGENTS) {
     const writer = writers[agent];

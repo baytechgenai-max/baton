@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, REASONIX_CONTEXT, REASONIX_FALLBACK, QODER_RULES, QODER_FALLBACK, QODERCN_RULES, QODERCN_FALLBACK, DROID_CONTEXT, DROID_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, REASONIX_CONTEXT, REASONIX_FALLBACK, QODER_RULES, QODER_FALLBACK, QODERCN_RULES, QODERCN_FALLBACK, DROID_CONTEXT, DROID_FALLBACK, DEVIN_RULES, DEVIN_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 import { freehandHomeDir } from './freehand-session.js';
 
@@ -347,6 +347,9 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * Factory Droid CLI (1.40.0) sets no variable of its own in the shells its Execute tool starts (its environment list
  * names no per-shell marker; `FACTORY_PROJECT_DIR` is for hook scripts), so it is not named here: `baton resume
  * --agent droid` names it.
+ * Devin CLI (3000.18.2) sets `DEVIN_PROJECT_DIR` for its hook scripts only and no variable of its own in the shells
+ * its `exec` tool starts (its environment list names no per-shell marker), so it is not named here: `baton resume
+ * --agent devin` names it.
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
@@ -444,6 +447,11 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // session starts at the top of the repository, in a trusted folder (docs.factory.com, AGENTS.md guide); a running
     // session keeps the guidelines it began with. It sets no variable that tells it ran this.
     return `Next: start a new Factory Droid CLI session (droid) at the top of this repository and trust the folder when it asks (Factory Droid CLI reads .factory/AGENTS.md with AGENTS.md only in a trusted folder; add it to trustedFolders in ~/.factory/settings.json, or accept the trust prompt): when the line above says ${DROID_CONTEXT}, the session has the brief. Otherwise tell Factory Droid CLI "read ${DROID_FALLBACK}" in your first message. Inside a session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
+  }
+  if (format === 'devin') {
+    // Devin CLI loads the project's AGENTS.md and the rules under .devin/rules/*.md (frontmatter trigger: always_on) when
+    // a session starts (docs.devin.ai/cli, Rules & AGENTS.md); a running session keeps the context it began with.
+    return `Next: start a new Devin CLI session (devin) at the top of this repository (Devin CLI loads ${DEVIN_RULES} with AGENTS.md and .devin/rules when a session starts): when the line above says ${DEVIN_RULES}, the session has the brief. Otherwise tell Devin CLI "read ${DEVIN_FALLBACK}" in your first message. Inside a Devin CLI session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
   }
   if (format === 'codebuff') {
     // Codebuff reads the root AGENTS.md (or CLAUDE.md) into the system prompt when a chat starts; a chat resumed from
@@ -2147,6 +2155,72 @@ async function writeQoderRules(repoDir: string, text: string, label: string, rul
     return { file, via: 'file', excluded: await excludeFromGit(repo, fallbackPath, why), beside };
   }
   throw new Error(`This repository has a ${rules} that Baton did not write (or git tracks it) and a ${fallbackPath} the same; Baton overwrites neither. The brief is printed below instead.`);
+}
+
+export interface DevinContextResult {
+  /** The file the brief is in ({@link DEVIN_RULES}, or {@link DEVIN_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** `rules`: `.devin/rules/baton-handoff.md` (frontmatter trigger: always_on), read as a project rule; `file`: a plain file Devin CLI is told to read. */
+  via: 'rules' | 'file';
+  /** The repository's own AGENTS.md at the top (Devin CLI reads it too), left as it is. */
+  beside: string[];
+}
+
+/**
+ * Write the brief, in the Devin CLI format, where Devin CLI reads project rules, and keep it out of git
+ * (`info/exclude`, as for the other agents). Devin CLI (npm `devin` 3000.18.2; docs.devin.ai/cli, Rules & AGENTS.md)
+ * reads the project's AGENTS.md (and AGENTS.local.md, AGENT.md, .windsurfrules, CLAUDE.md) and rules under
+ * `.devin/rules/*.md` (frontmatter `trigger: always_on` puts a rule in every session's context) and
+ * `.devin/global_rules.md`, at the workspace root when a session starts; `.devin/` is preferred over `.windsurf/`:
+ * - no `.devin/rules/baton-handoff.md` of the person's (none, or one Baton wrote: {@link HANDOFF_MARK} in its first
+ *   lines): the brief is that file, read beside the repository's own AGENTS.md, which stays as it is;
+ * - the person's own (any letter case of the folder or the file, as a case-insensitive disk would read it), or a
+ *   symlinked `.devin` or `.devin/rules`: {@link DEVIN_FALLBACK}, a plain file; the caller says how to have Devin CLI
+ *   read it.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the
+ * brief is printed).
+ */
+export async function writeDevinContext(repoDir: string, text: string): Promise<DevinContextResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for Devin CLI (never committed)';
+  const names = await readdir(repo).catch(() => [] as string[]);
+  // AGENTS.md in any letter case: on a case-insensitive disk Devin CLI reads any of them.
+  const top = names.find((n) => n.toLowerCase() === 'agents.md');
+  const topText = top ? await readFile(path.join(repo, top), 'utf8').catch(() => undefined) : undefined;
+  const beside = top && topText !== undefined && !ours(topText) ? [top] : [];
+  // `.devin/rules/baton-handoff.md` in any letter case of the folder or the file.
+  const ruleDir = names.find((n) => n.toLowerCase() === '.devin');
+  const ruleDirPath = path.join(repo, ruleDir ?? '.devin');
+  const ruleDirLink = await lstat(ruleDirPath).then((st) => st.isSymbolicLink()).catch(() => false);
+  const rulesPath = path.join(ruleDirPath, 'rules');
+  const rulesLink = await lstat(rulesPath).then((st) => st.isSymbolicLink()).catch(() => false);
+  const entries = ruleDirLink || rulesLink ? [] : await readdir(rulesPath).catch(() => [] as string[]);
+  const existing = entries.find((n) => n.toLowerCase() === 'baton-handoff.md');
+  let free = !ruleDirLink && !rulesLink && !(await tracked(repo, DEVIN_RULES));
+  if (existing) {
+    const existingText = await readFile(path.join(rulesPath, existing), 'utf8').catch(() => undefined);
+    if ((existingText !== undefined && !ours(existingText)) || (await tracked(repo, `${ruleDir ?? '.devin'}/rules/${existing}`))) free = false;
+  }
+  if (free) {
+    const fileName = existing ?? 'baton-handoff.md';
+    const rel = `${ruleDir ?? '.devin'}/rules/${fileName}`;
+    const file = path.join(repo, ...rel.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'rules', excluded: await excludeFromGit(repo, rel, why), beside };
+  }
+  const fallback = await readFile(path.join(repo, ...DEVIN_FALLBACK.split('/')), 'utf8').catch(() => undefined);
+  if ((fallback === undefined || ours(fallback)) && !(await tracked(repo, DEVIN_FALLBACK))) {
+    const file = path.join(repo, ...DEVIN_FALLBACK.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'file', excluded: await excludeFromGit(repo, DEVIN_FALLBACK, why), beside };
+  }
+  throw new Error(`This repository has a ${DEVIN_RULES} that Baton did not write (or git tracks it) and a ${DEVIN_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface AiderHandoffResult {

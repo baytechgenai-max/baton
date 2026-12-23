@@ -109,6 +109,9 @@ function homeEnv(home: string, user: string): Record<string, string> {
     BATON_QODERCN_DIR: path.join(home, 'qodercn-home'),
     // Factory Droid CLI's home (sessions, mcp.json): never the real ~/.factory.
     BATON_DROID_DIR: path.join(home, 'droid-home'),
+    // Devin CLI's data and config folders (sessions, mcp_config.json): never the real ~/.local/share/devin or ~/.config/devin.
+    BATON_DEVIN_DIR: path.join(home, 'devin-home'),
+    BATON_DEVIN_CONFIG_DIR: path.join(home, 'devin-config'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: user,
     GIT_AUTHOR_EMAIL: `${user}@example.invalid`,

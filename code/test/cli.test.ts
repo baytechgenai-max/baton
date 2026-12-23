@@ -279,9 +279,9 @@ test('helpful errors and config snippet', async () => {
   assert.equal(help.code, 0);
   assert.ok(help.stdout.includes('Usage: baton <command>'));
   const formatLine = help.stdout.split('\n').find((l) => l.includes('[--format ')) ?? '';
-  assert.ok(formatLine.includes('janus') && formatLine.includes('reasonix') && formatLine.includes('qoder') && formatLine.includes('qodercn') && formatLine.includes('droid') && !formatLine.includes('dsh'), formatLine);
+  assert.ok(formatLine.includes('janus') && formatLine.includes('reasonix') && formatLine.includes('qoder') && formatLine.includes('qodercn') && formatLine.includes('droid') && formatLine.includes('devin') && !formatLine.includes('dsh'), formatLine);
   assert.equal(badFormat.code, 1);
-  assert.match(badFormat.stderr, /--format must be .*janus, reasonix, qoder, qodercn or droid\./);
+  assert.match(badFormat.stderr, /--format must be .*janus, reasonix, qoder, qodercn, droid or devin\./);
   assert.ok(!badFormat.stderr.includes('dsh'), badFormat.stderr);
 
   const parsed = JSON.parse(snippet.stdout);

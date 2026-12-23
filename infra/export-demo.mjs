@@ -115,6 +115,8 @@ try {
   BATON_QODER_DIR: path.join(sandbox, 'qoder'),
   BATON_QODERCN_DIR: path.join(sandbox, 'qodercn'),
   BATON_DROID_DIR: path.join(sandbox, 'droid'),
+  BATON_DEVIN_DIR: path.join(sandbox, 'devin'),
+  BATON_DEVIN_CONFIG_DIR: path.join(sandbox, 'devin-config'),
   // jcode's home (~/.jcode, $JCODE_HOME): the scratch one, via our own override.
   BATON_JCODE_DIR: path.join(sandbox, 'jcode'),
     GIT_CONFIG_GLOBAL: path.join(sandbox, 'gitconfig'),

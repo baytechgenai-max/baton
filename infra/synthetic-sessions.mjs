@@ -1596,3 +1596,46 @@ export async function writeDroidSession(droidDir, cwd) {
   await writeFile(path.join(dir, `${id}.settings.json`), JSON.stringify({ model: 'claude-sonnet-4-5', tokenUsage: {} }));
   return file;
 }
+
+/**
+ * A short Devin CLI session for `cwd` under `devinDir` (BATON_DEVIN_DIR here, standing in for the data dir,
+ * ~/.local/share/devin; Devin keeps `<data>/cli/sessions/<id>/meta.json` + `log.jsonl`), as devin 3000.18.2 writes
+ * it (see code/test/devin-fixtures.ts): nodes of `ChatMessageInner` messages with tool_calls. An edit of greet.js,
+ * three exec runs (one fails with exit 1), a todo list, and a final question.
+ */
+export async function writeDevinSession(devinDir, cwd) {
+  const id = 'cheerful-diadem';
+  const start = Math.floor(Date.UTC(2026, 11, 20, 10, 0, 0) / 1000);
+  let node = 0;
+  let t = start;
+  const nodes = [];
+  const meta = (isUser) => ({ num_tokens: null, is_user_input: isUser, request_id: null, metrics: null, finish_reason: null, created_at: new Date(t * 1000).toISOString(), from_event_id: `ev-${node}`, telemetry: null });
+  const add = (message) => {
+    const n = node++;
+    t += 2;
+    nodes.push({ kind: 'node', at: t, node: { id: n, parent_id: n === 0 ? null : n - 1, metadata: null, message } });
+    return n;
+  };
+  const user = (content, isUser) => add({ message_id: `m-u-${node}`, role: 'user', content, metadata: meta(isUser) });
+  const call = (cid, name, args) => ({ id: cid, function: { name, arguments: JSON.stringify(args) } });
+  const assistant = (content, toolCalls = []) => add({ message_id: `m-a-${node}`, role: 'assistant', content, ...(toolCalls.length ? { tool_calls: toolCalls } : {}), metadata: { num_tokens: null, is_user_input: null, request_id: null, metrics: null, finish_reason: 'tool_calls', created_at: new Date(t * 1000).toISOString(), extensions: null } });
+  const tool = (cid, content, extensions = null) => add({ message_id: `m-t-${node}`, role: 'tool', tool_call_id: cid, content, metadata: { num_tokens: null, is_user_input: null, request_id: null, metrics: null, finish_reason: null, created_at: new Date(t * 1000).toISOString(), extensions } });
+  user('Make greet() ignore spaces around GREETING.', true);
+  assistant('', [call('c1', 'edit', { file_path: path.join(cwd, 'greet.js'), old_string: 'process.env.GREETING', new_string: 'process.env.GREETING.trim()' })]);
+  tool('c1', 'Edited greet.js: replaced 1 occurrence(s)');
+  assistant('', [call('c2', 'todo_write', { todos: [{ content: 'Trim GREETING in greet.js', status: 'completed' }, { content: 'Check the test', status: 'in_progress' }] })]);
+  tool('c2', 'Todos updated');
+  assistant('', [call('c3', 'exec', { command: 'GREETING=hi node test.js' })]);
+  tool('c3', 'ok\nExit code: 0', { 'chisel/terminal_output': { exit_code: 0 } });
+  assistant('', [call('c4', 'exec', { command: "GREETING=' hi ' node test.js" })]);
+  tool('c4', 'fail\nExit code: 1', { 'chisel/terminal_output': { exit_code: 1 } });
+  assistant('', [call('c5', 'exec', { command: 'npm run build' })]);
+  tool('c5', 'built\nExit code: 0', { 'chisel/terminal_output': { exit_code: 0 } });
+  assistant('The test still reads GREETING untrimmed. Should test.js trim GREETING too?');
+  const dir = path.join(devinDir, 'cli', 'sessions', id);
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'meta.json'), JSON.stringify({ v: 1, id, working_directory: cwd, backend_type: 'windsurf', model: '', agent_mode: 'accept-edits', created_at: start, last_activity_at: t, title: 'Make greet() ignore spaces around GREETING', hidden: false, main_chain_id: 0, cogs_json: '[]' }, null, 2));
+  const file = path.join(dir, 'log.jsonl');
+  await writeFile(file, `${nodes.map((n) => JSON.stringify(n)).join('\n')}\n`);
+  return file;
+}
