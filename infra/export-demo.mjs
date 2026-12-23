@@ -113,6 +113,7 @@ try {
   BATON_JANUS_DIR: path.join(sandbox, 'janus'),
   BATON_REASONIX_DIR: path.join(sandbox, 'reasonix'),
   BATON_QODER_DIR: path.join(sandbox, 'qoder'),
+  BATON_QODERCN_DIR: path.join(sandbox, 'qodercn'),
   // jcode's home (~/.jcode, $JCODE_HOME): the scratch one, via our own override.
   BATON_JCODE_DIR: path.join(sandbox, 'jcode'),
     GIT_CONFIG_GLOBAL: path.join(sandbox, 'gitconfig'),

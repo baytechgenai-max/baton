@@ -267,6 +267,20 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   git. `baton mcp-config --client qoder [--write|--remove]` edits the project's `.qoder/settings.local.json` (the
   default scope of `qoder mcp add`; `"mcpServers"` `{ command, args }`, other settings and entry keys kept) or, with
   `--global`, `~/.qoder/settings.json` ($QODER_CONFIG_DIR/settings.json). Qoder CLI draws no MCP Apps views.
+- Qoder CLI CN, both ways: `baton handoff --from-session` also reads Qoder CLI CN's sessions (the Chinese build of Qoder
+  CLI, `qoderclicn` / `qodercn`, npm `@qodercn-ai/qoderclicn` 1.2.3; read in its published bundle, `bundle/qoderclicn.js`,
+  not installed or run). It is the same program as Qoder CLI with a different brand configuration: the user
+  configuration folder is `~/.qoder-cn` on every platform (`$QODERCN_CONFIG_DIR`, else `$QODERCN_CLI_HOME` or the home
+  folder joined with `$QODERCN_CONFIG_DIR_NAME` or `.qoder-cn`; `BATON_QODERCN_DIR` replaces it), sessions are
+  `<config dir>/projects/<folder>/<session id>.jsonl` in Claude Code's JSONL shape (same folder slug and tools), and
+  the process marker is `QODERCN_CLI=1` (the MCP client name is `qoderclicn`). Its project configuration folder is
+  still `.qoder` (`BRAND_PROJECT_CONFIG_DIR_NAME`), so the brief goes to the same `.qoder/rules/baton-handoff.md`
+  (fallback `.baton/handoff.md`), read with `AGENTS.md` when a session starts in a trusted workspace. Published as
+  `<user>/qodercn`. `baton resume --agent qodercn` (or `--to qodercn`; Qoder CLI CN sets `QODERCN_CLI=1` in every shell
+  and MCP server it starts) writes that brief. `baton mcp-config --client qodercn [--write|--remove]` edits the
+  project's `.qoder/settings.local.json` (the default scope of `qoderclicn mcp add`; the same `"mcpServers"` entry
+  schema as Qoder CLI, other settings and entry keys kept) or, with `--global`, `~/.qoder-cn/settings.json`
+  ($QODERCN_CONFIG_DIR/settings.json). Qoder CLI CN draws no MCP Apps views.
 - Janus, both ways: `baton handoff --from-session` also reads Janus's sessions. Janus (janus-sh/Janus v0.3.2, commit
   acf2763, MIT; source read, Janus not run) runs the pi engine (`@earendil-works/pi-coding-agent` 1.6.1) with a front
   package naming it `janus` with config folder `.janus`, so its session files are pi's JSONL under Janus's own agent dir:

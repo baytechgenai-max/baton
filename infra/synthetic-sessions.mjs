@@ -1479,6 +1479,46 @@ export async function writeQoderSession(qoderDir, cwd) {
 }
 
 /**
+ * A short Qoder CLI CN session for `cwd` under `qodercnDir` (BATON_QODERCN_DIR here, standing in for ~/.qoder-cn;
+ * Qoder CLI CN, the Chinese build of Qoder CLI, files a session as projects/<folder>/<session id>.jsonl, Claude
+ * Code's JSONL shape with its tool results), as @qodercn-ai/qoderclicn 1.2.3 writes it (see
+ * code/test/qodercn-fixtures.ts): a prompt, a TodoWrite list, an Edit of greet.js, three Bash runs (exit 0, exit 1
+ * with toolUseResult.exitCode, exit 0) and the model's last words with a question.
+ */
+export async function writeQodercnSession(qodercnDir, cwd) {
+  const root = path.resolve(cwd);
+  const folder = root.replace(/[^a-zA-Z0-9]/g, '-');
+  const dir = path.join(qodercnDir, 'projects', folder);
+  const id = '8e2c5f1a-3c4d-4e5f-9a0b-1c2d3e4f5a6b';
+  await mkdir(path.join(dir, id, 'subagents'), { recursive: true });
+  const file = path.join(dir, `${id}.jsonl`);
+  let t = Date.UTC(2026, 11, 20, 10, 5, 0);
+  let n = 0;
+  const base = (type, extra) => ({ type, sessionId: id, cwd: root, gitBranch: 'main', version: '1.2.3', userType: 'external', isSidechain: false, uuid: `n${++n}`, parentUuid: n > 1 ? `n${n - 1}` : null, timestamp: new Date((t += 1000)).toISOString(), ...extra });
+  const user = (content, extra = {}) => base('user', { message: { role: 'user', content }, ...extra });
+  const assistant = (content) => base('assistant', { message: { role: 'assistant', content } });
+  const use = (toolId, name, input) => ({ type: 'tool_use', id: toolId, name, input });
+  const result = (toolId, isError, toolUseResult, text = 'ok') => user([{ type: 'tool_result', tool_use_id: toolId, content: text, is_error: isError }], { toolUseResult, sourceToolAssistantUUID: `n${n - 1}` });
+  const entries = [
+    user([{ type: 'text', text: 'Make greet() ignore spaces around GREETING.' }]),
+    assistant([use('c0', 'TodoWrite', { todos: [{ content: 'trim GREETING in greet.js', status: 'in_progress', activeForm: 'Trimming GREETING' }] })]),
+    result('c0', false, { oldTodos: [], newTodos: [] }),
+    assistant([use('c1', 'Edit', { file_path: path.join(root, 'greet.js'), old_string: 'process.env.GREETING', new_string: 'process.env.GREETING.trim()' })]),
+    result('c1', false, { filePath: path.join(root, 'greet.js'), oldString: 'process.env.GREETING', newString: 'process.env.GREETING.trim()', structuredPatch: [] }),
+    assistant([use('c2', 'Bash', { command: 'GREETING=hi node test.js' })]),
+    result('c2', false, { stdout: 'ok', stderr: '', interrupted: false, isImage: false, exitCode: 0 }),
+    assistant([use('c3', 'Bash', { command: "GREETING=' hi ' node test.js" })]),
+    result('c3', true, { stdout: '', stderr: 'fail', interrupted: false, isError: true, isImage: false, exitCode: 1 }, 'stdout:\n(empty)\nstderr:\nfail\nExit code 1'),
+    assistant([use('c4', 'Bash', { command: 'npm run build' })]),
+    result('c4', false, { stdout: 'ok', stderr: '', interrupted: false, isImage: false, exitCode: 0 }),
+    assistant([{ type: 'text', text: 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?' }]),
+  ];
+  await writeFile(file, entries.map((e) => JSON.stringify(e)).join('\n') + '\n');
+  await writeFile(path.join(dir, id, 'state.json'), JSON.stringify({ sessionId: id, revision: 1, data: {}, items: {} }));
+  return file;
+}
+
+/**
  * A short jcode session for `cwd` under `jcodeDir` (BATON_JCODE_DIR here, standing in for ~/.jcode; jcode keeps
  * `sessions/<id>.json`, the JSON snapshot of its Session), as jcode v1.11.7 writes it (see code/test/jcode-fixtures.ts):
  * stored messages with text / tool_use / tool_result blocks. An edit of greet.js, three bash runs (one fails with
