@@ -43,7 +43,7 @@ const HELP = [
   '  join <invite-url>      join a space someone invited you to [--pin sha256:...] for a `baton up --tls` hub',
   '  whoami                 show the space, your identity and its members',
   '  mcp-config             print the MCP client config snippet for this machine',
-  '                         [--client claude-code|claude-desktop|codex|open-interpreter|cursor|vscode|gemini|opencode|copilot|cline|roo|kilo|zed|continue|goose|qwen|crush|kimi|codebuff|codewhale|freehand|forge|openhands|vibe|amazon-q|deepcode|mimocode|omp|pi|jcode|janus|reasonix|qoder|qodercn]',
+  '                         [--client claude-code|claude-desktop|codex|open-interpreter|cursor|vscode|gemini|opencode|copilot|cline|roo|kilo|zed|continue|goose|qwen|crush|kimi|codebuff|codewhale|freehand|forge|openhands|vibe|amazon-q|deepcode|mimocode|omp|pi|jcode|janus|reasonix|qoder|qodercn|dsh]',
   '                         [--agent NAME]',
   '                         [--remote https://host/mcp]',
   '                         --write: add it to that client\'s own config file (shows the change and asks;',
@@ -110,6 +110,21 @@ const HELP = [
   '                         jcode writes .jcode/mcp.json in this folder (--global: ~/.jcode/mcp.json, $JCODE_HOME/mcp.json), key "mcpServers"',
   '                         (a file using jcode\'s own "servers" key is edited under "servers"),',
   '                         plain JSON. jcode draws no MCP Apps views: the gallery is a link',
+  '                         janus writes .janus/mcp.json in this folder (read only in a project you trust; --global:',
+  '                         ~/.janus/agent/mcp.json, $JANUS_HOME/agent/mcp.json, $JANUS_CODING_AGENT_DIR/mcp.json), key',
+  '                         "mcpServers", plain JSON. Janus draws no MCP Apps views: the gallery is a link',
+  '                         reasonix writes .mcp.json at the top of this repository (Claude Code\'s file too; Reasonix starts it',
+  '                         once you approve it with `reasonix mcp enable baton`; --global: ~/.reasonix/config.toml,',
+  '                         $REASONIX_HOME/config.toml, a [[plugins]] entry), other plugins and comments kept. Reasonix draws no',
+  '                         MCP Apps views: the gallery is a link',
+  '                         qoder writes .qoder/settings.local.json in this folder (the default scope of `qoder mcp add`, read',
+  '                         in a trusted folder; --global: ~/.qoder/settings.json, $QODER_CONFIG_DIR/settings.json), key',
+  '                         "mcpServers", plain JSON, other settings and entry keys kept. Qoder CLI draws no MCP Apps views: the',
+  '                         gallery is a link',
+  '                         qodercn writes Qoder CLI CN\'s .qoder/settings.local.json in this folder (the same project file as qoder,',
+  '                         read in a trusted folder; --global: ~/.qoder-cn/settings.json, $QODERCN_CONFIG_DIR/settings.json), key',
+  '                         "mcpServers", plain JSON, other settings and entry keys kept. Qoder CLI CN draws no MCP Apps views: the',
+  '                         gallery is a link',
   '                         dsh writes DeepSeek Harness\'s home patch layer, $DSH_HOME/cordis.patch.yml (~/.dsh/cordis.patch.yml; one',
   '                         file for every profile, no --global), an inserted @deepseek-ai/dsh-mcp-client row (serverName baton,',
   '                         transport stdio); comments and other rows kept. Core dsh draws no MCP Apps views: the gallery is a link',
@@ -119,8 +134,8 @@ const HELP = [
   '  committed, seen from every worktree of it, no daemon. With a hub, it goes to the space.',
   '  handoff [note-file]    hand off with this checkout\'s code state: unpushed commits and uncommitted',
   '                         changes as patches  [--to WHO] [-m NOTE] [--name N] [--repo DIR] [--local]',
-  '                         --from-session [latest|ID|claude-code|codex|open-interpreter|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed|vscode|goose|continue|qwen|crush|kimi|codebuff|codewhale|freehand|forge|openhands|vibe|amazon-q|deepcode|mimocode|omp|pi|jcode|janus|FILE]: add',
-  '                         a brief of your Claude Code, Codex, Open Interpreter, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Open Interpreter, Amazon Q Developer CLI, Deep Code CLI, MiMo Code, oh-my-pi, pi, jcode, Janus, Reasonix, Qoder CLI or Qoder CLI CN session',
+  '                         --from-session [latest|ID|claude-code|codex|open-interpreter|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed|vscode|goose|continue|qwen|crush|kimi|codebuff|codewhale|freehand|forge|openhands|vibe|amazon-q|deepcode|mimocode|omp|pi|jcode|janus|reasonix|qoder|qodercn|FILE]: add',
+  '                         a brief of your Claude Code, Codex, Open Interpreter, Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Deep Code CLI, MiMo Code, oh-my-pi, pi, jcode, Janus, Reasonix, Qoder CLI or Qoder CLI CN session',
   '                         (plan, files, commands, open questions; latest = the newest, an agent name = that agent\'s',
   '                         newest); then --to names the receiving agent (codex|open-interpreter|claude-code|cursor|gemini|opencode|copilot|cline|aider|roo|kilo|zed|vscode|goose|continue|qwen|crush|kimi|codebuff|codewhale|freehand|forge|openhands|vibe|amazon-q|deepcode|mimocode|omp|pi|jcode|janus|reasonix|qoder|qodercn)',
   '                         [--to-user bob]',
@@ -1160,7 +1175,7 @@ async function main(): Promise<void> {
         // OpenCode's database or Cline 4.x's could not be read here: its sessions were not (all) among those to pick from.
         for (const [agent, why] of Object.entries(sessions.unreadableBy ?? {})) if (agent !== session.agent) console.error(`warning: ${why}`);
         const rec = await readSession(session);
-        // The receiving agent: --to, or by default the other of Claude Code and Codex (from Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Deep Code CLI, MiMo Code, oh-my-pi, pi or jcode: Codex; from Open Interpreter, a fork of Codex: Claude Code).
+        // The receiving agent: --to, or by default the other of Claude Code and Codex (from Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Deep Code CLI, MiMo Code, oh-my-pi, pi, jcode, Janus, Reasonix or Qoder CLI: Codex; from Open Interpreter, a fork of Codex: Claude Code).
         const target = values.to ?? (session.agent === 'codex' || session.agent === 'open-interpreter' ? 'claude-code' : 'codex');
         // Published as the agent whose session this is (alice/claude-code), unless --agent or the config names one.
         if (!values.agent && ident.agent === 'cli') ident.agent = session.agent;

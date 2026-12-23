@@ -434,8 +434,6 @@ export function formatFor(agent: string | undefined): BriefFormat {
   if (/^vibe/i.test(agent)) return 'vibe';
   if (/^(open[-_ ]?)?interpreter/i.test(agent)) return 'open-interpreter';
   if (/^amazon[\s_-]?q/i.test(agent)) return 'amazon-q';
-
-  if (/^freehand/i.test(agent)) return 'freehand';
   if (/^deep\s*code/i.test(agent)) return 'deepcode';
   if (/^mimo/i.test(agent)) return 'mimocode';
   if (/^(omp|oh[-_ ]?my[-_ ]?pi)\b/i.test(agent)) return 'omp';
