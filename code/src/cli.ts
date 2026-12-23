@@ -25,6 +25,7 @@ import { AGENT_LABEL, findSessions, pickSession, readSession } from './session.j
 import type { SessionAgent, SessionRecord } from './session.js';
 import { bundleSummary, bundleToRecord, importBundle, listBundles, makeBundle, pickBundle, readBundleFile, serializeBundle } from './bundle.js';
 import type { HandoffBundle } from './bundle.js';
+import { renderVerify, verifyBundleFile } from './verify.js';
 import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
 import { artifactLine, humanSize, readUpload, whoLabel } from './server.js';
@@ -249,6 +250,12 @@ const HELP = [
   '                         check the format version, checksum and fields, then register it as a local',
   '                         session of this repository (.git/baton/sessions, never committed) so',
   '                         `baton handoff --from-session <id>` finds it (then `baton resume` as usual).',
+  '  verify <FILE.baton.json>',
+  '                         check a bundle without importing or writing anything: format, version,',
+  '                         checksum (recomputed as `baton export` writes it) and a masked summary of',
+  '                         what it holds (session id, agent, title, time, files changed, commands,',
+  '                         next steps, exported at). Exit code 1 on a missing or bad file, wrong',
+  '                         format or checksum mismatch; [--json]: { ok, errors, summary }',
   '  brief --from-bundle <FILE.baton.json> --agent <target>',
   '                         build the brief from a bundle and print it the way <target> reads it',
   '                         (AGENTS.md block for codex, CLAUDE.md for claude-code, ...); [--prompts]',
@@ -1621,6 +1628,26 @@ async function main(): Promise<void> {
         `  build a brief for an agent:  baton brief --from-bundle ${file} --agent codex`,
         `  or hand it off with this repository's code:  baton handoff --from-session ${s.id.slice(0, 8)} --to codex`,
       ].join('\n'));
+      return;
+    }
+
+    case 'verify': {
+      // Read-only: checks the bundle and says what it holds; never imports it or writes a file.
+      const file = rest[0];
+      if (!file) throw new Error('Missing bundle file: baton verify <file.baton.json> [--json].');
+      const resolved = path.resolve(file);
+      const result = await verifyBundleFile(resolved);
+      if (values.json) {
+        console.log(JSON.stringify(result, null, 2));
+        if (!result.ok) process.exitCode = 1;
+        return;
+      }
+      if (!result.ok) {
+        for (const error of result.errors) console.error(`baton: ${error}`);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(renderVerify(result.summary!, { file: shortPath(resolved) }));
       return;
     }
 

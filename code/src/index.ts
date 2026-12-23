@@ -23,6 +23,8 @@ export { TIMELINE_LIMITS, buildTimeline, readRepoMarks, renderTimeline } from '.
 export type { HandoffState, TimelineBundleMark, TimelineEntry, TimelineHandoff, TimelineHandoffMark, TimelineInput, TimelineOptions } from './timeline.js';
 export { buildReport, escapeHtml, renderReportHtml, renderReportMarkdown } from './report.js';
 export type { ReportCounts, SessionReport } from './report.js';
+export { VERIFY_LIMITS, renderVerify, verifyBundleFile, verifyBundleText } from './verify.js';
+export type { VerifyResult, VerifySummary } from './verify.js';
 export { maskSecrets } from './mask.js';
 export { ClaudeSession, CodexSession, findSessions, parseSession, pickSession, readSession } from './session.js';
 export type { SessionAgent, SessionFile, SessionRecord } from './session.js';

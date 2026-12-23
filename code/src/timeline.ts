@@ -107,15 +107,21 @@ function sameSession(markId: string, sessionId: string, cap: number): boolean {
   return markId === sessionId || (markId.length === cap && sessionId.startsWith(markId));
 }
 
-/** The title made from the files a session changed, for one whose agent gave it none. */
-function filesTitle(files: string[], commands: number): string {
+/**
+ * The title made from the files a session changed, for one whose agent gave it none. Paths
+ * outside the folder (`../...`, or absolute, as a bundle may carry) count towards the number of
+ * files but do not name an area; with none inside, the title says the files changed outside.
+ */
+export function filesTitle(files: string[], commands: number): string {
   if (files.length > 0) {
     const areas: string[] = [];
     for (const rel of files) {
+      if (rel.startsWith('../') || rel.startsWith('/') || /^[A-Za-z]:[\\/]/.test(rel)) continue;
       const at = rel.indexOf('/');
       const area = at > 0 ? rel.slice(0, at) : 'root';
       if (!areas.includes(area)) areas.push(area);
     }
+    if (areas.length === 0) return `${plural(files.length, 'file')} changed outside the folder`;
     const more = areas.length > 2 ? ` +${areas.length - 2}` : '';
     return `${plural(files.length, 'file')} changed in ${areas.slice(0, 2).join(', ')}${more}`;
   }

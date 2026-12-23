@@ -70,6 +70,8 @@ baton export <session-id|latest|AGENT> --out FILE.baton.json
                          # one versioned JSON file with what a brief is built from (masked, capped, sha256 checksum)
 baton import FILE.baton.json
                          # check version/checksum/fields; register it in .git/baton/sessions (never committed)
+baton verify <FILE.baton.json> [--json]
+                         # check a bundle without importing or writing anything: format, version, checksum and fields; print OK and a masked summary (session id, agent, title, time, files changed, commands, next steps, exported at), or exit 1 with the reason; --json prints { ok, errors, summary }
 baton brief --from-bundle FILE.baton.json --agent TARGET [--prompts] [--write]
                          # build the brief from a bundle alone (no session store, no hub) and print it as TARGET reads it
 baton report <session-id|latest|AGENT|bundle.baton.json> [--html FILE | --md FILE] [--no-prompt] [--repo DIR] [--json]
