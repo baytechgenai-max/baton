@@ -2121,7 +2121,8 @@ test('the CLI: --write for every client in a temporary HOME; no token in any fil
     ['jcode', ['--global']],
     ['janus', []],
     ['janus', ['--global']],
-    ['reasonix', []],
+    // Reasonix's project file is the same .mcp.json as Claude Code's: its project flow is covered in its own test
+    // and the per-client loop above; here its --global config.toml is the one that must round-trip.
     ['reasonix', ['--global']],
     ['qoder', []],
     ['qoder', ['--global']],
