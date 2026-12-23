@@ -377,7 +377,7 @@ test('handoff problems are each named: record fields, missing content, no code s
   const mixed = await run();
   assert.equal(mixed.state, 'fail');
   assert.equal(mixed.detail, '1 readable handoff in .git/baton/handoffs; 1 unreadable file: notes.json (not a handoff file name).');
-  assert.match(mixed.fix!, /\.git\/baton\/handoffs\/notes\.json/);
+  assert.match(mixed.fix!, /\.git[\\/]baton[\\/]handoffs[\\/]notes\.json/);
 
   // Only unrelated files: nothing to check, healthy.
   await reset({ '.DS_Store': 'x' });
