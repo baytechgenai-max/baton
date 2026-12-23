@@ -128,7 +128,9 @@ jobs:
         include:
           - { os: ubuntu-latest, node: 20 }
           - { os: ubuntu-latest, node: 24 }
-          - { os: macos-latest, node: 24 }
+          # macOS uses the standard Intel runner (macos-15-intel): `macos-latest` is a macOS arm64
+          # image and on 2026-12-23 GitHub had no arm64 capacity, cancelling the unacquired job.
+          - { os: macos-15-intel, node: 24 }
           # npx is npx.cmd here, started through cmd.exe (infra/commands.mjs).
           - { os: windows-latest, node: 24 }
     steps:
@@ -139,13 +141,17 @@ jobs:
       - run: node infra/git-install-check.mjs
 
   # macOS and Windows, since the repo went public (2026-12-20; Actions are free for public repos).
+  # macOS uses the standard Intel runner (macos-15-intel): `macos-latest` is a macOS arm64 image and
+  # on 2026-12-23 GitHub had no arm64 capacity, cancelling the unacquired job at 15 minutes with 0
+  # steps.
   os:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-15-intel, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
