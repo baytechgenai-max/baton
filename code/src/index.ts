@@ -27,6 +27,8 @@ export { buildReport, escapeHtml, renderReportHtml, renderReportMarkdown } from 
 export type { ReportCounts, SessionReport } from './report.js';
 export { VERIFY_LIMITS, renderVerify, verifyBundleFile, verifyBundleText } from './verify.js';
 export type { VerifyResult, VerifySummary } from './verify.js';
+export { renderDoctor, runDoctor } from './doctor.js';
+export type { DoctorCheck, DoctorOptions, DoctorReport, DoctorState } from './doctor.js';
 export { maskSecrets } from './mask.js';
 export { ClaudeSession, CodexSession, findSessions, parseSession, pickSession, readSession } from './session.js';
 export type { SessionAgent, SessionFile, SessionRecord } from './session.js';

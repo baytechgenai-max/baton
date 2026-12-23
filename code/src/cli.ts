@@ -27,6 +27,7 @@ import type { SessionAgent, SessionRecord } from './session.js';
 import { bundleSummary, bundleToRecord, importBundle, listBundles, makeBundle, pickBundle, readBundleFile, serializeBundle } from './bundle.js';
 import type { HandoffBundle } from './bundle.js';
 import { renderVerify, verifyBundleFile } from './verify.js';
+import { renderDoctor, runDoctor } from './doctor.js';
 import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
 import { artifactLine, humanSize, readUpload, whoLabel } from './server.js';
@@ -53,6 +54,9 @@ const HELP = [
   '  init [name]            create a space on the hub and save it as your default',
   '  join <invite-url>      join a space someone invited you to [--pin sha256:...] for a `baton up --tls` hub',
   '  whoami                 show the space, your identity and its members',
+  '  doctor                 check this Baton setup (read-only): the config file, the hub address (short',
+  '                         timeout, http or pinned TLS), the certificate pin, the repository\'s .git/baton',
+  '                         handoffs and who you are  [--repo DIR] [--json]',
   '  mcp-config             print the MCP client config snippet for this machine',
   '                         [--client claude-code|claude-desktop|codex|open-interpreter|cursor|vscode|gemini|opencode|copilot|cline|roo|kilo|zed|continue|goose|qwen|crush|kimi|codebuff|codewhale|freehand|forge|openhands|vibe|amazon-q|deepcode|mimocode|omp|pi|jcode|janus|reasonix|qoder|qodercn|droid|devin|dsh]',
   '                         [--agent NAME]',
@@ -1793,6 +1797,22 @@ async function main(): Promise<void> {
         `Saved to ${file}`,
         ...joinNextSteps(waiting),
       ].join('\n'));
+      return;
+    }
+
+    case 'doctor': {
+      // Read-only health check of this setup: config, hub, pin, repository handoffs and identity.
+      const report = await runDoctor({
+        repo: values.repo,
+        hub: values.hub,
+        token: values.token,
+        pin: values.pin,
+        user: values.user,
+        agent: values.agent,
+        machine: values.machine,
+      });
+      show(report, renderDoctor(report));
+      if (!report.ok) process.exitCode = 1;
       return;
     }
 

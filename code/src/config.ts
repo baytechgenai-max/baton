@@ -130,7 +130,7 @@ export async function replaceFile(
   }
 }
 
-function defaultUser(): string {
+export function defaultUser(): string {
   try {
     return os.userInfo().username || 'anonymous';
   } catch {
@@ -138,7 +138,7 @@ function defaultUser(): string {
   }
 }
 
-function defaultMachine(): string {
+export function defaultMachine(): string {
   return (os.hostname() || 'unknown').replace(/\.local$/, '');
 }
 

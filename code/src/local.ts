@@ -67,7 +67,8 @@ export async function localDir(repoDir: string): Promise<string> {
   return path.join(path.resolve(repoDir, common), LOCAL_DIR);
 }
 
-const ID = /^lh_[0-9a-z]+_[0-9a-f]{6}$/;
+/** File-name shape of a local handoff id (the part before `.json` / `.md`). */
+export const LOCAL_HANDOFF_ID = /^lh_[0-9a-z]+_[0-9a-f]{6}$/;
 
 /** Every local handoff of this repository, newest first. */
 export async function listLocal(repoDir: string): Promise<LocalHandoff[]> {
@@ -80,7 +81,7 @@ export async function listLocal(repoDir: string): Promise<LocalHandoff[]> {
   }
   const out: LocalHandoff[] = [];
   for (const n of names) {
-    if (!n.endsWith('.json') || !ID.test(n.slice(0, -5))) continue;
+    if (!n.endsWith('.json') || !LOCAL_HANDOFF_ID.test(n.slice(0, -5))) continue;
     try {
       const h = JSON.parse(await readFile(path.join(dir, n), 'utf8')) as LocalHandoff;
       if (h.v === 1 && h.id === n.slice(0, -5)) out.push(h);

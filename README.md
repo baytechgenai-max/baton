@@ -11,7 +11,7 @@ baton handoff --from-session     # where Claude Code stopped: shows the brief, k
 baton resume                     # Codex, in the same folder or a worktree: the brief, as AGENTS.md
 ```
 
-The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To see which agent did how much here, `baton stats` totals the folder's sessions per agent — counts and times only (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below).
+The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To see which agent did how much here, `baton stats` totals the folder's sessions per agent — counts and times only (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below). To check that this machine's Baton setup is healthy — the config file, the hub, a pinned certificate, the repository's handoffs and who you are — `baton doctor` prints a short table (below).
 
 The quickest way to try it needs only Node.js 20+ and git, no clone (nothing is on npm yet): npx installs Baton from this repository and builds it once, about 15 seconds the first time, then each command starts in about 2 seconds. In the folder Claude Code worked in:
 
@@ -264,6 +264,38 @@ baton report codex --repo ../app --json     # { title, agent, ..., done, next_st
 
 It reads a session the way `baton handoff --from-session` does (an id or id prefix, `latest`, an agent name; falling back to a bundle imported into the repository), or a bundle file written by `baton export` — both give the same report. The Markdown is the default on stdout; `--md FILE` writes it to a file and `--html FILE` writes one self-contained HTML page (inline CSS, no scripts and no external requests, every text field escaped, print-friendly, with the agent, session and time in the header). `--json` prints the structured report. The goal and latest prompt are included unless `--no-prompt`; as everywhere, reasoning, tool output and file contents are never included, and secrets and home folders are masked.
 
+## Check your setup
+
+`baton doctor` checks this machine's Baton setup in one read-only pass: it reads the config file, asks the hub (if one is configured) whether it is there, checks a pinned certificate against the config, parses the repository's `.git/baton` handoffs and works out who you are:
+
+```bash
+baton doctor                         # a small table and a summary line
+baton doctor --json                  # { ok, checks: [{ name, state, detail, fix? }] } for scripts
+baton doctor --repo ../app           # check another repository's .git/baton handoffs
+```
+
+Each row is a check (`config`, `hub`, `pin`, `handoffs`, `identity`) with a state (`ok`, `warn` or `fail`), a one-line detail and, where there is something to do, a `fix:` hint under it:
+
+```
+Check     State  Detail
+--------  -----  ---------------------------------------------------------------------
+config    ok     Config file /Users/me/.baton/config.json parses.
+hub       ok     Reachable at http://127.0.0.1:8787 (baton-hub 0.1.0).
+pin       ok     No certificate pin configured.
+handoffs  ok     1 handoff in .git/baton/handoffs: 1 waiting, 0 picked up, 0 sent; all readable.
+identity  ok     alice/cli@a1 in space "my team" on http://127.0.0.1:8787 (write access).
+
+Summary: 5 ok, 0 warn, 0 fail — healthy.
+```
+
+- **config**: the config file (`BATON_CONFIG`, else `~/.baton/config.json`) exists and parses as a JSON object with string fields. Missing is a `warn` (local handoffs work without one); unreadable, bad JSON or a wrong field type is a `fail`.
+- **hub**: with no hub configured (no saved hub or token, no `BATON_HUB` / `BATON_TOKEN`, no `--hub` / `--token`) this is a `warn` saying handoffs stay in the repository. With one configured, it asks `GET /v1/hub` with a 2-second timeout — plain HTTP, or pinned TLS when a pin is set, as the client does — and sends no token. A hub that is not running is a `warn` (quick: connection refused, or the 2-second timeout), never a failure of the command; a service that answers but is not a Baton hub, a certificate that is not the pinned one, or an untrusted certificate is a `fail` with the fix.
+- **pin**: no pin is `ok`; a saved pin is checked as a SHA-256 fingerprint and must go with an `https://` hub (a pinned config refuses plain HTTP); a pin saved for a different hub than the one in use is a `warn` that it does not apply.
+- **handoffs**: the repository's `.git/baton/handoffs` (shared by all its worktrees): the number of handoffs and how many are waiting, picked up or sent, or — for any unreadable file (bad JSON, wrong record shape, missing handoff content, no code state, an orphan or leftover file) — a `fail` naming the file and a fix. Not being inside a git repository is a `warn`; other files (such as `.DS_Store`) are left alone.
+- **identity**: who `baton whoami` would say you are (`user/agent@machine`). With a reachable hub and a saved token it asks `GET /v1/space` and shows the space and access; with no hub, or an unreachable one, it shows the local identity; no token with a reachable hub is a `warn`, and a token the hub rejects is a `fail`.
+
+Nothing is written, imported or changed: the config, `.git/baton` and the repository stay exactly as they were. `ok` is true when no check failed (warnings are allowed), the text summary says `healthy` or `needs attention`, and the command exits 1 when a check fails. With `--json` it prints `{ ok, checks }` with each check `{ name, state, detail, fix? }` (`fix` only when there is one).
+
 ## Connect your agent
 
 `baton` in this section and under [CLI](#cli) is the command the `baton-agent` package installs after the npm release.<!-- name-clash --> It is not the unrelated `baton` package already on npm.<!-- /name-clash --> From a checkout, `baton` is `node code/dist/cli.js`.
@@ -508,6 +540,12 @@ baton verify <FILE.baton.json>
                            what it holds (session id, agent, title, time, files changed, commands,
                            next steps, exported at); exit 1 on a missing or bad file, wrong format or
                            checksum mismatch  [--json: { ok, errors, summary }]
+baton doctor               check this Baton setup, read-only: the config file exists and parses; the hub
+                           address (if configured) answers within 2 s (http or pinned TLS); a pinned
+                           certificate matches the config; the repository's .git/baton handoffs parse;
+                           who you are (whoami). A table of checks (ok / warn / fail, one-line detail,
+                           fix hint) and a summary line; exits 1 when a check fails
+                           [--repo DIR] [--json: { ok, checks: [{ name, state, detail, fix? }] }]
 baton brief --from-bundle FILE.baton.json --agent TARGET
                            build the brief from a bundle and print it as TARGET reads it [--prompts] [--write]
 baton report <session-id|latest|AGENT|bundle.baton.json>
