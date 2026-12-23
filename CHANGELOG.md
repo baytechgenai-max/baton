@@ -281,6 +281,23 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
   project's `.qoder/settings.local.json` (the default scope of `qoderclicn mcp add`; the same `"mcpServers"` entry
   schema as Qoder CLI, other settings and entry keys kept) or, with `--global`, `~/.qoder-cn/settings.json`
   ($QODERCN_CONFIG_DIR/settings.json). Qoder CLI CN draws no MCP Apps views.
+- Factory Droid CLI, both ways: `baton handoff --from-session` also reads Factory Droid CLI's sessions (Factory's
+  terminal agent `droid`, npm `@factory/cli` 1.40.0; read in its published package, its binary's strings, its SDK
+  `@factory/droid-sdk` 0.12.0 and its docs, not installed or run). Home `~/.factory` (`%USERPROFILE%\.factory` on
+  Windows; `$FACTORY_HOME_OVERRIDE` when non-empty, `BATON_DROID_DIR` replaces it), sessions in
+  `<home>/sessions/<project-dir>/<uuid>.jsonl` and the older flat `<home>/sessions/<uuid>.jsonl`
+  (`$FACTORY_SESSIONS_HOME` is the sessions folder itself), matched by the summary line's `cwd` / `lastCwd`. A
+  transcript is a `session_start` summary line, then `message` records with Anthropic-shaped blocks: `TodoWrite`
+  todos as the plan, `Create` / `Edit` / `MultiEdit` / `ApplyPatch` files once their result is not an error,
+  `Execute` commands with the exit code their result states (`Exit code N`; a background run or one with no result is
+  "outcome not recorded by Factory Droid CLI"), `AskUser` queued questions (closed by the UI's answered/dismissed
+  message or a non-queued result). `llm_only` / `user_only` user messages, `systemNotice` and hook-run messages are
+  not prompts or calls. Published as `<user>/droid`. `baton resume --agent droid` (or `--to droid`; Factory Droid CLI
+  sets no variable of its own in its shells) writes the brief to `.factory/AGENTS.md`, a Factory project instruction
+  file read with AGENTS.md when a session starts at the top of the repository in a trusted folder (fallback
+  `.baton/handoff.md`). `baton mcp-config --client droid [--write|--remove]` edits the project's `.factory/mcp.json`
+  or, with `--global`, `<factory home>/mcp.json` (JSONC: comments and trailing commas kept, other settings and entry
+  keys kept). Factory Droid CLI draws no MCP Apps views.
 - Janus, both ways: `baton handoff --from-session` also reads Janus's sessions. Janus (janus-sh/Janus v0.3.2, commit
   acf2763, MIT; source read, Janus not run) runs the pi engine (`@earendil-works/pi-coding-agent` 1.6.1) with a front
   package naming it `janus` with config folder `.janus`, so its session files are pi's JSONL under Janus's own agent dir:
