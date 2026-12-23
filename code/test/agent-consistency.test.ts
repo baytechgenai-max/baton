@@ -57,8 +57,8 @@ const proseLists = (): [string, string][] => {
 
 test('the agent table is one list: every reader has a label, a brief format, a resume format, a next step and an MCP client (Aider excepted, not an MCP client)', () => {
   assert.deepEqual(uniq(SESSION_AGENTS), [...SESSION_AGENTS], 'SESSION_AGENTS has no duplicate');
-  // The newest agents are in the union (Codebuff, jcode, Reasonix, Qoder CLI, Factory Droid CLI).
-  for (const a of ['codebuff', 'jcode', 'reasonix', 'qoder', 'droid']) assert.ok(SESSION_AGENTS.includes(a as (typeof SESSION_AGENTS)[number]), a);
+  // The newest agents are in the union (Codebuff, jcode, Reasonix, Qoder CLI, Qoder CLI CN, Factory Droid CLI).
+  for (const a of ['codebuff', 'jcode', 'reasonix', 'qoder', 'qodercn', 'droid']) assert.ok(SESSION_AGENTS.includes(a as (typeof SESSION_AGENTS)[number]), a);
   const labels = new Set<string>();
   for (const agent of SESSION_AGENTS) {
     const label = AGENT_LABEL[agent];
@@ -149,11 +149,17 @@ test('README, code/README and docs/api.md list every agent and client, with a la
   const recvFmt = listOf(recv.match(/\(`--format ([^`]+)`/)![1]!);
   assert.deepEqual(recvFmt, [...BRIEF_FORMATS], 'README receiving --format');
 
-  // Layout notes: every agent except Claude Code (the default resume format) is named with --agent in README.
+  // Layout notes: the receiving-side paragraph has a note for every agent (baton resume --agent <id>, and a handoff
+  // sent --to <id>), not merely the --agent list in the CLI block below; Claude Code, Codex and Open Interpreter
+  // are the three the opening sentence describes (the default AGENTS.md block).
+  const describedUpFront = new Set(['claude-code', 'codex', 'open-interpreter']);
   for (const agent of SESSION_AGENTS) {
-    if (agent === 'claude-code') continue;
-    assert.ok(readme.includes(`--agent ${agent}`), `README layout note missing --agent ${agent}`);
+    if (describedUpFront.has(agent)) continue;
+    assert.ok(recv.includes(`baton resume --agent ${agent}`), `README layout note missing baton resume --agent ${agent}`);
+    assert.ok(recv.includes(`\`--to ${agent}\``), `README layout note missing --to ${agent}`);
   }
+  // The README's "all <n> agents" count is the table's size (a new agent must update it too).
+  assert.ok(readme.includes(`Tested with synthetic sessions of all ${countWord(SESSION_AGENTS.length)} agents`), `README says the wrong agent count (expected ${countWord(SESSION_AGENTS.length)})`);
 
   // code/README: the client list, the --from-session picks list, the --format list and the layout notes.
   const crClients = ['claude-code', ...listOf(lineWith(codeReadme, 'also: claude-desktop').match(/also: ([^)]+)\)/)![1]!, ', ')];
@@ -164,7 +170,7 @@ test('README, code/README and docs/api.md list every agent and client, with a la
   assert.deepEqual(crFmt, [...BRIEF_FORMATS], 'code/README --format');
   for (const agent of SESSION_AGENTS) {
     if (agent === 'claude-code' || agent === 'codex') continue;
-    assert.ok(codeReadme.includes(`--agent ${agent}`), `code/README layout note missing --agent ${agent}`);
+    assert.ok(codeReadme.includes(`(--agent ${agent})`), `code/README layout note missing (--agent ${agent})`);
   }
 
   // The brief's contents table has one row per capability (no stale duplicate left beside the newer one).
@@ -197,7 +203,26 @@ test('the check scripts have a synthetic session and both legs for every agent',
     assert.ok(tryHandoff.includes(`'--from-session', '${agent}'`), `try-handoff: --from-session ${agent} leg`);
     if (agent !== 'codex') assert.ok(tryHandoff.includes(`'--to', '${agent}'`), `try-handoff: --to ${agent} leg`);
   }
+
+  // The test runner keeps tests away from the real homes of Qoder CLI and Qoder CLI CN: their own overrides are
+  // set to a scratch folder that does not exist, and their variables (the CLIs' markers included) are cleared.
+  const runner = read('code/scripts/run-tests.mjs');
+  for (const name of ['BATON_QODER_DIR', 'BATON_QODERCN_DIR']) {
+    assert.match(runner, new RegExp(`${name}: path\\.join\\(os\\.tmpdir\\(\\), 'baton-test-no-[a-z]+-dir'\\)`), `run-tests.mjs sets ${name}`);
+  }
+  for (const name of ['QODER_CONFIG_DIR', 'QODER_CLI_HOME', 'QODER_CONFIG_DIR_NAME', 'QODER_CLI', 'QODERCN_CONFIG_DIR', 'QODERCN_CLI_HOME', 'QODERCN_CONFIG_DIR_NAME', 'QODERCN_CLI', 'QODERCN_HOME']) {
+    assert.ok(runner.includes(`'${name}'`), `run-tests.mjs clears ${name}`);
+  }
 });
+
+/** 0-99 in English words, as the README spells the agent count ("thirty-four"). */
+function countWord(n: number): string {
+  const ones = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+  const tens = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+  if (n < 20) return ones[n]!;
+  if (n < 100) return tens[Math.floor(n / 10)]! + (n % 10 ? `-${ones[n % 10]}` : '');
+  throw new Error(`countWord: ${n}`);
+}
 
 function listOf(s: string, sep: string | RegExp = '|'): string[] {
   return s.split(sep).map((x) => x.trim()).filter(Boolean);
