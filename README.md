@@ -11,7 +11,7 @@ baton handoff --from-session     # where Claude Code stopped: shows the brief, k
 baton resume                     # Codex, in the same folder or a worktree: the brief, as AGENTS.md
 ```
 
-The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below) `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below).
+The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To see which agent did how much here, `baton stats` totals the folder's sessions per agent — counts and times only (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below).
 
 The quickest way to try it needs only Node.js 20+ and git, no clone (nothing is on npm yet): npx installs Baton from this repository and builds it once, about 15 seconds the first time, then each command starts in about 2 seconds. In the folder Claude Code worked in:
 
@@ -235,6 +235,21 @@ baton timeline --json                  # an array for scripts
 Each line gives the session's time, the agent, the short session id, a title, and how many prompts it recorded, files it changed inside the repository (files outside it are counted apart) and commands it ran. The title is the agent's own when it keeps one (Claude Code's rename, AI title or summary; Codex's thread name in `session_index.jsonl`), else one made from the files changed (for example `2 files changed in src, scripts`). A session that has a handoff kept in the repository (`.git/baton/handoffs/`, from `baton handoff` with no hub) is marked with the handoff id and its state (`waiting`, `picked up` or `sent`); one whose bundle is kept in the repository (`.git/baton/sessions/`, from `baton import`) is marked `bundle` — including a session kept only as a bundle there, with no agent store on this machine. With several handoffs for one session, the newest is shown. `--repo DIR` looks at another folder, and `--days N` keeps sessions that ran in the last N days (a session that started before the window but ran into it counts).
 
 Nothing leaves the machine, and the output carries no prompt text, no command line, no tool output and no file contents: only counts, times, the masked title and the handoff id. Every title is masked and capped as in the brief. A folder with no sessions prints `No sessions found here.` (`No Codex sessions found here.` with `--agent`, `No sessions in the last 7 days.` with `--days`); `--json` prints `[]`.
+## Stats for your sessions
+
+`baton stats` totals the agent sessions of this folder — the same sessions `baton timeline`, `baton search`, `baton diff` and `baton handoff --from-session` see, plus sessions kept only as bundles in the repository — one row per agent:
+
+```bash
+baton stats                         # every agent here: sessions, prompts, files, commands, times, average length
+baton stats --agent codex           # only Codex sessions (an agent id or label)
+baton stats --days 7                # only sessions that ran in the last 7 days
+baton stats --json                  # { agents, totals, busiest } for scripts
+```
+
+Each row gives the agent, how many sessions it ran here, the prompts it recorded, the files it changed inside the repository (files outside it are counted in their own column and never named), the commands it ran, when its first and last activity was, and the average session length — the mean of the sessions that recorded both a start and an end, printed as `45s`, `2m 5s`, `1h 12m` or `2d 3h` (`—` when no session has one). Rows are ordered busiest first — most prompts, then sessions, files changed, commands and agent id — and a `Total` row sums them; the first agent is printed as `Busiest agent: Claude Code (3 prompts in 2 sessions).` The total's average is over every session, not an average of the rows. `--repo DIR` looks at another folder; `--days N` keeps sessions that ran in the last N days (a session that started before the window but ran into it counts); `--agent A` keeps one agent (an id or label). With `--json` the report is `{ agents, totals, busiest }`, with `agent` and `days` added when those filters were given; `totals` has the same count and time fields as a row, without `agent` or `label`.
+
+Nothing leaves the machine, and the output is counts and times only: no prompt text, no title, no command line, no file path, no tool output and no session id. A folder with no sessions prints `No sessions found here.` (`No Codex sessions found here.` with `--agent`, `No sessions in the last 7 days.` with `--days`); `--json` prints `{ "agents": [], "totals": { "sessions": 0, … }, "busiest": null }`.
+
 ## Read a session as a report
 
 `baton report` writes the same brief as a readable handoff report — the goal, what was done (completed plan steps and commits), the files changed, the commands that failed or whose outcome was not recorded, and what is left (open plan steps and the agent's open questions):
@@ -472,6 +487,12 @@ baton timeline             this folder's agent sessions oldest first (across eve
                            a session with a handoff kept in the repository (.git/baton) or a bundle
                            kept there (.git/baton/sessions) is marked, the handoff with its id; masked
                            as in the brief, never prompt text, command lines or outputs
+                           [--agent A] [--repo DIR] [--days N] [--json]
+baton stats                per-agent totals for this folder's sessions (across every agent Baton
+                           reads): sessions, prompts, files changed inside the repository (outside
+                           files counted apart), commands, first and last activity, average session
+                           length; a totals row and the busiest agent; counts and times only, never
+                           prompt text, titles, command lines or file paths
                            [--agent A] [--repo DIR] [--days N] [--json]
 baton send [name|id]       move a handoff kept in the repository to the hub once one is set up: same sender,
                            addressee (or --to WHO) and brief; recorded in the repository as sent

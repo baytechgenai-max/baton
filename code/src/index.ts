@@ -21,6 +21,8 @@ export { SEARCH_LIMITS, renderSearch, searchAgent, searchSessions } from './sear
 export type { SearchHit, SearchKind, SearchOptions, SearchResult, SearchSession } from './search.js';
 export { TIMELINE_LIMITS, buildTimeline, readRepoMarks, renderTimeline } from './timeline.js';
 export type { HandoffState, TimelineBundleMark, TimelineEntry, TimelineHandoff, TimelineHandoffMark, TimelineInput, TimelineOptions } from './timeline.js';
+export { buildStats, formatDuration, renderStats } from './stats.js';
+export type { AgentStats, FolderStats, StatsInput, StatsOptions, StatsTotals } from './stats.js';
 export { buildReport, escapeHtml, renderReportHtml, renderReportMarkdown } from './report.js';
 export type { ReportCounts, SessionReport } from './report.js';
 export { VERIFY_LIMITS, renderVerify, verifyBundleFile, verifyBundleText } from './verify.js';

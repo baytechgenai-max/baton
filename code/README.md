@@ -79,6 +79,7 @@ baton report <session-id|latest|AGENT|bundle.baton.json> [--html FILE | --md FIL
 baton diff <A> <B> [--json]  # compare two agent sessions: prompts only in one and shared, files added / removed / with another status, commands only in one, plan steps added / removed / changed (A and B: an id, an id prefix, a path, an agent name or latest)
 baton search <query> [--agent A] [--limit N] [--json]  # search this folder's sessions across agents: prompts, file paths and commands (case-insensitive; most matches then newest; masked as in the brief)
 baton timeline [--agent A] [--days N] [--json]  # this folder's sessions oldest first: time, agent, short id, title, prompts, files changed, commands; handoff / bundle marks from .git/baton (masked; no prompt text, command lines or outputs)
+baton stats [--agent A] [--days N] [--json]  # per-agent totals for this folder's sessions: sessions, prompts, files changed inside the repo (outside counted apart), commands, first / last activity, average session length; a totals row and the busiest agent (counts and times only)
 baton init | join | whoami | mcp-config
 baton push <file> | pull <name|id> | ls [search] | history <name>
 baton inbox [--wait 30] | ack <id> [note] | share <id> | rm <id> | watch

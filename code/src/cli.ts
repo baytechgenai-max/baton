@@ -17,7 +17,8 @@ import { buildDiff, renderDiff } from './diff.js';
 import { renderSearch, searchAgent, searchSessions } from './search.js';
 import type { SearchSession } from './search.js';
 import { buildTimeline, readRepoMarks, renderTimeline } from './timeline.js';
-import type { TimelineInput } from './timeline.js';
+import type { TimelineBundleMark, TimelineHandoffMark, TimelineInput } from './timeline.js';
+import { buildStats, renderStats } from './stats.js';
 import { buildReport, renderReportHtml, renderReportMarkdown } from './report.js';
 import { briefNextStep, captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary, writeAiderHandoff, writeClineRules, writeCopilotInstructions, writeCursorRule, writeGeminiContext, writeGooseHints, writeCrushContext, writeForgeContext, writeOmpContext, writeKimiContext, writeAmazonQRules, writeCodebuffContext, writeCodewhaleContext, writeFreehandContext, writeVibeContext, writeDeepCodeContext, writeOpenHandsContext, writePiContext, writeJcodeContext, writeJanusContext, writeReasonixContext, writeQoderContext, writeQoderCNContext, writeDroidContext, writeDevinContext, writeOpenCodeInstructions, writeQwenContext, writeRooRules, writeZedRules, writeContinueRules } from './handoff.js';
 import type { CodeState } from './handoff.js';
@@ -235,6 +236,12 @@ const HELP = [
   '                         sessions with a handoff kept in the repository (.git/baton) or a bundle',
   '                         kept there (.git/baton/sessions) are marked, the handoff with its id;',
   '                         masked as in the brief, never prompt text, command lines or outputs',
+  '                         [--agent A] [--repo DIR] [--days N] [--json]',
+  '  stats                  per-agent totals for this folder\'s sessions (across every agent Baton',
+  '                         reads): sessions, prompts, files changed inside the repository (outside',
+  '                         files counted apart), commands run, first and last activity and average',
+  '                         session length, with a totals row and the busiest agent; counts and',
+  '                         times only, never prompt text, titles, command lines or file paths',
   '                         [--agent A] [--repo DIR] [--days N] [--json]',
   '  send [name|id]         send a handoff kept in this repository to the hub, once one is set up (a teammate',
   '                         joined): same sender, addressee and brief; recorded here as sent. No name: the',
@@ -1168,6 +1175,51 @@ async function reportSource(repoDir: string, wanted: string): Promise<{ rec: Ses
   return { rec, roots: rootsFor(rec) };
 }
 
+/**
+ * This folder's sessions for `baton timeline` and `baton stats`: every agent Baton reads (found as
+ * `handoff --from-session` finds them), plus sessions kept only as bundles in the repository
+ * (`baton import`), and the handoffs and bundles the repository marks.
+ */
+async function readFolderSessions(
+  repo: string,
+  agent: SessionAgent | undefined,
+): Promise<{ inputs: TimelineInput[]; marks: { handoffs: TimelineHandoffMark[]; bundles: TimelineBundleMark[] } }> {
+  const sessions = await findSessions(repo);
+  for (const [name, why] of Object.entries(sessions.unreadableBy ?? {})) if (agent === undefined || name === agent) console.error(`warning: ${why}`);
+  if (agent === undefined && sessions.unreadable) console.error(`warning: ${sessions.unreadable}`);
+  const inputs: TimelineInput[] = [];
+  const have = new Set<string>();
+  for (const s of sessions) {
+    if (agent && s.agent !== agent) continue;
+    try {
+      const record = await readSession(s);
+      inputs.push({ record, root: [s.cwd ?? repo, repo], modified: s.modified });
+      have.add(`${record.agent}\0${record.id}`);
+    } catch (err) {
+      console.error(`warning: could not read ${AGENT_LABEL[s.agent]} session ${s.id.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  // Outside a git checkout there are no handoffs or bundles to mark: the sessions still list.
+  const marks = await readRepoMarks(repo).catch(() => ({ handoffs: [], bundles: [] }));
+  // Sessions kept in the repository as bundles (baton import) whose agent store has none here.
+  if (marks.bundles.length > 0) {
+    for (const bundle of await listBundles(repo).catch(() => [])) {
+      const key = `${bundle.record.agent}\0${bundle.record.id}`;
+      if (have.has(key)) continue;
+      have.add(key);
+      inputs.push({ record: bundleToRecord(bundle, { root: repo }), root: repo, modified: Date.parse(bundle.created_at) || undefined });
+    }
+  }
+  return { inputs, marks };
+}
+
+/** `--days N` as a positive whole number, or undefined when not given. */
+function daysFlag(): number | undefined {
+  if (values.days === undefined) return undefined;
+  if (!/^\d+$/.test(values.days) || Number(values.days) < 1 || !Number.isFinite(Number(values.days))) throw new Error('--days must be a positive whole number.');
+  return Number(values.days);
+}
+
 async function main(): Promise<void> {
   const [cmd, ...rest] = positionals;
   if (!cmd || cmd === 'help' || values.help) {
@@ -1483,39 +1535,22 @@ async function main(): Promise<void> {
       // --from-session` finds them), with the handoffs and bundles the repository keeps for them.
       const repo = path.resolve(values.repo ?? '.');
       const agent = values.agent === undefined ? undefined : searchAgent(values.agent);
-      let days: number | undefined;
-      if (values.days !== undefined) {
-        if (!/^\d+$/.test(values.days) || Number(values.days) < 1 || !Number.isFinite(Number(values.days))) throw new Error('--days must be a positive whole number.');
-        days = Number(values.days);
-      }
-      const sessions = await findSessions(repo);
-      for (const [name, why] of Object.entries(sessions.unreadableBy ?? {})) if (agent === undefined || name === agent) console.error(`warning: ${why}`);
-      if (agent === undefined && sessions.unreadable) console.error(`warning: ${sessions.unreadable}`);
-      const inputs: TimelineInput[] = [];
-      const have = new Set<string>();
-      for (const s of sessions) {
-        if (agent && s.agent !== agent) continue;
-        try {
-          const record = await readSession(s);
-          inputs.push({ record, root: [s.cwd ?? repo, repo], modified: s.modified });
-          have.add(`${record.agent}\0${record.id}`);
-        } catch (err) {
-          console.error(`warning: could not read ${AGENT_LABEL[s.agent]} session ${s.id.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
-      // Outside a git checkout there are no handoffs or bundles to mark: the sessions still list.
-      const marks = await readRepoMarks(repo).catch(() => ({ handoffs: [], bundles: [] }));
-      // Sessions kept in the repository as bundles (baton import) whose agent store has none here.
-      if (marks.bundles.length > 0) {
-        for (const bundle of await listBundles(repo).catch(() => [])) {
-          const key = `${bundle.record.agent}\0${bundle.record.id}`;
-          if (have.has(key)) continue;
-          have.add(key);
-          inputs.push({ record: bundleToRecord(bundle, { root: repo }), root: repo, modified: Date.parse(bundle.created_at) || undefined });
-        }
-      }
+      const days = daysFlag();
+      const { inputs, marks } = await readFolderSessions(repo, agent);
       const entries = buildTimeline(inputs, { agent, days, now: Date.now(), ...marks });
       show(entries, renderTimeline(entries, { agent, days }));
+      return;
+    }
+
+    case 'stats': {
+      // Per-agent totals for this folder's sessions, read exactly as `baton timeline` reads them
+      // (every agent Baton reads, plus sessions kept only as bundles here): counts and times only.
+      const repo = path.resolve(values.repo ?? '.');
+      const agent = values.agent === undefined ? undefined : searchAgent(values.agent);
+      const days = daysFlag();
+      const { inputs } = await readFolderSessions(repo, agent);
+      const stats = buildStats(inputs, { agent, days, now: Date.now() });
+      show(stats, renderStats(stats));
       return;
     }
 
