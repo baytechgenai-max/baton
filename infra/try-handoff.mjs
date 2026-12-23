@@ -126,6 +126,10 @@
 //  janus (a). baton handoff --from-session janus, then baton resume: its exit codes and open question, for Codex
 //  janus (b). baton handoff --from-session claude-code --to janus, then baton resume: the brief written as
 //      .janus/APPEND_SYSTEM.md (appended to the pi engine's system prompt in a trusted project), kept out of git
+// and droid (sessions/<project-dir>/<uuid>.jsonl under BATON_DROID_DIR, ~/.factory/sessions):
+//  droid (a). baton handoff --from-session droid, then baton resume: its exit code and open question, for Codex
+//  droid (b). baton handoff --from-session claude-code --to droid, then baton resume: the brief written as
+//      .factory/AGENTS.md (a Factory project instruction file read with AGENTS.md in a trusted folder), kept out of git
 // and reasonix (projects/<slug>/sessions/<timestamp>-<model>.jsonl under BATON_REASONIX_DIR, ~/.reasonix):
 //  reasonix (a). baton handoff --from-session reasonix, then baton resume: its exit codes and open question, for Codex
 //  reasonix (b). baton handoff --from-session claude-code --to reasonix, then baton resume: the brief written as
@@ -147,7 +151,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeGooseSession, writeKiloSession, writeOpenCodeSession, writeRooTask, writeVscodeChat, writeZedThread, writeContinueSession, writeQwenSession, writeCrushSession, writePiSession, writeKimiSession, writeAmazonQSession, writeCodebuffSession, writeCodewhaleSession, writeFreehandSession, writeForgeSession, writeVibeSession, writeOpenInterpreterRollout, writeDeepCodeSession, writeMimoCodeSession, writeOmpSession, writeOpenHandsSession, writeJcodeSession, writeJanusSession, writeReasonixSession, writeQoderSession, writeQodercnSession, canZstd } from './synthetic-sessions.mjs';
+import { writeAiderHistory, writeClaudeSession, writeCodexRollout, writeClineTask, writeCopilotSession, writeCursorSession, writeGeminiSession, writeGooseSession, writeKiloSession, writeOpenCodeSession, writeRooTask, writeVscodeChat, writeZedThread, writeContinueSession, writeQwenSession, writeCrushSession, writePiSession, writeKimiSession, writeAmazonQSession, writeCodebuffSession, writeCodewhaleSession, writeFreehandSession, writeForgeSession, writeVibeSession, writeOpenInterpreterRollout, writeDeepCodeSession, writeMimoCodeSession, writeOmpSession, writeOpenHandsSession, writeJcodeSession, writeJanusSession, writeReasonixSession, writeQoderSession, writeQodercnSession, writeDroidSession, canZstd } from './synthetic-sessions.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cliAt = process.argv.indexOf('--cli');
@@ -222,6 +226,8 @@ const env = {
   BATON_QODER_DIR: path.join(sandbox, 'qoder'),
   // Qoder CLI CN's home (~/.qoder-cn, $QODERCN_CONFIG_DIR): the sandbox's, via our own override.
   BATON_QODERCN_DIR: path.join(sandbox, 'qodercn'),
+  // Factory Droid CLI's home (~/.factory, $FACTORY_HOME_OVERRIDE, $FACTORY_SESSIONS_HOME): the sandbox's, via our own override.
+  BATON_DROID_DIR: path.join(sandbox, 'droid'),
   // Aider's home folder (its ~/.aider.conf.yml is looked at before Baton makes a config in the project): the sandbox's.
   BATON_AIDER_HOME: path.join(sandbox, 'aider-home'),
   // A scratch identity for the scratch project's commits; your own git config is not read or changed.
@@ -1304,6 +1310,36 @@ try {
   const qodercnSeen = await git(project, 'status', '--porcelain', '--untracked-files=all');
   if (!qodercnMd.startsWith('<!-- baton-handoff:') || !qodercnMd.includes('# Handoff from a Claude Code session, for Qoder CLI CN') || /\.qoder/.test(qodercnSeen) || !(await readFile(path.join(project, 'AGENTS.md'), 'utf8')).startsWith('# How we work here')) {
     throw new Error('The Qoder CLI CN brief is not in .qoder/rules/baton-handoff.md, git sees it, or AGENTS.md changed.');
+  }
+
+  // droid: sessions/<project-dir>/<uuid>.jsonl under BATON_DROID_DIR (Factory Droid CLI's home, ~/.factory).
+  await writeDroidSession(path.join(sandbox, 'droid'), project);
+  console.log(`\n   (droid works on in ${path.basename(project)}/: its session is sessions/<project-dir>/<uuid>.jsonl in ~/.factory, here under BATON_DROID_DIR.)`);
+  await baton(
+    'droid (e). droid stops. `--from-session droid` names it (to Codex by default); each command\'s exit code and its open question travel:',
+    ['handoff', '--from-session', 'droid', '--yes', '-m', 'Over to Codex: GREETING=" hi " still fails.'],
+    project,
+    /handoff\/main v\d+ .* by \S+\/droid@\S+ .*\| to: codex/,
+    { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' },
+  );
+  await baton(
+    '    Codex, in the same folder:',
+    ['resume'],
+    project,
+    /in place[\s\S]*as \S+\/codex@[\s\S]*# AGENTS\.md: handoff from a Factory Droid CLI session[\s\S]*`greet\.js` \(edited\)[\s\S]*- `GREETING=' hi ' node test\.js` \(exit 1\)[\s\S]*Should test\.js trim GREETING too\?/,
+  );
+  await baton('droid (f). And to droid: hand the Claude Code session over by name, to droid:', ['handoff', '--from-session', 'claude-code', '--to', 'droid', '--yes', '-m', 'Over to droid.'], project, /handoff\/main v\d+ .* by \S+\/claude-code@\S+ .*\| to: droid/, { headOnly: 1, stdoutOnly: true, then: 'the code and brief lines, as in step 4' });
+  await baton(
+    '    droid, in the same folder (or `baton resume --agent droid`): the brief is .factory/AGENTS.md, a Factory project instruction file read with AGENTS.md when a session starts at the top of the repository in a trusted folder, kept out of git',
+    ['resume', '--agent', 'droid'],
+    project,
+    /as \S+\/droid@[\s\S]*Brief written to \.factory\/AGENTS\.md for Factory Droid CLI[\s\S]*# Handoff from a Claude Code session, for Factory Droid CLI/,
+    { headOnly: 12, then: 'the brief itself, as written to .factory/AGENTS.md' },
+  );
+  const droidMd = await readFile(path.join(project, '.factory', 'AGENTS.md'), 'utf8');
+  const droidSeen = await git(project, 'status', '--porcelain', '--untracked-files=all');
+  if (!droidMd.startsWith('<!-- baton-handoff:') || !droidMd.includes('# Handoff from a Claude Code session, for Factory Droid CLI') || /\.factory/.test(droidSeen) || !(await readFile(path.join(project, 'AGENTS.md'), 'utf8')).startsWith('# How we work here')) {
+    throw new Error('The Factory Droid CLI brief is not in .factory/AGENTS.md, git sees it, or AGENTS.md changed.');
   }
 
   // A teammate's machine needs a hub. `baton up --local` (this machine only) stands in for `baton up`.

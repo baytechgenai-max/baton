@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, REASONIX_CONTEXT, REASONIX_FALLBACK, QODER_RULES, QODER_FALLBACK, QODERCN_RULES, QODERCN_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, REASONIX_CONTEXT, REASONIX_FALLBACK, QODER_RULES, QODER_FALLBACK, QODERCN_RULES, QODERCN_FALLBACK, DROID_CONTEXT, DROID_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 import { freehandHomeDir } from './freehand-session.js';
 
@@ -344,6 +344,9 @@ export function fallbackCommitter(who: { user: string; agent: string; machine: s
  * `@qoder-ai/qodercli` 1.2.3) and of every MCP server it launches, so it names Qoder CLI and nothing else.
  * Qoder CLI CN, the Chinese build of the same CLI (`@qodercn-ai/qoderclicn` 1.2.3), puts `QODERCN_CLI=1` there
  * (`beforeSanitization`, `BRAND_CLI_IDENTIFICATION_ENV_VAR: "QODERCN_CLI"`), so it names Qoder CLI CN and nothing else.
+ * Factory Droid CLI (1.40.0) sets no variable of its own in the shells its Execute tool starts (its environment list
+ * names no per-shell marker; `FACTORY_PROJECT_DIR` is for hook scripts), so it is not named here: `baton resume
+ * --agent droid` names it.
  * Undefined when none (a person's terminal) or more than one (one runs inside another: no telling
  * which asked).
  */
@@ -435,6 +438,12 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
     // the context it began with.
     if (callingAgent(env) === 'qodercn') return `The brief is in Qoder CLI CN's project rules now (${QODERCN_RULES}, or the file named above): Qoder CLI CN reads .qoder/rules when a session starts, so read the file now or start a new session in this folder.`;
     return `Next: start a new Qoder CLI CN session (qoderclicn) at the top of this repository and trust the folder when it asks (Qoder CLI CN reads .qoder/rules and AGENTS.md only in a trusted workspace): when the line above says ${QODERCN_RULES}, the session has the brief. Otherwise tell Qoder CLI CN "read ${QODERCN_FALLBACK}" in your first message. Delete the file once the work is picked up.`;
+  }
+  if (format === 'droid') {
+    // Factory Droid CLI reads AGENTS.md and the .factory/ context folder's AGENTS.md into its coding guidelines when a
+    // session starts at the top of the repository, in a trusted folder (docs.factory.com, AGENTS.md guide); a running
+    // session keeps the guidelines it began with. It sets no variable that tells it ran this.
+    return `Next: start a new Factory Droid CLI session (droid) at the top of this repository and trust the folder when it asks (Factory Droid CLI reads .factory/AGENTS.md with AGENTS.md only in a trusted folder; add it to trustedFolders in ~/.factory/settings.json, or accept the trust prompt): when the line above says ${DROID_CONTEXT}, the session has the brief. Otherwise tell Factory Droid CLI "read ${DROID_FALLBACK}" in your first message. Inside a session already running, tell it to read the file named above. Delete the file once the work is picked up.`;
   }
   if (format === 'codebuff') {
     // Codebuff reads the root AGENTS.md (or CLAUDE.md) into the system prompt when a chat starts; a chat resumed from
@@ -1768,6 +1777,83 @@ export async function writeOmpContext(repoDir: string, text: string): Promise<Om
     return { file, via: 'file', excluded: await excludeFromGit(repo, OMP_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${OMP_CONTEXT} that Baton did not write (or git tracks it) and a ${OMP_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
+}
+
+export interface DroidContextResult {
+  /** The file the brief is in ({@link DROID_CONTEXT}, or {@link DROID_FALLBACK}). */
+  file: string;
+  /** Its path is listed in `.git/info/exclude`. */
+  excluded: boolean;
+  /** `agents`: `.factory/AGENTS.md`, read as project instructions when a session starts; `file`: a plain file Factory Droid CLI is told to read. */
+  via: 'agents' | 'file';
+  /** The repository's own instruction files at the top (AGENTS.md, CLAUDE.md and their compatible names), left as they are. */
+  beside: string[];
+}
+
+/**
+ * Write the brief, in the Factory Droid CLI format, where Factory Droid CLI reads project instructions, and keep it out
+ * of git (`info/exclude`, as for the other agents). Factory Droid CLI (npm `@factory/cli` 1.40.0; docs.factory.com,
+ * AGENTS.md guide: "Discovery and precedence") reads AGENTS.md (and its compatible names agents.md, Agents.md, CLAUDE.md,
+ * Claude.md) in each folder from where it starts up to the git root and in that folder's context directories `.factory/`,
+ * `.agents/` and `.agent/`, into its coding guidelines when a session starts in a trusted folder:
+ * - no `.factory/AGENTS.md` of the person's (none, or one Baton wrote: {@link HANDOFF_MARK} in its first lines): the
+ *   brief is that file, read beside the repository's own AGENTS.md, which stays as it is;
+ * - the person's own (any compatible name in `.factory/`, in any letter case of the folder or the file, or a `.factory`
+ *   that is not a folder): {@link DROID_FALLBACK}, a plain file; the caller says how to have Factory Droid CLI read it.
+ * A file of the chosen name that git tracks, or one Baton did not write, is left alone (an error says so, and the
+ * brief is printed).
+ */
+export async function writeDroidContext(repoDir: string, text: string): Promise<DroidContextResult> {
+  const repo = await topOf(repoDir);
+  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const body = text.endsWith('\n') ? text : `${text}\n`;
+  const why = 'The handoff brief `baton resume` writes for Factory Droid CLI (never committed)';
+  const names = await readdir(repo).catch(() => [] as string[]);
+  // Factory Droid CLI's compatible instruction names at the top of the repository (read beside `.factory/AGENTS.md`).
+  const compatible = ['AGENTS.md', 'agents.md', 'Agents.md', 'CLAUDE.md', 'Claude.md'];
+  const atRoot = (base: string): string | undefined => names.find((n) => n.toLowerCase() === base.toLowerCase());
+  const beside: string[] = [];
+  const seen = new Set<string>();
+  for (const base of compatible) {
+    const name = atRoot(base);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const t = await readFile(path.join(repo, name), 'utf8').catch(() => undefined);
+    if (t !== undefined && !ours(t)) beside.push(name);
+  }
+  // `.factory` in any letter case: a folder (with any of the compatible instruction names in any letter case) or
+  // something else that is not a folder.
+  let free = !(await tracked(repo, DROID_CONTEXT));
+  let folder: string | undefined;
+  for (const d of names.filter((n) => n.toLowerCase() === '.factory')) {
+    const st = await stat(path.join(repo, d)).catch(() => null);
+    if (!st?.isDirectory()) {
+      free = false;
+      continue;
+    }
+    folder ??= d;
+    for (const f of await readdir(path.join(repo, d)).catch(() => [] as string[])) {
+      if (!compatible.some((c) => c.toLowerCase() === f.toLowerCase())) continue;
+      const rel = `${d}/${f}`;
+      const existing = await readFile(path.join(repo, ...rel.split('/')), 'utf8').catch(() => undefined);
+      if ((existing !== undefined && !ours(existing)) || (await tracked(repo, rel))) free = false;
+    }
+  }
+  if (free) {
+    const rel = folder ? `${folder}/AGENTS.md` : DROID_CONTEXT;
+    const file = path.join(repo, ...rel.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'agents', excluded: await excludeFromGit(repo, rel, why), beside };
+  }
+  const existing = await readFile(path.join(repo, ...DROID_FALLBACK.split('/')), 'utf8').catch(() => undefined);
+  if ((existing === undefined || ours(existing)) && !(await tracked(repo, DROID_FALLBACK))) {
+    const file = path.join(repo, ...DROID_FALLBACK.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return { file, via: 'file', excluded: await excludeFromGit(repo, DROID_FALLBACK, why), beside };
+  }
+  throw new Error(`This repository has a ${DROID_CONTEXT} that Baton did not write (or git tracks it) and a ${DROID_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
 }
 
 export interface JcodeContextResult {

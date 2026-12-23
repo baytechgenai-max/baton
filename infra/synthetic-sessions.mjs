@@ -1555,3 +1555,44 @@ export async function writeJcodeSession(jcodeDir, cwd) {
   await writeFile(file, JSON.stringify(snapshot, null, 2));
   return file;
 }
+
+/**
+ * A short Factory Droid CLI session for `cwd` under `droidDir` (BATON_DROID_DIR here, standing in for ~/.factory;
+ * Factory Droid CLI, @factory/cli 1.40.0, files a session as sessions/<project-dir>/<uuid>.jsonl: a session_start
+ * summary line, then message records with Anthropic-shaped blocks), as the binary and SDK shapes say (see
+ * code/test/droid-fixtures.ts): a prompt, a TodoWrite list, an Edit of greet.js, three Execute runs (exit 0, exit 1
+ * with "Exit code 1" in the result, exit 0) and the model's last words with a question.
+ */
+export async function writeDroidSession(droidDir, cwd) {
+  const root = path.resolve(cwd);
+  const folder = root.replace(/[^a-zA-Z0-9]/g, '-');
+  const dir = path.join(droidDir, 'sessions', folder);
+  const id = '9f3d6a2b-4e5f-4a6b-8c7d-2d3e4f5a6b7c';
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, `${id}.jsonl`);
+  let t = Date.UTC(2026, 11, 20, 10, 10, 0);
+  const msg = (role, content) => {
+    t += 1000;
+    return { type: 'message', message: { id: `m${t}`, role, content, createdAt: t, updatedAt: t } };
+  };
+  const use = (toolId, name, input) => ({ type: 'tool_use', id: toolId, name, input });
+  const result = (toolId, isError, text) => ({ type: 'tool_result', toolUseId: toolId, content: text, isError });
+  const entries = [
+    { type: 'session_start', sessionId: id, cwd: root, title: 'Make greet() ignore spaces around GREETING', isSessionTitleManuallySet: false },
+    msg('user', [{ type: 'text', text: 'Make greet() ignore spaces around GREETING.' }]),
+    msg('assistant', [use('c0', 'TodoWrite', { todos: [{ id: '1', content: 'trim GREETING in greet.js', status: 'in_progress', priority: 'high' }] })]),
+    msg('user', [result('c0', false, 'Todo list updated')]),
+    msg('assistant', [use('c1', 'Edit', { file_path: path.join(root, 'greet.js'), old_str: 'process.env.GREETING', new_str: 'process.env.GREETING.trim()' })]),
+    msg('user', [result('c1', false, 'Edited greet.js')]),
+    msg('assistant', [use('c2', 'Execute', { command: 'GREETING=hi node test.js', description: 'run the tests' })]),
+    msg('user', [result('c2', false, 'ok')]),
+    msg('assistant', [use('c3', 'Execute', { command: "GREETING=' hi ' node test.js", description: 'run the failing test' })]),
+    msg('user', [result('c3', true, 'fail\n\nError: Exit code 1')]),
+    msg('assistant', [use('c4', 'Execute', { command: 'npm run build', description: 'build the project' })]),
+    msg('user', [result('c4', false, 'ok')]),
+    msg('assistant', [{ type: 'text', text: 'The test still reads GREETING untrimmed. Should test.js trim GREETING too?' }]),
+  ];
+  await writeFile(file, entries.map((e) => JSON.stringify(e)).join('\n') + '\n');
+  await writeFile(path.join(dir, `${id}.settings.json`), JSON.stringify({ model: 'claude-sonnet-4-5', tokenUsage: {} }));
+  return file;
+}

@@ -376,6 +376,20 @@
  *   plain JSON, other fields kept (the same `MCPServerConfig` schema as Qoder CLI). It draws no MCP Apps views. The
  *   agent label is `qodercn`, the name a handoff `--to qodercn` is addressed to (and `<user>/qodercn` in the roster).
  *
+ * - Factory Droid CLI (Factory's terminal coding agent, `droid`, npm `@factory/cli` 1.40.0; docs.factory.com/harness/mcp),
+ *   as read in its published package, its binary's strings, its SDK and its docs; it was not installed or run here. Its
+ *   user MCP file is `<factory home>/mcp.json` (`droid mcp add` writes it), the factory home being `$FACTORY_HOME_OVERRIDE`
+ *   when non-empty (resolved; the binary's override, else `~/.factory`, `%USERPROFILE%\.factory` on Windows). Its
+ *   project file is `.factory/mcp.json` in the project root (a `.factory/mcp.json` in an ancestor folder is read too; a
+ *   project server of the same name is loaded instead of the user's). Top-level `mcpServers`, entries `{ type?:
+ *   "stdio" | "http" | "sse", command, args, env?, url?, headers?, oauth?, disabled?, enabledTools?, disabledTools?,
+ *   timeout?, connectTimeout? }` (`type` omitted means stdio); parsed with jsonc-parser (`parseJsoncText` in the
+ *   binary): comments and trailing commas allowed and kept, other settings and entry keys kept. `${NAME}` is expanded in
+ *   env values, headers values and oauth client fields only (not command, args or url). A stdio server starts in the
+ *   folder droid runs in (no `cwd` key). Droid draws no MCP Apps views (no `ui://` handling in the binary): the tools
+ *   answer in text and the gallery is a link. The agent label is `droid`, the name a handoff `--to droid` is addressed
+ *   to (and `<user>/droid` in the roster).
+ *
  * - Amazon Q Developer CLI (AWS's terminal agent, `q`, github.com/aws/amazon-q-developer-cli), as read at tag v1.19.7
  *   (cf39ab6); Amazon Q was not run here. Its global MCP file: `~/.aws/amazonq/mcp.json` (`crates/chat-cli/src/util/paths.rs`
  *   `global::MCP_CONFIG`, `src/cli/mcp.rs` default scope); a project `.amazonq/mcp.json`
@@ -441,7 +455,7 @@ import { planVibeConfig, removeVibeConfig, VibeTomlError } from './vibe-toml.js'
 import { DshYamlError, planDshPatch, removeDshPatch } from './dsh-yaml.js';
 
 export const SERVER_NAME = 'baton';
-export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp', 'pi', 'jcode', 'janus', 'reasonix', 'qoder', 'qodercn', 'dsh'] as const;
+export const CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'open-interpreter', 'cursor', 'vscode', 'gemini', 'opencode', 'copilot', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'qwen', 'crush', 'kimi', 'codebuff', 'codewhale', 'freehand', 'forge', 'openhands', 'vibe', 'amazon-q', 'deepcode', 'mimocode', 'omp', 'pi', 'jcode', 'janus', 'reasonix', 'qoder', 'qodercn', 'droid', 'dsh'] as const;
 export type Client = (typeof CLIENTS)[number];
 export const CLIENT_NAMES: Record<Client, string> = {
   'claude-code': 'Claude Code',
@@ -479,9 +493,10 @@ export const CLIENT_NAMES: Record<Client, string> = {
   reasonix: 'Reasonix',
   qoder: 'Qoder CLI',
   qodercn: 'Qoder CLI CN',
+  droid: 'Factory Droid CLI',
 };
 /** Clients with a second, user-wide file (`--global`). */
-export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue', 'mimocode', 'pi', 'jcode', 'janus', 'reasonix', 'qoder', 'qodercn'];
+export const GLOBAL_CLIENTS: readonly Client[] = ['claude-code', 'cursor', 'opencode', 'roo', 'kilo', 'zed', 'continue', 'mimocode', 'pi', 'jcode', 'janus', 'reasonix', 'qoder', 'qodercn', 'droid'];
 /** Desktop apps that may start a server without the shell's PATH: they get an absolute Node (OpenCode as Cursor). */
 const GUI_CLIENTS: readonly Client[] = ['claude-desktop', 'vscode', 'cursor', 'opencode', 'cline', 'roo', 'kilo', 'zed', 'continue', 'goose', 'dsh'];
 /** Platforms Claude Desktop runs on (Linux as a beta). */
@@ -568,6 +583,8 @@ export const REASONIX_KEEP = ['env', 'type', 'auto_start', 'load', 'startup_time
 export const QODER_KEEP = ['type', 'env', 'cwd', 'url', 'headers', 'tcp', 'timeout', 'description', 'trust', 'includeTools', 'excludeTools', 'toolOverrides', 'extension', 'disabled', 'headersHelper', 'alwaysAllow', 'deferred', 'protocolVersion', 'oauth', 'qoder_url'] as const;
 /** Qoder CLI CN's entry keys that are the user's: the same `MCPServerConfig` schema as Qoder CLI's (`@qodercn-ai/qoderclicn` 1.2.3), kept on update. */
 export const QODERCN_KEEP = QODER_KEEP;
+/** Factory Droid CLI's entry keys that are the user's (docs.factory.com/harness/mcp: every field an entry takes besides `command` and `args`), kept on update. */
+export const DROID_KEEP = ['type', 'env', 'url', 'headers', 'oauth', 'disabled', 'enabledTools', 'disabledTools', 'timeout', 'connectTimeout'] as const;
 
 /** The file VS Code's entry goes in: its own `.vscode/mcp.json` (its docs: deprecated, removed February 2027) or the project's `.mcp.json`. */
 export type VscodeFile = 'vscode' | 'root';
@@ -866,6 +883,9 @@ export function configFile(client: Client, input: Pick<ConnectInput, 'platform' 
     case 'qodercn':
       // The user settings.json under the Qoder CLI CN home (~/.qoder-cn) for every project; the project's .qoder/settings.local.json (the CN build's project config folder is still .qoder; the default scope of `qoderclicn mcp add`, read in a trusted folder).
       return options.global ? p.join(qodercnHomeDir(p, home, input.project, env), 'settings.json') : p.join(input.project, '.qoder', 'settings.local.json');
+    case 'droid':
+      // The user mcp.json under the Factory home (~/.factory, $FACTORY_HOME_OVERRIDE) for every project; the project's .factory/mcp.json for one project.
+      return options.global ? p.join(droidHomeDir(p, home, input.project, env), 'mcp.json') : p.join(input.project, '.factory', 'mcp.json');
   }
 }
 
@@ -1137,6 +1157,19 @@ export function dshHomeDir(p: path.PlatformPath, home: string, project: string, 
   return p.isAbsolute(raw) ? raw : p.resolve(project, raw);
 }
 
+/**
+ * Factory Droid CLI's home folder: `$BATON_DROID_DIR` (Baton's own, for tests and unusual installs; relative from the
+ * project), else `$FACTORY_HOME_OVERRIDE` when non-empty (the binary's override; resolved), else `<home>/.factory`
+ * (`%USERPROFILE%\.factory` on Windows; docs, `droid-cli/settings`).
+ */
+export function droidHomeDir(p: path.PlatformPath, home: string, project: string, env: Record<string, string | undefined>): string {
+  const ours = env.BATON_DROID_DIR?.trim();
+  if (ours) return p.isAbsolute(ours) ? ours : p.resolve(project, ours);
+  const override = env.FACTORY_HOME_OVERRIDE?.trim();
+  if (override) return p.isAbsolute(override) ? p.normalize(override) : p.resolve(project, override);
+  return p.join(home, '.factory');
+}
+
 export class ConfigError extends Error {}
 
 export interface Target {
@@ -1163,10 +1196,10 @@ export function target(client: Client, input: ConnectInput, options: TargetOptio
     format: client === 'codex' || client === 'open-interpreter' ? 'toml' : client === 'vibe' ? 'vibe-toml' : client === 'continue' ? 'yaml' : client === 'goose' ? 'goose-yaml' : client === 'dsh' ? 'dsh-yaml' : client === 'reasonix' && options.global ? 'reasonix-toml' : 'json',
     key: ownVscodeFile || client === 'codewhale' ? 'servers' : client === 'opencode' || client === 'kilo' || client === 'crush' || client === 'mimocode' ? 'mcp' : client === 'zed' ? 'context_servers' : client === 'goose' ? 'extensions' : client === 'freehand' || client === 'vibe' ? 'mcp_servers' : 'mcpServers',
     // The project's .mcp.json is shared with Claude Code, which reads plain JSON: no comments there.
-    comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'mimocode' || client === 'copilot' || client === 'zed',
-    trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed' || client === 'mimocode',
+    comments: ownVscodeFile || client === 'cursor' || client === 'gemini' || client === 'qwen' || client === 'opencode' || client === 'kilo' || client === 'mimocode' || client === 'copilot' || client === 'zed' || client === 'droid',
+    trailingCommas: client === 'opencode' || client === 'kilo' || client === 'zed' || client === 'mimocode' || client === 'droid',
     entry: entryFor(client, input),
-    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : client === 'forge' ? { keep: FORGE_KEEP } : client === 'openhands' ? { keep: OPENHANDS_KEEP } : client === 'pi' ? { keep: PI_KEEP } : client === 'jcode' ? { keep: JCODE_KEEP } : client === 'reasonix' ? { keep: REASONIX_KEEP } : client === 'qoder' ? { keep: QODER_KEEP } : client === 'qodercn' ? { keep: QODERCN_KEEP } : {}),
+    ...(client === 'cline' ? { keep: CLINE_KEEP } : client === 'roo' ? { keep: ROO_KEEP } : client === 'kilo' ? { keep: KILO_KEEP } : client === 'zed' ? { keep: ZED_KEEP } : client === 'goose' ? { keep: GOOSE_KEEP } : client === 'forge' ? { keep: FORGE_KEEP } : client === 'openhands' ? { keep: OPENHANDS_KEEP } : client === 'pi' ? { keep: PI_KEEP } : client === 'jcode' ? { keep: JCODE_KEEP } : client === 'reasonix' ? { keep: REASONIX_KEEP } : client === 'qoder' ? { keep: QODER_KEEP } : client === 'qodercn' ? { keep: QODERCN_KEEP } : client === 'droid' ? { keep: DROID_KEEP } : {}),
   };
 }
 
@@ -2405,6 +2438,14 @@ function nextStep(client: Client, input: ConnectInput, global: boolean, rootFile
         `Qoder CLI CN reads its MCP servers when a session starts: start qoderclicn in ${global ? 'any folder' : 'this folder'}; \`qoderclicn mcp list\` lists them and /mcp in a session shows or reconnects them.`,
         "Qoder CLI CN does not draw MCP Apps views (its terminal answers in text), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
       ].join('\n');
+    case 'droid':
+      return [
+        global
+          ? "That is Factory Droid CLI's user mcp.json under its home folder ($FACTORY_HOME_OVERRIDE when set, else ~/.factory): its mcpServers apply to every project (Baton is not tied to one). A project's .factory/mcp.json of the same name is loaded instead there."
+          : `That is the project's .factory/mcp.json, read when Factory Droid CLI runs in ${input.project} (a .factory/mcp.json in a folder above it is read too); a project server of the same name is loaded instead of the user's.`,
+        "Factory Droid CLI reloads when an mcp.json changes: `droid mcp list` lists the servers, and /mcp in a session shows them.",
+        "Factory Droid CLI does not draw MCP Apps views (its terminal answers in text), so Baton's gallery does not draw there: the tools answer in text, with the gallery's link.",
+      ].join('\n');
     case 'kimi':
       return [
         "That is Kimi CLI's MCP file: it applies to every project (Baton is not tied to one).",
@@ -2486,7 +2527,7 @@ export async function runConnect(run: ConnectRun): Promise<number> {
   const print = `\`${self} mcp-config --client ${client}\` prints the entry`;
 
   if (run.global && !GLOBAL_CLIENTS.includes(client)) {
-    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json), continue (~/.continue/mcpServers/), pi (~/.pi/agent/mcp.json), jcode (~/.jcode/mcp.json, $JCODE_HOME/mcp.json), janus (~/.janus/agent/mcp.json, $JANUS_HOME/agent/mcp.json), reasonix (~/.reasonix/config.toml, $REASONIX_HOME/config.toml), qoder (~/.qoder/settings.json, $QODER_CONFIG_DIR/settings.json), qodercn (~/.qoder-cn/settings.json, $QODERCN_CONFIG_DIR/settings.json) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' || client === 'omp' || client === 'janus' || client === 'dsh' ? ' for every project' : ''}. Nothing changed.`);
+    say(`--global is for claude-code (the user scope, ~/.claude.json), cursor (~/.cursor/mcp.json), opencode (~/.config/opencode/opencode.json), roo (mcp_settings.json in the editor's Roo storage), kilo (~/.config/kilo/kilo.json), zed (Zed's own settings.json), continue (~/.continue/mcpServers/), pi (~/.pi/agent/mcp.json), jcode (~/.jcode/mcp.json, $JCODE_HOME/mcp.json), janus (~/.janus/agent/mcp.json, $JANUS_HOME/agent/mcp.json), reasonix (~/.reasonix/config.toml, $REASONIX_HOME/config.toml), qoder (~/.qoder/settings.json, $QODER_CONFIG_DIR/settings.json), qodercn (~/.qoder-cn/settings.json, $QODERCN_CONFIG_DIR/settings.json), droid (~/.factory/mcp.json, $FACTORY_HOME_OVERRIDE/mcp.json) and mimocode (~/.config/mimocode/mimocode.jsonc); ${label} has one config file${client === 'goose' || client === 'qwen' || client === 'crush' || client === 'kimi' || client === 'codebuff' || client === 'codewhale' || client === 'freehand' || client === 'forge' || client === 'openhands' || client === 'vibe' || client === 'open-interpreter' || client === 'amazon-q'  || client === 'deepcode' || client === 'omp' || client === 'janus' || client === 'dsh' ? ' for every project' : ''}. Nothing changed.`);
     return 1;
   }
   if (client === 'roo' && run.editor === 'shared') {
