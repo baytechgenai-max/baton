@@ -1645,7 +1645,7 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
       if (!newest) throw new Error(`${file} has no Devin CLI session for this folder.`);
       return newest;
     }
-    if (!(await gooseDatabaseFile(file))) throw new Error(`${file} is not Goose's or Devin CLI's session database (a SQLite file named sessions.db).`);
+    if (!(await gooseDatabaseFile(file))) throw new Error(`${file} is not Goose's session database (a SQLite file named sessions.db).`);
     const newest = await newestInDb(file).catch(() => undefined);
     if (!newest) throw new Error(`${file} has no Goose session with messages.`);
     return { ...newest, cwd: newest.cwd ?? path.resolve(root) };
