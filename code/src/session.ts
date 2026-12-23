@@ -143,6 +143,11 @@ export interface SessionRecord {
   toolCalls: number;
   /** Commits the session made (Aider commits each edit itself): `<short hash> <message>`, oldest first. */
   commits?: string[];
+  /**
+   * The session's own title, when its agent keeps one: Claude Code's rename (`custom-title`), AI
+   * title (`ai-title`) or summary, Codex's thread name (`session_index.jsonl`). Never a prompt.
+   */
+  title?: string;
 }
 
 /** An empty record for one agent's session (shared with the OpenCode, Copilot CLI and Cline readers). */
@@ -344,6 +349,8 @@ export function addCommandFiles(rec: SessionRecord): void {
 // Claude Code
 
 const CLAUDE_EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
+/** How much a session title is worth when Claude Code writes more than one: the person's rename beats the AI title, which beats a summary. */
+const TITLE_RANK = { custom: 3, ai: 2, summary: 1 } as const;
 
 /** Claude Code transcript, one line at a time ({@link line}, then {@link finish}). */
 export class ClaudeSession {
@@ -354,8 +361,14 @@ export class ClaudeSession {
   private readonly asks = new Map<string, string[]>();
   private readonly tasks = new Map<string, PlanStep>();
   private lastAssistantText = '';
+  private title?: { kind: keyof typeof TITLE_RANK; text: string };
 
   line(text: string): void {
+    // Claude Code (and Qoder CLI, same transcript shape) keeps the session's own title on lines of
+    // their own: a rename (`custom-title`), the AI title (`ai-title`), or an old compaction `summary`.
+    if (text.length < 4000 && (text.includes('"custom-title"') || text.includes('"ai-title"') || text.includes('"summary"'))) {
+      if (this.titleLine(text)) return;
+    }
     if (!text.includes('"user"') && !text.includes('"assistant"')) return;
     let e: Record<string, unknown>;
     try {
@@ -427,6 +440,31 @@ export class ClaudeSession {
     }
   }
 
+  /** Read a title line (`custom-title`, `ai-title` or `summary`); false when the line is not one. */
+  private titleLine(text: string): boolean {
+    let e: Record<string, unknown>;
+    try {
+      e = JSON.parse(text);
+    } catch {
+      return false;
+    }
+    if (e.isSidechain === true) return false;
+    const found: [keyof typeof TITLE_RANK, string | undefined] | undefined =
+      e.type === 'custom-title'
+        ? ['custom', str(e.customTitle) ?? str(e.custom_title)]
+        : e.type === 'ai-title'
+          ? ['ai', str(e.aiTitle)]
+          : e.type === 'summary'
+            ? ['summary', str(e.summary)]
+            : undefined;
+    if (!found) return false;
+    if (found[1]) {
+      // The newest title of the best kind wins.
+      if (!this.title || TITLE_RANK[found[0]] >= TITLE_RANK[this.title.kind]) this.title = { kind: found[0], text: found[1].trim().slice(0, 500) };
+    }
+    return true;
+  }
+
   private prompt(raw: string): void {
     const text = promptText(raw);
     if (text === undefined) return;
@@ -483,6 +521,7 @@ export class ClaudeSession {
     for (const cmd of this.pendingRuns.values()) this.rec.commands.push({ command: cmd, failed: false });
     addCommandFiles(this.rec);
     this.rec.questions = [...[...this.asks.values()].flat(), ...questionsIn(this.lastAssistantText)].slice(-5);
+    if (this.title && !this.rec.title) this.rec.title = this.title.text;
     return this.rec;
   }
 }
@@ -1838,6 +1877,27 @@ export async function pickSession(sessions: SessionList, wanted: string | undefi
   throw new Error(`${matches.length > 1 ? 'More than one session starts with' : 'No session matches'} "${w}". Newest sessions here:\n${list}`);
 }
 
+/** Codex's (or Open Interpreter's) own name for a thread: `<home>/session_index.jsonl`, the last line for its id. */
+async function codexThreadTitle(home: string, id: string): Promise<string | undefined> {
+  let text: string;
+  try {
+    text = await fs.readFile(path.join(home, 'session_index.jsonl'), 'utf8');
+  } catch {
+    return undefined;
+  }
+  let title: string | undefined;
+  for (const line of text.split('\n')) {
+    if (!line.includes(id)) continue;
+    try {
+      const o = obj(JSON.parse(line));
+      if (str(o.id) === id) title = str(o.thread_name) ?? str(o.title) ?? title;
+    } catch {
+      // Not a JSON line: skip it.
+    }
+  }
+  return title?.trim().slice(0, 500);
+}
+
 /** Read a session file, one line at a time (transcripts reach hundreds of MB); an OpenCode session from its files or database rows. */
 export async function readSession(session: SessionFile, env: NodeJS.ProcessEnv = process.env): Promise<SessionRecord> {
   if (session.agent === 'opencode') return readOpenCodeSession(session, env);
@@ -1897,6 +1957,11 @@ export async function readSession(session: SessionFile, env: NodeJS.ProcessEnv =
   for await (const line of lines) if (line) parser.line(line);
   const rec = parser.finish();
   rec.id ||= session.id;
+  // Codex keeps a thread's name in its own index, beside the rollouts, not inside them.
+  if (!rec.title && (session.agent === 'codex' || session.agent === 'open-interpreter')) {
+    const title = await codexThreadTitle(session.agent === 'codex' ? codexDir(env) : openInterpreterDir(env), rec.id);
+    if (title) rec.title = title;
+  }
   // Cursor times each turn to the minute only: the session ran at least until its file was last written.
   if (session.agent === 'cursor' && rec.start !== undefined && rec.end !== undefined && session.modified > rec.end) rec.end = session.modified;
   return rec;

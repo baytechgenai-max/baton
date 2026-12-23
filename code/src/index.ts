@@ -19,6 +19,8 @@ export { DIFF_LIMITS, buildDiff, renderDiff } from './diff.js';
 export type { DiffChangedFile, DiffChangedStep, DiffFile, DiffOptions, DiffSide, DiffStep, SessionDiff } from './diff.js';
 export { SEARCH_LIMITS, renderSearch, searchAgent, searchSessions } from './search.js';
 export type { SearchHit, SearchKind, SearchOptions, SearchResult, SearchSession } from './search.js';
+export { TIMELINE_LIMITS, buildTimeline, readRepoMarks, renderTimeline } from './timeline.js';
+export type { HandoffState, TimelineBundleMark, TimelineEntry, TimelineHandoff, TimelineHandoffMark, TimelineInput, TimelineOptions } from './timeline.js';
 export { maskSecrets } from './mask.js';
 export { ClaudeSession, CodexSession, findSessions, parseSession, pickSession, readSession } from './session.js';
 export type { SessionAgent, SessionFile, SessionRecord } from './session.js';

@@ -16,6 +16,8 @@ import type { BriefFormat } from './brief.js';
 import { buildDiff, renderDiff } from './diff.js';
 import { renderSearch, searchAgent, searchSessions } from './search.js';
 import type { SearchSession } from './search.js';
+import { buildTimeline, readRepoMarks, renderTimeline } from './timeline.js';
+import type { TimelineInput } from './timeline.js';
 import { briefNextStep, captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary, writeAiderHandoff, writeClineRules, writeCopilotInstructions, writeCursorRule, writeGeminiContext, writeGooseHints, writeCrushContext, writeForgeContext, writeOmpContext, writeKimiContext, writeAmazonQRules, writeCodebuffContext, writeCodewhaleContext, writeFreehandContext, writeVibeContext, writeDeepCodeContext, writeOpenHandsContext, writePiContext, writeJcodeContext, writeJanusContext, writeReasonixContext, writeQoderContext, writeQoderCNContext, writeDroidContext, writeDevinContext, writeOpenCodeInstructions, writeQwenContext, writeRooRules, writeZedRules, writeContinueRules } from './handoff.js';
 import type { CodeState } from './handoff.js';
 import { AGENT_LABEL, findSessions, pickSession, readSession } from './session.js';
@@ -225,6 +227,12 @@ const HELP = [
   '                         prompts, file paths and shell commands: case-insensitive, most matches',
   '                         then newest first, masked as in the brief; never reasoning, tool output',
   '                         or file contents [--agent A] [--repo DIR] [--limit N] [--json]',
+  '  timeline               this folder\'s agent sessions, oldest first (across every agent Baton reads):',
+  '                         time, agent, session id, title, prompt count, files changed, commands;',
+  '                         sessions with a handoff kept in the repository (.git/baton) or a bundle',
+  '                         kept there (.git/baton/sessions) are marked, the handoff with its id;',
+  '                         masked as in the brief, never prompt text, command lines or outputs',
+  '                         [--agent A] [--repo DIR] [--days N] [--json]',
   '  send [name|id]         send a handoff kept in this repository to the hub, once one is set up (a teammate',
   '                         joined): same sender, addressee and brief; recorded here as sent. No name: the',
   '                         newest waiting one. [--to WHO] to address someone else [--repo DIR] [--version N]',
@@ -903,6 +911,7 @@ const { values, positionals } = parseArgs({
     yes: { type: 'boolean', short: 'y' },
     list: { type: 'boolean' },
     limit: { type: 'string' },
+    days: { type: 'string' },
     format: { type: 'string' },
     json: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' },
@@ -1407,6 +1416,47 @@ async function main(): Promise<void> {
       }
       const result = searchSessions(inputs, query, { agent, limit });
       show(result, renderSearch(result));
+      return;
+    }
+
+    case 'timeline': {
+      // This folder's sessions, oldest first, across every agent Baton reads (found as `handoff
+      // --from-session` finds them), with the handoffs and bundles the repository keeps for them.
+      const repo = path.resolve(values.repo ?? '.');
+      const agent = values.agent === undefined ? undefined : searchAgent(values.agent);
+      let days: number | undefined;
+      if (values.days !== undefined) {
+        if (!/^\d+$/.test(values.days) || Number(values.days) < 1 || !Number.isFinite(Number(values.days))) throw new Error('--days must be a positive whole number.');
+        days = Number(values.days);
+      }
+      const sessions = await findSessions(repo);
+      for (const [name, why] of Object.entries(sessions.unreadableBy ?? {})) if (agent === undefined || name === agent) console.error(`warning: ${why}`);
+      if (agent === undefined && sessions.unreadable) console.error(`warning: ${sessions.unreadable}`);
+      const inputs: TimelineInput[] = [];
+      const have = new Set<string>();
+      for (const s of sessions) {
+        if (agent && s.agent !== agent) continue;
+        try {
+          const record = await readSession(s);
+          inputs.push({ record, root: [s.cwd ?? repo, repo], modified: s.modified });
+          have.add(`${record.agent}\0${record.id}`);
+        } catch (err) {
+          console.error(`warning: could not read ${AGENT_LABEL[s.agent]} session ${s.id.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      // Outside a git checkout there are no handoffs or bundles to mark: the sessions still list.
+      const marks = await readRepoMarks(repo).catch(() => ({ handoffs: [], bundles: [] }));
+      // Sessions kept in the repository as bundles (baton import) whose agent store has none here.
+      if (marks.bundles.length > 0) {
+        for (const bundle of await listBundles(repo).catch(() => [])) {
+          const key = `${bundle.record.agent}\0${bundle.record.id}`;
+          if (have.has(key)) continue;
+          have.add(key);
+          inputs.push({ record: bundleToRecord(bundle, { root: repo }), root: repo, modified: Date.parse(bundle.created_at) || undefined });
+        }
+      }
+      const entries = buildTimeline(inputs, { agent, days, now: Date.now(), ...marks });
+      show(entries, renderTimeline(entries, { agent, days }));
       return;
     }
 
