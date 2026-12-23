@@ -443,7 +443,10 @@ export class ClaudeSession {
       this.pendingEdits.delete(id);
       if (!isError) {
         const created = obj(toolUseResult).type === 'create';
-        if (!this.rec.files.has(edit.file)) this.rec.files.set(edit.file, created ? 'created' : 'edited');
+        // Resolved against the session's folder, the same key addCommandFiles gives a file a shell
+        // command wrote or removed (on Windows the transcript's path has no drive letter).
+        const file = path.resolve(this.rec.cwd ?? '.', edit.file);
+        if (!this.rec.files.has(file)) this.rec.files.set(file, created ? 'created' : 'edited');
       }
       return;
     }

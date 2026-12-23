@@ -17,7 +17,7 @@ import { programArgs } from './entry.js';
  * --from-bundle` builds the brief for an agent from the bundle alone (no session store, no hub).
  */
 
-const ROOT = '/Users/me/app';
+const ROOT = path.resolve('/Users/me/app');
 const SESSION = '7a1b2c3d-0000-4000-8000-00000000abcd';
 const CODEX_ID = '0193aaaa-bbbb-7ccc-8ddd-eeeeffff0001';
 const cli = programArgs('cli').map((a) => (a === 'tsx' ? import.meta.resolve('tsx') : a));
