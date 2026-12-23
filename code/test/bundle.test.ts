@@ -41,7 +41,7 @@ test('a Claude Code bundle carries the brief fields, masks secrets and home fold
   // Everything a brief needs is there; nothing else is.
   assert.equal(bundle.record.id, rec.id);
   assert.equal(bundle.record.agent, 'claude-code');
-  assert.equal(bundle.record.cwd, '~/app');
+  assert.equal(bundle.record.cwd, path.join('~', 'app'));
   assert.equal(bundle.record.start, rec.start);
   assert.equal(bundle.record.end, rec.end);
   assert.deepEqual(bundle.record.prompts, rec.prompts);

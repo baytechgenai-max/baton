@@ -66,7 +66,7 @@ async function home(name: string): Promise<{ env: NodeJS.ProcessEnv; h: string; 
   return { env, h, repo, qoder: path.join(h, '.qoder') };
 }
 
-function assertStory(rec: SessionRecord, repo: string, outside = '/elsewhere/notes.txt'): void {
+function assertStory(rec: SessionRecord, repo: string, outside = path.resolve(repo, '/elsewhere/notes.txt')): void {
   assert.equal(rec.agent, 'qoder');
   assert.equal(rec.cwd, repo);
   // The prompts; the meta caveat, the notification and the sidechain are not the person's.
