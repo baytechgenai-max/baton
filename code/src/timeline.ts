@@ -2,10 +2,10 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { BRIEF_LIMITS, parseBrief } from './brief.js';
 import type { SessionBrief } from './brief.js';
-import { BUNDLE_LIMITS, listBundles } from './bundle.js';
+import { BUNDLE_LIMITS, bundleToRecord, listBundles } from './bundle.js';
 import { listLocal, localDir } from './local.js';
 import { capForMasking, maskSecrets } from './mask.js';
-import { AGENT_LABEL, folderAliases, within } from './session.js';
+import { AGENT_LABEL, findSessions, folderAliases, readSession, within } from './session.js';
 import type { SessionAgent, SessionRecord } from './session.js';
 
 /**
@@ -261,4 +261,42 @@ export async function readRepoMarks(repoDir: string): Promise<{ handoffs: Timeli
     created_at: b.created_at,
   }));
   return { handoffs, bundles };
+}
+
+/**
+ * This folder's sessions for `baton timeline`, `baton stats` and `baton digest`: every agent Baton
+ * reads (found as `handoff --from-session` finds them), plus sessions kept only as bundles in the
+ * repository (`baton import`), and the handoffs and bundles the repository marks.
+ */
+export async function readFolderSessions(
+  repo: string,
+  agent: SessionAgent | undefined,
+): Promise<{ inputs: TimelineInput[]; marks: { handoffs: TimelineHandoffMark[]; bundles: TimelineBundleMark[] } }> {
+  const sessions = await findSessions(repo);
+  for (const [name, why] of Object.entries(sessions.unreadableBy ?? {})) if (agent === undefined || name === agent) console.error(`warning: ${why}`);
+  if (agent === undefined && sessions.unreadable) console.error(`warning: ${sessions.unreadable}`);
+  const inputs: TimelineInput[] = [];
+  const have = new Set<string>();
+  for (const s of sessions) {
+    if (agent && s.agent !== agent) continue;
+    try {
+      const record = await readSession(s);
+      inputs.push({ record, root: [s.cwd ?? repo, repo], modified: s.modified });
+      have.add(`${record.agent}\0${record.id}`);
+    } catch (err) {
+      console.error(`warning: could not read ${AGENT_LABEL[s.agent]} session ${s.id.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  // Outside a git checkout there are no handoffs or bundles to mark: the sessions still list.
+  const marks = await readRepoMarks(repo).catch(() => ({ handoffs: [], bundles: [] }));
+  // Sessions kept in the repository as bundles (baton import) whose agent store has none here.
+  if (marks.bundles.length > 0) {
+    for (const bundle of await listBundles(repo).catch(() => [])) {
+      const key = `${bundle.record.agent}\0${bundle.record.id}`;
+      if (have.has(key)) continue;
+      have.add(key);
+      inputs.push({ record: bundleToRecord(bundle, { root: repo }), root: repo, modified: Date.parse(bundle.created_at) || undefined });
+    }
+  }
+  return { inputs, marks };
 }

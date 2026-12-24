@@ -16,9 +16,9 @@ import type { BriefFormat } from './brief.js';
 import { buildDiff, renderDiff } from './diff.js';
 import { renderSearch, searchAgent, searchSessions } from './search.js';
 import type { SearchSession } from './search.js';
-import { buildTimeline, readRepoMarks, renderTimeline } from './timeline.js';
-import type { TimelineBundleMark, TimelineHandoffMark, TimelineInput } from './timeline.js';
+import { buildTimeline, readFolderSessions, renderTimeline } from './timeline.js';
 import { buildStats, renderStats } from './stats.js';
+import { DIGEST_DEFAULT_DAYS, renderDigest, runDigest } from './digest.js';
 import { STATUS_LIMITS, buildStatus, hasBatonConfig, hubStatus, localStatus, renderStatus } from './status.js';
 import type { StatusInbox } from './status.js';
 import { buildReport, renderReportHtml, renderReportMarkdown } from './report.js';
@@ -263,6 +263,13 @@ const HELP = [
   '                         session length, with a totals row and the busiest agent; counts and',
   '                         times only, never prompt text, titles, command lines or file paths',
   '                         [--agent A] [--repo DIR] [--days N] [--json]',
+  '  digest                 a digest of what happened in this folder over the last N days (default 7):',
+  '                         handoffs published here with their states (waiting, picked up, sent), the',
+  '                         agents active (handoffs each published or picked up, sessions started, its',
+  '                         most recent handoff), the picked up count and the handoffs still waiting;',
+  '                         read-only, masked as in the brief; --md FILE writes the same text as a',
+  '                         Markdown file  [--days N] [--space S] [--repo DIR] [--json] [--md FILE]',
+  '                         [--json: { days, from, to, handoffs, sessions, agents, pickedUp, open }]',
   '  send [name|id]         send a handoff kept in this repository to the hub, once one is set up (a teammate',
   '                         joined): same sender, addressee and brief; recorded here as sent. No name: the',
   '                         newest waiting one. [--to WHO] to address someone else [--repo DIR] [--version N]',
@@ -1203,44 +1210,6 @@ async function reportSource(repoDir: string, wanted: string): Promise<{ rec: Ses
   return { rec, roots: rootsFor(rec) };
 }
 
-/**
- * This folder's sessions for `baton timeline` and `baton stats`: every agent Baton reads (found as
- * `handoff --from-session` finds them), plus sessions kept only as bundles in the repository
- * (`baton import`), and the handoffs and bundles the repository marks.
- */
-async function readFolderSessions(
-  repo: string,
-  agent: SessionAgent | undefined,
-): Promise<{ inputs: TimelineInput[]; marks: { handoffs: TimelineHandoffMark[]; bundles: TimelineBundleMark[] } }> {
-  const sessions = await findSessions(repo);
-  for (const [name, why] of Object.entries(sessions.unreadableBy ?? {})) if (agent === undefined || name === agent) console.error(`warning: ${why}`);
-  if (agent === undefined && sessions.unreadable) console.error(`warning: ${sessions.unreadable}`);
-  const inputs: TimelineInput[] = [];
-  const have = new Set<string>();
-  for (const s of sessions) {
-    if (agent && s.agent !== agent) continue;
-    try {
-      const record = await readSession(s);
-      inputs.push({ record, root: [s.cwd ?? repo, repo], modified: s.modified });
-      have.add(`${record.agent}\0${record.id}`);
-    } catch (err) {
-      console.error(`warning: could not read ${AGENT_LABEL[s.agent]} session ${s.id.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-  // Outside a git checkout there are no handoffs or bundles to mark: the sessions still list.
-  const marks = await readRepoMarks(repo).catch(() => ({ handoffs: [], bundles: [] }));
-  // Sessions kept in the repository as bundles (baton import) whose agent store has none here.
-  if (marks.bundles.length > 0) {
-    for (const bundle of await listBundles(repo).catch(() => [])) {
-      const key = `${bundle.record.agent}\0${bundle.record.id}`;
-      if (have.has(key)) continue;
-      have.add(key);
-      inputs.push({ record: bundleToRecord(bundle, { root: repo }), root: repo, modified: Date.parse(bundle.created_at) || undefined });
-    }
-  }
-  return { inputs, marks };
-}
-
 /** `--days N` as a positive whole number, or undefined when not given. */
 function daysFlag(): number | undefined {
   if (values.days === undefined) return undefined;
@@ -1579,6 +1548,23 @@ async function main(): Promise<void> {
       const { inputs } = await readFolderSessions(repo, agent);
       const stats = buildStats(inputs, { agent, days, now: Date.now() });
       show(stats, renderStats(stats));
+      return;
+    }
+
+    case 'digest': {
+      // What happened in this folder over the last N days (default 7), read from the same local
+      // store and sessions `baton timeline` and `baton stats` read. Read-only; --md FILE writes the
+      // same text as a Markdown file.
+      const repo = path.resolve(values.repo ?? '.');
+      const days = daysFlag() ?? DIGEST_DEFAULT_DAYS;
+      const report = await runDigest(repo, { days, space: values.space });
+      const text = renderDigest(report);
+      if (values.md !== undefined) {
+        const file = path.resolve(values.md);
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, `${text}\n`);
+      }
+      show(report, text);
       return;
     }
 

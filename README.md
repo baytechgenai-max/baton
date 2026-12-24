@@ -11,7 +11,7 @@ baton handoff --from-session     # where Claude Code stopped: shows the brief, k
 baton resume                     # Codex, in the same folder or a worktree: the brief, as AGENTS.md
 ```
 
-The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To see which agent did how much here, `baton stats` totals the folder's sessions per agent — counts and times only (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below). To check that this machine's Baton setup is healthy — the config file, the hub, a pinned certificate, the repository's handoffs and who you are — `baton doctor` prints a short table (below). To see the handoff bundles sitting in this folder and whether each still verifies, `baton bundles` lists them newest first with ok or the checksum error (below). To clean up old handoffs and imported sessions kept in the repository, `baton gc` lists what is older than 30 days and removes it with `--apply` (below).
+The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To see which agent did how much here, `baton stats` totals the folder's sessions per agent — counts and times only (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below). To check that this machine's Baton setup is healthy — the config file, the hub, a pinned certificate, the repository's handoffs and who you are — `baton doctor` prints a short table (below). To see the handoff bundles sitting in this folder and whether each still verifies, `baton bundles` lists them newest first with ok or the checksum error (below). To clean up old handoffs and imported sessions kept in the repository, `baton gc` lists what is older than 30 days and removes it with `--apply` (below). To see what happened in this folder over the last N days — handoffs published and their states, which agents were active, sessions started, what is still waiting — `baton digest` prints a short digest, or writes it as Markdown with `--md FILE` (below).
 The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. `baton status` shows where you are in one screen — who you are, the hub and whether it answers, the handoffs waiting for you, what this folder keeps and its newest session (below). To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To see which agent did how much here, `baton stats` totals the folder's sessions per agent — counts and times only (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below).
 
 The quickest way to try it needs only Node.js 20+ and git, no clone (nothing is on npm yet): npx installs Baton from this repository and builds it once, about 15 seconds the first time, then each command starts in about 2 seconds. In the folder Claude Code worked in:
@@ -328,6 +328,50 @@ Each row gives the agent, how many sessions it ran here, the prompts it recorded
 
 Nothing leaves the machine, and the output is counts and times only: no prompt text, no title, no command line, no file path, no tool output and no session id. A folder with no sessions prints `No sessions found here.` (`No Codex sessions found here.` with `--agent`, `No sessions in the last 7 days.` with `--days`); `--json` prints `{ "agents": [], "totals": { "sessions": 0, … }, "busiest": null }`.
 
+## Digest of the last N days
+
+`baton digest` is a period digest of what happened in this folder — the handoffs kept in the repository's local store (`.git/baton/handoffs/`) and the folder's agent sessions, the same records `baton list`, `baton history`, `baton timeline` and `baton stats` read:
+
+```bash
+baton digest                          # what happened here in the last 7 days
+baton digest --days 14                # the last 14 days
+baton digest --md digest.md           # write the same text as a Markdown file
+baton digest --json                   # { days, from, to, handoffs, sessions, agents, pickedUp, open } for scripts
+```
+
+```
+# Baton digest: last 7 days
+
+2026-12-17 12:00 UTC to 2026-12-24 12:00 UTC
+
+- Handoffs published: 3 (1 waiting, 1 picked up, 1 sent)
+- Sessions started: 2
+- Picked up: 1
+- Open now: 2 waiting
+
+## Handoffs published
+
+- handoff/for-bob v1 — waiting — from alice/claude-code@a1 to codex — 2026-12-23 12:00 UTC (lh_m1a2b01_00a001)
+- handoff/for-carol v1 — picked up — from alice/claude-code@a1 — 2026-12-22 12:00 UTC (lh_m1a2b02_00a002)
+- handoff/for-dave v1 — sent — from bob/codex@b1 — 2026-12-21 12:00 UTC (lh_m1a2b03_00a003)
+
+## Agents active
+
+- Claude Code: published 2, picked up 0, 1 session started; latest handoff handoff/for-bob v1 (waiting), 2026-12-23 12:00 UTC
+- Codex: published 1, picked up 1, 1 session started; latest handoff handoff/for-dave v1 (sent), 2026-12-21 12:00 UTC
+
+## Open now
+
+- handoff/for-bob v1 — from alice/claude-code@a1 to codex — 2026-12-23 12:00 UTC (lh_m1a2b01_00a001)
+- handoff/old-waiting v1 — from alice/claude-code@a1 — 2026-12-14 12:00 UTC (lh_m1a2b10_00a004)
+```
+
+The window is the last N days (default 7, `--days N` a positive whole number), ending now: a handoff is in it by its `created_at`, a pickup by its pickup time, and a session by when it started (a session that started before the window and ran into it does not count as started in it). The digest lists the handoffs published in the window, newest first, with their state — `waiting`, `picked up` or `sent` — and who sent them; the agents that were active in the window (any that published or picked up a handoff or started a session), busiest first, with how many handoffs each published and picked up, how many sessions it started, and its most recent handoff published in the window; the number of handoffs picked up during the window; and `Open now`, the handoffs still waiting (any age, newest first, the five newest listed and the rest counted). `--space` names the space to read: only this repository's local store, `local`, exists here, so any other name is refused. `--md FILE` writes the same text as a Markdown file (and prints it to stdout as usual; with `--json`, the file still gets the Markdown and stdout the JSON).
+
+`--json` prints `{ days, from, to, handoffs: { total, waiting, picked_up, sent, items: [{ id, name, version, state, from, to?, created_at }] }, sessions: { started }, agents: [{ agent, label, published, picked_up, sessions, latest: { id, name, version, state, created_at } | null }], pickedUp, open: { count, items: [{ id, name, version, from, to?, created_at }] } }` (`from` and `to` are the window's ISO bounds; `items` in `handoffs` is every handoff published in the window, newest first; `open.items` is the newest five waiting handoffs).
+
+`baton digest` is read-only: it never writes, imports, publishes or acknowledges anything, and nothing leaves the machine. Names, identities and unknown agent ids are masked and capped as in the brief (secrets as `***`, home folders as `~`); no prompt text, command line or file content is read or printed. A period with nothing published, picked up or started prints `Nothing happened in the last 7 days.` (the N of `--days`) and exits 0; `--json` still prints the report with empty lists and zeros.
+
 ## Read a session as a report
 
 `baton report` writes the same brief as a readable handoff report — the goal, what was done (completed plan steps and commits), the files changed, the commands that failed or whose outcome was not recorded, and what is left (open plan steps and the agent's open questions):
@@ -604,6 +648,13 @@ baton stats                per-agent totals for this folder's sessions (across e
                            length; a totals row and the busiest agent; counts and times only, never
                            prompt text, titles, command lines or file paths
                            [--agent A] [--repo DIR] [--days N] [--json]
+baton digest               a digest of what happened in this folder over the last N days (default 7):
+                           handoffs published here with their states (waiting, picked up, sent), the
+                           agents active (handoffs each published or picked up, sessions started, its
+                           most recent handoff), the picked up count and the handoffs still waiting;
+                           read-only, masked as in the brief; --md FILE writes the same text as a
+                           Markdown file  [--days N] [--space S] [--repo DIR] [--json] [--md FILE]
+                           [--json: { days, from, to, handoffs, sessions, agents, pickedUp, open }]
 baton send [name|id]       move a handoff kept in the repository to the hub once one is set up: same sender,
                            addressee (or --to WHO) and brief; recorded in the repository as sent
 baton export <session-id|latest|AGENT> --out FILE.baton.json
