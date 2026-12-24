@@ -11,7 +11,7 @@ baton handoff --from-session     # where Claude Code stopped: shows the brief, k
 baton resume                     # Codex, in the same folder or a worktree: the brief, as AGENTS.md
 ```
 
-The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To see which agent did how much here, `baton stats` totals the folder's sessions per agent — counts and times only (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below). To check that this machine's Baton setup is healthy — the config file, the hub, a pinned certificate, the repository's handoffs and who you are — `baton doctor` prints a short table (below). To see the handoff bundles sitting in this folder and whether each still verifies, `baton bundles` lists them newest first with ok or the checksum error (below). To clean up old handoffs and imported sessions kept in the repository, `baton gc` lists what is older than 30 days and removes it with `--apply` (below). To see what happened in this folder over the last N days — handoffs published and their states, which agents were active, sessions started, what is still waiting — `baton digest` prints a short digest, or writes it as Markdown with `--md FILE` (below).
+The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To see which agent did how much here, `baton stats` totals the folder's sessions per agent — counts and times only (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below). To check that this machine's Baton setup is healthy — the config file, the hub, a pinned certificate, the repository's handoffs and who you are — `baton doctor` prints a short table (below). To see the handoff bundles sitting in this folder and whether each still verifies, `baton bundles` lists them newest first with ok or the checksum error (below). To clean up old handoffs and imported sessions kept in the repository, `baton gc` lists what is older than 30 days and removes it with `--apply` (below). To see what happened in this folder over the last N days — handoffs published and their states, which agents were active, sessions started, what is still waiting — `baton digest` prints a short digest, or writes it as Markdown with `--md FILE` To check whether a handoff is good enough for another agent to pick up — its summary, next steps, files or code state, test state, prompts or context, and the record's required fields — `baton lint` checks named handoff files or the handoffs kept in the repository (below).
 The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. `baton status` shows where you are in one screen — who you are, the hub and whether it answers, the handoffs waiting for you, what this folder keeps and its newest session (below). To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To see which agent did how much here, `baton stats` totals the folder's sessions per agent — counts and times only (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below).
 
 The quickest way to try it needs only Node.js 20+ and git, no clone (nothing is on npm yet): npx installs Baton from this repository and builds it once, about 15 seconds the first time, then each command starts in about 2 seconds. In the folder Claude Code worked in:
@@ -242,6 +242,41 @@ Summary: 3 bundles, 2 ok, 1 broken.
 Each file is checked the same way `baton verify` checks one: the format, the version, the sha256 checksum recomputed the way `baton export` writes it, and every field and cap. The table gives the file (relative to the folder, `/` separators), the short session id, the agent, when it was exported (UTC), the title made from the files changed, and `ok` or `broken`, with the error under any broken row (a checksum mismatch, bad JSON, a wrong format or version). `--json` prints the array in the same order, each entry `{ file, ok, error?, session, agent, exportedAt, title }`: `error` only when broken, `session` the full id (the table shows its first 8 characters), `agent` the agent as people read it, `exportedAt` the bundle's `created_at`, and the strings masked and capped as in `baton verify`. A file named `*.baton.json` that is not a bundle is still listed, broken, with `unknown` / empty fields.
 
 `baton bundles` is read-only: it never imports a bundle into `.git/baton` and never writes a file. A folder with no bundles prints `No handoff bundles (*.baton.json) found here.` and `--json` prints `[]`.
+
+## Lint a handoff before handing it on
+
+`baton lint` asks whether a handoff is good enough for another agent to pick up. `baton verify` checks a bundle's format and checksum; lint checks a handoff's content:
+
+```bash
+baton lint                                  # every local handoff in this repository's store
+baton lint .git/baton/handoffs/lh_abc.md    # one handoff (the .md, or its .json record)
+baton lint a.md b.md --json                 # several files, as JSON for scripts
+baton lint --space local                    # name the space (only the local store, "local", is read)
+baton lint --repo ../app                    # the handoffs in another folder
+```
+
+```
+.git/baton/handoffs/lh_m1a2d12_00a012.md (id lh_m1a2d12_00a012): 2 findings (1 error, 1 warning)
+  error    missing-summary  The handoff has no summary or goal.
+           hint: Write what was done and where it stopped in the handoff note (baton handoff -m "..." or [note-file]), or include the session's goal with --prompts.
+  warning  missing-test-state  No test state or note about tests was recorded.
+           hint: Say whether tests ran and passed in the note (e.g. "Tests: npm test — 42 pass, 0 fail"), or a plan step, a failed command or a commit can mention them.
+
+.git/baton/handoffs/lh_m1a2d10_00a010.md (id lh_m1a2d10_00a010): ok — 0 findings
+
+Summary: 2 handoffs, 1 ok, 1 with errors (1 error, 1 warning).
+```
+
+A handoff is the pair `baton handoff` keeps in `.git/baton/handoffs/`: the record `<id>.json` and the markdown `<id>.md` (the note, an optional session brief, the code state, the patches). With no file named, lint reads every local handoff in the store, newest first, the same records `baton resume --list`, `baton timeline` and `baton gc` read; a file argument is the `.md` or the `.json` record, and the other half is read from beside it. The checks, in order, with what each finding is worth:
+
+- **Record** (error): the record file is there, is valid JSON and has every required field — the same check `baton doctor` makes (`v`, `id`, `name`, `version`, `from`, `created_at`, `tree`, `branch`). Missing content (`<id>.md`) is an error too.
+- **Summary or goal** (error): the sender's note is not empty, or the brief carries the session's goal (or latest request).
+- **Next steps** (warning): at least one plan step is still in progress or pending, or the note says `Next steps:` (on its own line or inline; `Next:`, `TODO:` or `Remaining:` on a line, or a `Next steps` heading).
+- **Files touched or code state** (info): the code state marker records the branch, commit and tree, or the brief (or working tree) names files changed.
+- **Test state** (warning): the note, goal, plan, questions, failed or unrecorded commands or commits mention tests.
+- **Prompts or context** (info): the session brief carries something — prompts, goal, latest request, plan, files, commands, questions or commits.
+
+A handoff is `ok` when it has no error findings; warnings and info are reported but do not fail it. Text prints one block per handoff with its file, id and `ok — N findings` or the finding count, each finding with its severity, code, message and a `hint:` of what to add, and a summary line. `--json` prints `{ ok, handoffs: [{ id, file, ok, findings: [{ severity, code, message, hint }] }] }` (`ok` is true when no handoff has an error; `severity` is `error`, `warning` or `info`; `file` is the handoff's `.md` relative to the folder when inside it). The command exits 0 when every handoff is ok and 1 when any has an error; a missing file argument is a clear `baton:` error, and an empty store prints `No handoffs to lint.` (exit 0). Lint is read-only: it never writes, imports or picks anything up. The id and file shown are masked (`maskSecrets`, home folders become `~`) and capped; handoff text (note, prompts, paths) is never printed. Pass `*.baton.json` bundles to `baton verify`, not lint.
 
 ## Clean up old handoffs and sessions
 
@@ -675,6 +710,14 @@ baton bundles [--repo DIR] [--json]
                            verify state: file, short session id, agent, exported at, title, ok or
                            broken with the checksum error; never imports or writes
                            [--json: array of { file, ok, error?, session, agent, exportedAt, title }]
+baton lint [file...]       check whether a handoff is good enough for another agent to pick up: summary
+                           or goal, next steps, files or code state, test state, prompts or context,
+                           and the record's required fields; no file: every local handoff in this
+                           repository's store (.git/baton/handoffs). Read-only; exits 0 when every
+                           handoff is ok, 1 when any has an error; empty store prints "No handoffs to
+                           lint."; --space names the space (only "local" is read)
+                           [--space S] [--repo DIR] [--json: { ok, handoffs: [{ id, file, ok,
+                           findings: [{ severity, code, message, hint }] }] }]
 baton gc [--days N] [--space S] [--apply]
                            clean up old sessions and handoffs in this repository's local store
                            (.git/baton): handoffs and imported sessions older than N days (default

@@ -31,6 +31,7 @@ import type { HandoffBundle } from './bundle.js';
 import { renderVerify, verifyBundleFile } from './verify.js';
 import { inspectBundles, renderBundles } from './bundles.js';
 import { GC_DEFAULT_DAYS, renderGc, runGc } from './gc.js';
+import { renderLint, runLint } from './lint.js';
 import { renderDoctor, runDoctor } from './doctor.js';
 import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
@@ -73,6 +74,15 @@ const HELP = [
   '                         machine); --space names the space (only the local store, "local", is cleaned)',
   '                         [--days N] [--space S] [--repo DIR] [--json] [--apply]',
   '                         [--json: { days, candidates: [{ kind, id, ageDays, bytes }], totals, removed? }]',
+  '  lint [file...]         is this handoff good enough for another agent to pick up? Checks the content',
+  '                         of handoff files (a .md or its .json record) or, with no file, every local',
+  '                         handoff in this repository\'s store (.git/baton/handoffs): a summary or goal,',
+  '                         next steps, files touched or a code state, a test state or note about tests,',
+  '                         prompts or context, and the record\'s required fields. Read-only; exit 0 when',
+  '                         every handoff is ok (warnings and info do not fail it), 1 when any has an',
+  '                         error; --space names the space (only the local store, "local", is read)',
+  '                         [--space S] [--repo DIR] [--json]',
+  '                         [--json: { ok, handoffs: [{ id, file, ok, findings: [{ severity, code, message, hint }] }] }]',
   '  mcp-config             print the MCP client config snippet for this machine',
   '                         [--client claude-code|claude-desktop|codex|open-interpreter|cursor|vscode|gemini|opencode|copilot|cline|roo|kilo|zed|continue|goose|qwen|crush|kimi|codebuff|codewhale|freehand|forge|openhands|vibe|amazon-q|deepcode|mimocode|omp|pi|jcode|janus|reasonix|qoder|qodercn|droid|devin|dsh]',
   '                         [--agent NAME]',
@@ -1697,6 +1707,17 @@ async function main(): Promise<void> {
         return;
       }
       console.log(renderVerify(result.summary!, { file: shortPath(resolved) }));
+      return;
+    }
+
+    case 'lint': {
+      // Read-only: is this handoff good enough for another agent to pick up? Checks the content
+      // (summary, next steps, files or code state, test state, prompts or context) and the
+      // record's required fields; never writes, imports or picks anything up.
+      const repo = path.resolve(values.repo ?? '.');
+      const report = await runLint(repo, { files: rest, space: values.space });
+      show(report, renderLint(report));
+      if (!report.ok) process.exitCode = 1;
       return;
     }
 

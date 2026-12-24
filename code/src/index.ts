@@ -33,6 +33,8 @@ export { VERIFY_LIMITS, renderVerify, verifyBundleFile, verifyBundleText } from 
 export type { VerifyResult, VerifySummary } from './verify.js';
 export { GC_DEFAULT_DAYS, GC_DAY_MS, GC_OLDEST_SHOWN, renderGc, runGc } from './gc.js';
 export type { GcCandidate, GcKind, GcOptions, GcReport, GcTotals } from './gc.js';
+export { LINT_LIMITS, lintHandoff, renderLint, runLint } from './lint.js';
+export type { LintFinding, LintHandoff, LintOptions, LintRecordError, LintReport, LintSeverity, LintSource } from './lint.js';
 export { BUNDLE_SKIP_DIRS, BUNDLE_SUFFIX, findBundleFiles, inspectBundles, renderBundles } from './bundles.js';
 export type { BundleEntry, BundlesReport } from './bundles.js';
 export { renderDoctor, runDoctor } from './doctor.js';

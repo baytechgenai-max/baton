@@ -502,7 +502,8 @@ function checkPin(setup: Setup, config: ConfigRead): DoctorCheck {
   return { name, state: 'ok', detail: `Certificate pinned to ${pinLabel(parsed)}; the client accepts only that certificate.` };
 }
 
-function recordProblem(rec: unknown, id: string): string | null {
+/** What is wrong with a local handoff record, or null when it has every required field (shared with `baton lint`). */
+export function recordProblem(rec: unknown, id: string): string | null {
   if (!isRecord(rec)) return 'not a JSON object';
   if (rec.v !== 1) return typeof rec.v === 'number' ? `unsupported version ${rec.v}` : 'missing or invalid field "v"';
   if (rec.id !== id) return 'id does not match the file name';
