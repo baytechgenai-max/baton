@@ -1,6 +1,7 @@
 import { readdir, stat } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import path from 'node:path';
+import { bundleTagsInput } from './bundle.js';
 import { verifyBundleFile } from './verify.js';
 
 /**
@@ -14,7 +15,9 @@ import { verifyBundleFile } from './verify.js';
  * id, agent, export time, title and whether it is ok or broken.
  *
  * Read-only: nothing is imported and no file is written. The strings come from `verify`'s summary,
- * already masked (`maskSecrets`, home folders become `~`) and capped.
+ * already masked (`maskSecrets`, home folders become `~`) and capped. Each entry carries the
+ * bundle's own tags (`baton tag`), and `{ tags }` narrows the list to bundles that have every
+ * named tag.
  */
 
 /** The file name ending of a handoff bundle (what `baton export --out FILE.baton.json` writes). */
@@ -38,6 +41,8 @@ export interface BundleEntry {
   exportedAt: string;
   /** Made from the files changed, as in `baton verify`; empty when the file is not a bundle. */
   title: string;
+  /** Local tags from the bundle's own `tags` (`baton tag`), valid and deduplicated; absent when none. */
+  tags?: string[];
 }
 
 export interface BundlesReport {
@@ -46,6 +51,15 @@ export interface BundlesReport {
   total: number;
   ok: number;
   broken: number;
+  /** The tag filter applied (normalized), present only when the list was filtered by tags. */
+  tags?: string[];
+  /** Bundles found in the folder before the tag filter; present only with a tag filter. */
+  found?: number;
+}
+
+export interface InspectBundlesOptions {
+  /** Keep only bundles that have every one of these tags (trimmed, lowercased as a tag is). */
+  tags?: readonly string[];
 }
 
 /** The `*.baton.json` regular files directly in `dir` (names only). */
@@ -95,15 +109,19 @@ function timeOf(iso: string): number {
 /**
  * Find and verify the bundles in `repoDir`: every `*.baton.json` at the top and one level down
  * (skipping `node_modules` and `.git`), checked with `verifyBundleFile`, newest export first.
- * Never imports or writes anything.
+ * Never imports or writes anything. With `{ tags }`, only bundles carrying every one of those tags
+ * are listed (a broken bundle's tags are read from its file the same way, since tags sit outside
+ * the checksum).
  */
-export async function inspectBundles(repoDir: string): Promise<BundlesReport> {
+export async function inspectBundles(repoDir: string, opts: InspectBundlesOptions = {}): Promise<BundlesReport> {
   const root = path.resolve(repoDir);
-  const bundles: BundleEntry[] = [];
+  const filter = opts.tags && opts.tags.length > 0 ? bundleTagsInput(opts.tags) : [];
+  const all: BundleEntry[] = [];
   for (const file of await findBundleFiles(root)) {
     const result = await verifyBundleFile(path.join(root, ...file.split('/')));
     const s = result.summary;
-    bundles.push({
+    const tags = s?.tags;
+    all.push({
       file,
       ok: result.ok,
       ...(result.ok ? {} : { error: result.errors[0] ?? 'The bundle does not verify.' }),
@@ -111,8 +129,11 @@ export async function inspectBundles(repoDir: string): Promise<BundlesReport> {
       agent: s?.agent_label ?? 'unknown',
       exportedAt: s?.exported_at ?? '',
       title: s?.title ?? '',
+      ...(tags && tags.length > 0 ? { tags } : {}),
     });
   }
+  const found = all.length;
+  const bundles = filter.length > 0 ? all.filter((b) => filter.every((t) => b.tags?.includes(t))) : all;
   bundles.sort((a, b) => {
     const ta = timeOf(a.exportedAt);
     const tb = timeOf(b.exportedAt);
@@ -120,7 +141,13 @@ export async function inspectBundles(repoDir: string): Promise<BundlesReport> {
     return a.file < b.file ? -1 : a.file > b.file ? 1 : 0;
   });
   const ok = bundles.filter((b) => b.ok).length;
-  return { bundles, total: bundles.length, ok, broken: bundles.length - ok };
+  return {
+    bundles,
+    total: bundles.length,
+    ok,
+    broken: bundles.length - ok,
+    ...(filter.length > 0 ? { tags: filter, found } : {}),
+  };
 }
 
 const plural = (n: number, word: string): string => `${n} ${n === 1 ? word : `${word}s`}`;
@@ -135,14 +162,24 @@ function when(iso: string): string {
 
 /** The bundles as a small table (a broken one's error under its row) and a summary line. */
 export function renderBundles(report: BundlesReport): string {
-  if (report.bundles.length === 0) return 'No handoff bundles (*.baton.json) found here.';
-  const header = ['File', 'Session', 'Agent', 'Exported', 'Title', 'State'];
+  const filter = report.tags && report.tags.length > 0 ? report.tags : undefined;
+  if (report.bundles.length === 0) {
+    if (!filter) return 'No handoff bundles (*.baton.json) found here.';
+    const found = report.found ?? 0;
+    return found === 0
+      ? `No handoff bundles tagged ${filter.join(', ')}: no bundles (*.baton.json) found here.`
+      : `No handoff bundles tagged ${filter.join(', ')} (${plural(found, 'bundle')} in this folder).`;
+  }
+  // A Tags column appears only when at least one listed bundle has tags, so untagged listings read as before.
+  const withTags = report.bundles.some((b) => b.tags && b.tags.length > 0);
+  const header = withTags ? ['File', 'Session', 'Agent', 'Exported', 'Title', 'Tags', 'State'] : ['File', 'Session', 'Agent', 'Exported', 'Title', 'State'];
   const rows = report.bundles.map((b) => [
     b.file,
     b.session.slice(0, 8) || 'unknown',
     b.agent,
     when(b.exportedAt),
     b.title || '—',
+    ...(withTags ? [b.tags?.join(',') || '—'] : []),
     b.ok ? 'ok' : 'broken',
   ]);
   const widths = header.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i]!.length)));
@@ -154,6 +191,6 @@ export function renderBundles(report: BundlesReport): string {
     if (!b.ok) out.push(`  error: ${b.error ?? 'the bundle does not verify'}`);
   });
   out.push('');
-  out.push(`Summary: ${plural(report.total, 'bundle')}, ${report.ok} ok, ${report.broken} broken.`);
+  out.push(`Summary: ${plural(report.total, 'bundle')}, ${report.ok} ok, ${report.broken} broken${filter ? ` (tagged ${filter.join(', ')})` : ''}.`);
   return out.join('\n');
 }

@@ -27,6 +27,15 @@ export const BUNDLE_FORMAT = 'baton-handoff-bundle';
 /** The bundle format this Baton writes and reads. */
 export const BUNDLE_VERSION = 1;
 
+/** Shape of one bundle tag, the same rule artifact tags follow on the hub: a-z, 0-9 and ._:- , 1-40 chars. */
+export const BUNDLE_TAG_RE = /^[a-z0-9][a-z0-9._:-]{0,39}$/;
+
+/** Most tags one bundle may carry (the hub's per-artifact limit too). */
+export const BUNDLE_TAG_MAX = 20;
+
+/** What a bundle tag may be, for messages: the hub's artifact tag rule. */
+export const BUNDLE_TAG_RULE = 'Tags are 1-40 chars of a-z, 0-9 and ._:- (e.g. "plan", "pr:142").';
+
 /** Caps on what a bundle carries and what an imported one may hold. */
 export const BUNDLE_LIMITS = {
   /** The whole file, bytes. */
@@ -77,8 +86,13 @@ export interface HandoffBundle {
   masked: number;
   /** Something was capped or trimmed to fit the limits. */
   truncated: boolean;
+  /**
+   * Local labels put on the bundle with `baton tag` (lowercase; at most 20); absent when there are
+   * none. Not covered by the checksum: tagging a bundle never invalidates its export.
+   */
+  tags?: string[];
   record: BundleRecord;
-  /** sha256 (hex) of the canonical JSON of every other field. */
+  /** sha256 (hex) of the canonical JSON of format, version, created_at, masked, truncated and record (not tags). */
   checksum: string;
 }
 
@@ -268,9 +282,77 @@ export function makeBundle(rec: SessionRecord, opts: { cwd?: string; now?: Date 
   return bundle;
 }
 
-/** The bundle as it is written to disk: pretty JSON with a trailing newline. */
+/**
+ * Trim and lowercase one bundle tag and check its shape (the hub's artifact tag rule); undefined
+ * when `raw` is not a string or does not fit.
+ */
+export function parseBundleTag(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const tag = raw.trim().toLowerCase();
+  return BUNDLE_TAG_RE.test(tag) ? tag : undefined;
+}
+
+/** A bad tag value as an error may show it: secrets masked (home folders become `~`), capped at 60. */
+function shownTag(raw: unknown): string {
+  const text = typeof raw === 'string' ? raw : String(raw);
+  const pre = capForMasking(text, 60 * 32);
+  const m = maskSecrets(pre.text.replace(/\s+/g, ' ').trim());
+  return m.text.length <= 60 && !pre.cut ? m.text : `${m.text.slice(0, 59).trimEnd()}…`;
+}
+
+/**
+ * Validate a tags value from a bundle file: an array of strings in the tag shape, trimmed,
+ * lowercased and deduplicated, at most 20. Throws a plain Error (parseBundle adds its prefix).
+ */
+export function validateBundleTags(value: unknown): string[] {
+  if (!Array.isArray(value)) throw new Error('tags must be an array of strings.');
+  const out: string[] = [];
+  for (const [i, raw] of value.entries()) {
+    const tag = parseBundleTag(raw);
+    if (tag === undefined) throw new Error(`tags[${i}] is not a valid tag: ${BUNDLE_TAG_RULE}`);
+    if (!out.includes(tag)) out.push(tag);
+  }
+  if (out.length > BUNDLE_TAG_MAX) throw new Error(`tags has too many entries (${out.length}; the limit is ${BUNDLE_TAG_MAX}).`);
+  return out;
+}
+
+/** checkTags: validateBundleTags with parseBundle's "Invalid handoff bundle: ..." error. */
+function checkTags(value: unknown): string[] {
+  try {
+    return validateBundleTags(value);
+  } catch (err) {
+    return bad(err instanceof Error ? err.message : String(err));
+  }
+}
+
+/**
+ * Tags given by a person (CLI arguments and `--tag` flags): trimmed, lowercased, validated in
+ * the tag shape, deduplicated, at most 20. Throws a plain error naming the bad value.
+ */
+export function bundleTagsInput(raws: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const raw of raws) {
+    const tag = parseBundleTag(raw);
+    if (tag === undefined) throw new Error(`"${shownTag(raw)}" is not a valid tag. ${BUNDLE_TAG_RULE}`);
+    if (!out.includes(tag)) out.push(tag);
+  }
+  if (out.length > BUNDLE_TAG_MAX) throw new Error(`At most ${BUNDLE_TAG_MAX} tags per bundle.`);
+  return out;
+}
+
+/** The bundle as it is written to disk: pretty JSON with a trailing newline and a fixed key order. */
 export function serializeBundle(bundle: HandoffBundle): string {
-  return JSON.stringify(bundle, null, 2) + '\n';
+  const ordered: HandoffBundle = {
+    format: bundle.format,
+    version: bundle.version,
+    created_at: bundle.created_at,
+    masked: bundle.masked,
+    truncated: bundle.truncated,
+    ...(bundle.tags && bundle.tags.length ? { tags: bundle.tags } : {}),
+    record: bundle.record,
+    checksum: bundle.checksum,
+  };
+  return JSON.stringify(ordered, null, 2) + '\n';
 }
 
 function bad(message: string): never {
@@ -359,7 +441,17 @@ export function parseBundle(text: string): HandoffBundle {
     ...(r.commits !== undefined ? { commits: checkStringArray(r.commits, 'record.commits', L.commits, L.commit) } : {}),
   };
   if (record.tool_calls < 0) bad('record.tool_calls must not be negative.');
-  return { ...body, record, checksum: expected };
+  const tags = raw.tags === undefined ? [] : checkTags(raw.tags);
+  return {
+    format: BUNDLE_FORMAT,
+    version: BUNDLE_VERSION,
+    created_at,
+    masked,
+    truncated: raw.truncated,
+    ...(tags.length ? { tags } : {}),
+    record,
+    checksum: expected,
+  };
 }
 
 function checkPlan(v: unknown): PlanStep[] {

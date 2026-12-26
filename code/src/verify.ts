@@ -1,5 +1,5 @@
 import { readFile, stat } from 'node:fs/promises';
-import { BUNDLE_FORMAT, BUNDLE_LIMITS, BUNDLE_VERSION, bundleChecksum, parseBundle } from './bundle.js';
+import { BUNDLE_FORMAT, BUNDLE_LIMITS, BUNDLE_VERSION, bundleChecksum, parseBundle, validateBundleTags } from './bundle.js';
 import type { HandoffBundle } from './bundle.js';
 import { sessionSpan } from './brief.js';
 import { capForMasking, maskSecrets } from './mask.js';
@@ -60,6 +60,8 @@ export interface VerifySummary {
   exported_at: string;
   masked: number;
   truncated: boolean;
+  /** Local tags put on the bundle with `baton tag` (same array as the bundle's `tags`); absent when there are none. */
+  tags?: string[];
   cwd?: string;
 }
 
@@ -104,6 +106,16 @@ function expectedChecksum(raw: Record<string, unknown>): string | undefined {
   return bundleChecksum(body);
 }
 
+/** The bundle's local tags as a summary shows them: valid tags only (empty when the value is bad). */
+function summaryTags(value: unknown): string[] {
+  if (value === undefined) return [];
+  try {
+    return validateBundleTags(value);
+  } catch {
+    return [];
+  }
+}
+
 /** Describe what a bundle-shaped object holds, defensively: any field may be missing or the wrong type. */
 function buildSummary(raw: Record<string, unknown>, computed: string): VerifySummary {
   const r = isObj(raw.record) ? raw.record : {};
@@ -122,6 +134,7 @@ function buildSummary(raw: Record<string, unknown>, computed: string): VerifySum
   const span = sessionSpan({ started, ended });
   const checksum = clean(str(raw.checksum), VERIFY_LIMITS.checksum);
   const cwd = typeof r.cwd === 'string' ? clean(r.cwd, VERIFY_LIMITS.cwd) : undefined;
+  const tags = summaryTags(raw.tags);
   return {
     format: str(raw.format),
     version: num(raw.version),
@@ -143,6 +156,7 @@ function buildSummary(raw: Record<string, unknown>, computed: string): VerifySum
     exported_at: clean(str(raw.created_at), 64),
     masked: num(raw.masked),
     truncated: raw.truncated === true,
+    ...(tags.length ? { tags } : {}),
     ...(cwd !== undefined ? { cwd } : {}),
   };
 }
@@ -210,6 +224,7 @@ export function renderVerify(summary: VerifySummary, opts: { file?: string } = {
     `  files changed: ${summary.files_changed}`,
     `  commands: ${summary.commands}`,
     `  next steps: ${summary.next_steps}`,
+    ...(summary.tags && summary.tags.length ? [`  tags: ${summary.tags.join(', ')}`] : []),
     `  exported at: ${when(summary.exported_at)}${notes.length ? `; ${notes.join('; ')}` : ''}`,
   ].join('\n');
 }
