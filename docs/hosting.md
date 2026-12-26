@@ -151,9 +151,26 @@ keeps the tools close to the files they work on.
 directory (`/data` in the image). It holds `spaces/<space-id>/space.json` (the
 space's name and token hashes), `spaces/<space-id>/log.jsonl` (its records) and
 `blobs/<first two hex digits>/<sha256>` (the content), plus `durable.json` when
-the hub runs with `BATON_FSYNC=1`. To restore, put the directory back and start
-the hub; it replays the logs at startup and compacts them when they grow.
-Temporary `*.tmp` files left by a crash are removed at the next start.
+the hub runs with `BATON_FSYNC=1`, and `spaces/<space-id>/log.cut.json` while a
+failed write could not be cut back off the log (below). To restore, put the
+directory back and start the hub; it replays the logs at startup and compacts
+them when they grow. Temporary `*.tmp` files left by a crash are removed at the
+next start.
+
+**Failed writes.** A write that could not be saved is cut back off `log.jsonl`.
+If a failed append left only part of a record and that cut-back fails too, the
+next record starts behind a `#` line. When the cut-back fails after a durable
+flush (`ftruncate` and the rewrite both fail), or after an append whose whole
+record had landed, the space's `log.cut.json` sidecar names the byte ranges
+that belonged to writes reported as failed, with a sha256 of those bytes,
+before the caller is told. Replay removes the union of every range whose bytes
+still match (each removed range becomes a `#` line, so a torn record never
+merges with the next one), ignores ranges that are reversed, out of range or no
+longer match, and keeps the sidecar working until the next start's compaction
+drops the bytes and deletes it. A durable start (`BATON_FSYNC=1`) flushes a
+sidecar found on disk right after the log. Only if the sidecar cannot be
+written either does the hub warn that a restart may replay a write reported as
+failed.
 
 **Upgrades.** `git pull`, then rebuild and restart (`docker compose ... up -d
 --build`). Logs are replayed on boot, so an upgrade is a restart. Rolling back
