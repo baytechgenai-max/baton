@@ -32,6 +32,7 @@ import { renderVerify, verifyBundleFile } from './verify.js';
 import { compareBundles, readCompareFile, renderCompareBundles } from './compare-bundles.js';
 import { HANDOFF_EXPORT_FORMAT, importHandoffExport, parseHandoffExport, renderExportHandoff, runExportHandoff, serializeHandoffExport } from './export-handoff.js';
 import { inspectBundles, renderBundles } from './bundles.js';
+import { importSpaceArchive, readSpaceArchiveFile, renderArchiveExport, renderArchiveImport, runSpaceArchive, serializeSpaceArchive } from './archive.js';
 import { GC_DEFAULT_DAYS, renderGc, runGc } from './gc.js';
 import { renderLint, runLint } from './lint.js';
 import { renderBoard, runBoard } from './board.js';
@@ -361,6 +362,28 @@ const HELP = [
   '                         --md FILE writes the Markdown to a file. Reads a session as handoff does,',
   '                         or a bundle written by `baton export`; masked as in the brief. The goal',
   '                         and latest prompt are included unless --no-prompt. [--repo DIR] [--json]',
+  '',
+  'Space archive: back up a hub space to one file and restore it into another space',
+  '  archive export [--out FILE] [--json]',
+  '                         read the configured space and write every live artifact version\'s metadata',
+  '                         and content bytes into one versioned JSON file (format "baton-space-archive",',
+  '                         version 1): each version with its name, version, kind, MIME, size, sha256,',
+  '                         tags, message, addressee, parent, author, time and acknowledgements, and each',
+  '                         distinct content blob once (text as UTF-8, binary as base64), with a sha256',
+  '                         checksum over all of it. Content is NOT masked (it is the space\'s data).',
+  '                         No --out: the archive JSON prints to stdout; --out FILE writes it and prints',
+  '                         a summary; --json prints the archive JSON to stdout either way.',
+  '  archive import <FILE> [--json]',
+  '                         check the archive (size, format, version, checksum, every blob against its',
+  '                         sha256, fields and caps), then publish each version in its original order into',
+  '                         the configured space — another space on this hub or any other (switch with',
+  '                         baton init, baton join, or --hub/--token): name, bytes, MIME, tags, message,',
+  '                         addressee and parent references are restored; a version the space already',
+  '                         holds unchanged is left alone, so importing again changes nothing. The hub',
+  '                         records the import as you and now; original authors, times and',
+  '                         acknowledgements stay in the archive metadata. A read-only token, or an',
+  '                         archive over the hub\'s limits, is refused before anything is written.',
+  '                         [--json: { space, hub, by, artifacts, totals }]',
   '',
   'Artifacts (with no hub set up, ls and pull read the handoffs kept in this repository) [--repo DIR]',
   '  push <file>            publish a file          [--name N] [--to WHO] [-m MSG] [-t TAG]...',
@@ -1936,6 +1959,42 @@ async function main(): Promise<void> {
       if (values.md !== undefined) return writeTo('md');
       show(report, renderReportMarkdown(report));
       return;
+    }
+
+    case 'archive': {
+      const action = rest[0];
+      if (action === 'export') {
+        // Every live artifact version of the configured space as one JSON file: metadata plus each
+        // distinct content blob. Read-only on the hub; --out writes the file, else stdout is the archive.
+        const c = await client();
+        const archive = await runSpaceArchive(c);
+        const text = serializeSpaceArchive(archive);
+        if (values.out === undefined) {
+          console.log(JSON.stringify(archive, null, 2));
+          return;
+        }
+        const file = path.resolve(values.out);
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, text);
+        if (values.json) {
+          console.log(JSON.stringify(archive, null, 2));
+          return;
+        }
+        console.log(renderArchiveExport(archive, { file, bytes: Buffer.byteLength(text, 'utf8') }));
+        return;
+      }
+      if (action === 'import') {
+        // Validate the whole archive first, then restore its versions into the configured space;
+        // a version already there unchanged is skipped, so a second import is a no-op.
+        const file = rest[1];
+        if (!file) throw new Error('Missing archive file: baton archive import <FILE> [--hub URL] [--token T] [--json].');
+        const archive = await readSpaceArchiveFile(path.resolve(file));
+        const c = await client();
+        const result = await importSpaceArchive(c, archive);
+        show(result, renderArchiveImport(result, archive));
+        return;
+      }
+      throw new Error('Usage: baton archive export [--out FILE] [--json] | baton archive import <FILE> [--json]. Run `baton --help` for details.');
     }
 
     case 'init': {

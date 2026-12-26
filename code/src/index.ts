@@ -17,6 +17,8 @@ export { BUNDLE_FORMAT, BUNDLE_LIMITS, BUNDLE_VERSION, bundleChecksum, bundleSum
 export type { BundleRecord, BundleSummary, HandoffBundle } from './bundle.js';
 export { HANDOFF_EXPORT_FORMAT, HANDOFF_EXPORT_LIMITS, HANDOFF_EXPORT_VERSION, handoffExportChecksum, importHandoffExport, makeHandoffExport, parseHandoffExport, pickExportHandoff, readHandoffExportFile, renderExportHandoff, runExportHandoff, serializeHandoffExport } from './export-handoff.js';
 export type { ExportHandoffOptions, HandoffExport } from './export-handoff.js';
+export { ARCHIVE_PAGE, SPACE_ARCHIVE_FORMAT, SPACE_ARCHIVE_LIMITS, SPACE_ARCHIVE_VERSION, importSpaceArchive, listAllVersions, makeSpaceArchive, parseSpaceArchive, readSpaceArchiveFile, renderArchiveExport, renderArchiveImport, runSpaceArchive, serializeSpaceArchive, spaceArchiveChecksum } from './archive.js';
+export type { ArchiveHub, ArchiveImportEntry, ArchiveImportResult, MakeSpaceArchiveInput, SpaceArchive, SpaceArchiveArtifact, SpaceArchiveBlob, SpaceArchiveCounts, SpaceArchiveEntry } from './archive.js';
 export { DIFF_LIMITS, buildDiff, renderDiff } from './diff.js';
 export type { DiffChangedFile, DiffChangedStep, DiffFile, DiffOptions, DiffSide, DiffStep, SessionDiff } from './diff.js';
 export { SEARCH_LIMITS, renderSearch, searchAgent, searchSessions } from './search.js';
