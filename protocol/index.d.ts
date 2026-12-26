@@ -156,7 +156,10 @@ export interface ListQuery {
   to?: string;
   kind?: string;
   all_versions?: boolean;
+  /** Only artifacts with a larger seq (newer than this one). */
   since_seq?: number;
+  /** Only artifacts with a smaller seq (older than this one), to page backwards through a space. */
+  before_seq?: number;
   limit?: number;
 }
 

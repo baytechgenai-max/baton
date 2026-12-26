@@ -142,6 +142,7 @@ export interface ListFilter {
   kind?: string;
   allVersions?: boolean;
   sinceSeq?: number;
+  beforeSeq?: number;
   limit?: number;
 }
 
@@ -1397,6 +1398,7 @@ export class Store extends EventEmitter {
     const consider = (a: ArtifactMeta): void => {
       if (a.deleted) return;
       if (f.sinceSeq !== undefined && a.seq <= f.sinceSeq) return;
+      if (f.beforeSeq !== undefined && a.seq >= f.beforeSeq) return;
       if (f.name && a.name !== f.name) return;
       if (f.prefix && !a.name.startsWith(f.prefix)) return;
       if (f.kind && a.kind !== f.kind) return;

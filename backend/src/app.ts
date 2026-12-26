@@ -372,6 +372,7 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
   app.get('/v1/artifacts', auth('read'), async (c) => {
     const q = (k: string): string | undefined => c.req.query(k) || undefined;
     const since = q('since_seq');
+    const before = q('before_seq');
     const limit = q('limit');
     const spaceId = c.get('space').id;
     const filter = {
@@ -384,6 +385,7 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
       kind: q('kind'),
       allVersions: q('all_versions') === '1',
       sinceSeq: since === undefined || !Number.isFinite(Number(since)) ? undefined : Number(since),
+      beforeSeq: before === undefined || !Number.isFinite(Number(before)) ? undefined : Number(before),
       limit: limit === undefined ? undefined : Number(limit),
     };
     const body = await store.view(spaceId, () => ({ artifacts: store.list(spaceId, filter).map(summary), seq: store.seq(spaceId) }));

@@ -248,6 +248,28 @@ test('space overview lists members across users, agents and machines', async () 
   assert.ok(s.body.members.some((m: any) => m.who.user === 'alice'));
 });
 
+test('list pages backwards through older artifacts with before_seq', async () => {
+  for (let i = 0; i < 5; i++) {
+    const r = await api('POST', '/v1/artifacts', { token, who: alice, json: { name: `paging/${i}.md`, content: `page ${i}` } });
+    assert.equal(r.status, 201);
+  }
+  const base = '/v1/artifacts?prefix=paging/&all_versions=1&limit=2';
+  const p1 = await api('GET', base, { token });
+  assert.equal(p1.status, 200);
+  assert.deepEqual(p1.body.artifacts.map((a: any) => a.name), ['paging/4.md', 'paging/3.md']);
+  const before1 = Math.min(...p1.body.artifacts.map((a: any) => a.seq));
+  const p2 = await api('GET', `${base}&before_seq=${before1}`, { token });
+  assert.deepEqual(p2.body.artifacts.map((a: any) => a.name), ['paging/2.md', 'paging/1.md']);
+  const before2 = Math.min(...p2.body.artifacts.map((a: any) => a.seq));
+  const p3 = await api('GET', `${base}&before_seq=${before2}`, { token });
+  assert.deepEqual(p3.body.artifacts.map((a: any) => a.name), ['paging/0.md']);
+  assert.equal(p3.body.artifacts[0].seq, before2 - 1);
+  // A malformed before_seq is ignored, like since_seq.
+  const bad = await api('GET', `${base}&before_seq=abc`, { token });
+  assert.equal(bad.status, 200);
+  assert.equal(bad.body.artifacts.length, 2);
+});
+
 test('web UI route responds with a strict CSP', async () => {
   const res = await api('GET', '/');
   assert.equal(res.status, 200);

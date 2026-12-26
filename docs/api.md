@@ -75,7 +75,7 @@ Each name keeps its newest 100 live versions by default (per-hub `BATON_VERSIONS
 
 | Endpoint | Returns |
 | --- | --- |
-| `GET /v1/artifacts?q=&prefix=&tag=&author=&to=&kind=&all_versions=1&since_seq=&limit=` | `{"artifacts": [...], "seq": N}`, newest first: the latest version of each name unless `all_versions`. `since_seq` returns only newer artifacts. `limit` defaults to 50 (1–500). `seq` is the space's sequence number, to pass as `since_seq` next time. |
+| `GET /v1/artifacts?q=&prefix=&tag=&author=&to=&kind=&all_versions=1&since_seq=&before_seq=&limit=` | `{"artifacts": [...], "seq": N}`, newest first: the latest version of each name unless `all_versions`. `since_seq` returns only newer artifacts (`seq` greater than it); `before_seq` returns only older ones (`seq` smaller than it), so a client can page backwards through a space: pass the smallest `seq` on the page as `before_seq` for the next one. `limit` defaults to 50 (1–500). `seq` is the space's sequence number, to pass as `since_seq` next time. |
 | `GET /v1/resolve?name=&version=&content=1&max_bytes=` | `{"artifact": {...}}`, with `content` and `truncated` when asked |
 | `GET /v1/history?name=` | `{"versions": [...]}` newest first |
 | `GET /v1/artifacts/:id?content=1&binary=1` | `{"artifact": {...}}`; `binary=1` adds `content_base64` |
