@@ -72,6 +72,8 @@ baton import FILE.baton.json
                          # check version/checksum/fields; register it in .git/baton/sessions (never committed)
 baton verify <FILE.baton.json> [--json]
                          # check a bundle without importing or writing anything: format, version, checksum and fields; print OK and a masked summary (session id, agent, title, time, files changed, commands, next steps, exported at), or exit 1 with the reason; --json prints { ok, errors, summary }
+baton compare-bundles <A.baton.json> <B.baton.json> [--json]
+                         # what changed between two exported bundles: validates both the way verify does (errors name the file), then lists differences in their session records — id, agent, folder, times, tool calls, plan tool, prompts (count, added, removed, order), files touched (added, removed, changed), plan steps (added, removed, status), commands (added, removed, outcome), open questions and commits — as only in A, only in B or changed; "identical content" when the records match (export metadata is not compared); masked and capped; read-only; --json prints { a, b, same, differences: [{ field, a, b }] }
 baton bundles [--repo DIR] [--json]
                          # list the bundles in this folder (*.baton.json at the top and one level down, skipping node_modules and .git) newest first: file, short session id, agent, exported at, title, ok or broken with the checksum error, and a summary line; read-only; --json prints [{ file, ok, error?, session, agent, exportedAt, title }]
 baton lint [file...] [--space S] [--repo DIR] [--json]

@@ -29,6 +29,7 @@ import type { SessionAgent, SessionRecord } from './session.js';
 import { bundleSummary, bundleToRecord, importBundle, listBundles, makeBundle, pickBundle, readBundleFile, serializeBundle } from './bundle.js';
 import type { HandoffBundle } from './bundle.js';
 import { renderVerify, verifyBundleFile } from './verify.js';
+import { compareBundles, readCompareFile, renderCompareBundles } from './compare-bundles.js';
 import { inspectBundles, renderBundles } from './bundles.js';
 import { GC_DEFAULT_DAYS, renderGc, runGc } from './gc.js';
 import { renderLint, runLint } from './lint.js';
@@ -308,6 +309,15 @@ const HELP = [
   '                         what it holds (session id, agent, title, time, files changed, commands,',
   '                         next steps, exported at). Exit code 1 on a missing or bad file, wrong',
   '                         format or checksum mismatch; [--json]: { ok, errors, summary }',
+  '  compare-bundles <A.baton.json> <B.baton.json> [--json]',
+  '                         compare two exported bundles: read and validate both the way `baton verify`',
+  '                         does, then list what differs in their session records — session id, agent,',
+  '                         folder, times, tool calls, plan tool, prompts (count, added, removed,',
+  '                         order), files touched (added, removed, changed), plan steps (added,',
+  '                         removed, status), commands (added, removed, outcome), open questions and',
+  '                         commits — as only in A, only in B or changed fields; "identical content"',
+  '                         when the records match (export metadata is not compared). Masked as in',
+  '                         verify; [--json]: { a, b, same, differences: [{ field, a, b }] }',
   '  bundles [--repo DIR] [--json]',
   '                         list the handoff bundles in this folder (*.baton.json at the top and one',
   '                         level down, skipping node_modules and .git), newest first, with their',
@@ -1749,6 +1759,20 @@ async function main(): Promise<void> {
       }
       const report = await runGc(repo, { days, space: values.space, apply: Boolean(values.apply) });
       show(report, renderGc(report));
+      return;
+    }
+
+    case 'compare-bundles': {
+      // Read-only: read and validate both bundles the way `baton verify` does, then list what
+      // differs between their session records. Export metadata (created_at, masked, truncated,
+      // checksum) is not compared; nothing is imported or written.
+      const wantA = rest[0];
+      const wantB = rest[1];
+      if (!wantA || !wantB) throw new Error('Compare two bundles: baton compare-bundles <a.baton.json> <b.baton.json> [--json]');
+      const bundleA = await readCompareFile(path.resolve(wantA));
+      const bundleB = await readCompareFile(path.resolve(wantB));
+      const comparison = compareBundles(bundleA, bundleB, { a: wantA, b: wantB });
+      show(comparison, renderCompareBundles(comparison));
       return;
     }
 

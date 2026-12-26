@@ -11,7 +11,7 @@ baton handoff --from-session     # where Claude Code stopped: shows the brief, k
 baton resume                     # Codex, in the same folder or a worktree: the brief, as AGENTS.md
 ```
 
-The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To see which agent did how much here, `baton stats` totals the folder's sessions per agent — counts and times only (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below). To check that this machine's Baton setup is healthy — the config file, the hub, a pinned certificate, the repository's handoffs and who you are — `baton doctor` prints a short table (below). To see the handoff bundles sitting in this folder and whether each still verifies, `baton bundles` lists them newest first with ok or the checksum error (below). To clean up old handoffs and imported sessions kept in the repository, `baton gc` lists what is older than 30 days and removes it with `--apply` (below). To see what happened in this folder over the last N days — handoffs published and their states, which agents were active, sessions started, what is still waiting — `baton digest` prints a short digest, or writes it as Markdown with `--md FILE` To check whether a handoff is good enough for another agent to pick up — its summary, next steps, files or code state, test state, prompts or context, and the record's required fields — `baton lint` checks named handoff files or the handoffs kept in the repository (below). To see the repository's handoffs at a glance — waiting, picked up and sent side by side, each with its sender, addressee and age — `baton board` prints them as a board (below).
+The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To see which agent did how much here, `baton stats` totals the folder's sessions per agent — counts and times only (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below). To check that this machine's Baton setup is healthy — the config file, the hub, a pinned certificate, the repository's handoffs and who you are — `baton doctor` prints a short table (below). To see the handoff bundles sitting in this folder and whether each still verifies, `baton bundles` lists them newest first with ok or the checksum error (below). To clean up old handoffs and imported sessions kept in the repository, `baton gc` lists what is older than 30 days and removes it with `--apply` (below). To see what happened in this folder over the last N days — handoffs published and their states, which agents were active, sessions started, what is still waiting — `baton digest` prints a short digest, or writes it as Markdown with `--md FILE` To check whether a handoff is good enough for another agent to pick up — its summary, next steps, files or code state, test state, prompts or context, and the record's required fields — `baton lint` checks named handoff files or the handoffs kept in the repository (below). To see the repository's handoffs at a glance — waiting, picked up and sent side by side, each with its sender, addressee and age — `baton board` prints them as a board (below). To see what changed between two exported bundles — prompts, files touched, plan steps, commands, open questions and commits — `baton compare-bundles A.baton.json B.baton.json` lists what is only in A, only in B or changed, or says the content is identical (below).
 The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. `baton status` shows where you are in one screen — who you are, the hub and whether it answers, the handoffs waiting for you, what this folder keeps and its newest session (below). To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To see which agent did how much here, `baton stats` totals the folder's sessions per agent — counts and times only (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below).
 
 The quickest way to try it needs only Node.js 20+ and git, no clone (nothing is on npm yet): npx installs Baton from this repository and builds it once, about 15 seconds the first time, then each command starts in about 2 seconds. In the folder Claude Code worked in:
@@ -242,6 +242,41 @@ Summary: 3 bundles, 2 ok, 1 broken.
 Each file is checked the same way `baton verify` checks one: the format, the version, the sha256 checksum recomputed the way `baton export` writes it, and every field and cap. The table gives the file (relative to the folder, `/` separators), the short session id, the agent, when it was exported (UTC), the title made from the files changed, and `ok` or `broken`, with the error under any broken row (a checksum mismatch, bad JSON, a wrong format or version). `--json` prints the array in the same order, each entry `{ file, ok, error?, session, agent, exportedAt, title }`: `error` only when broken, `session` the full id (the table shows its first 8 characters), `agent` the agent as people read it, `exportedAt` the bundle's `created_at`, and the strings masked and capped as in `baton verify`. A file named `*.baton.json` that is not a bundle is still listed, broken, with `unknown` / empty fields.
 
 `baton bundles` is read-only: it never imports a bundle into `.git/baton` and never writes a file. A folder with no bundles prints `No handoff bundles (*.baton.json) found here.` and `--json` prints `[]`.
+
+## Compare two bundles
+
+`baton compare-bundles` answers what changed between two exported bundles (`*.baton.json`): the same session exported twice, or two exports of a session before and after more work. It reads and validates both files the way `baton verify` does, then compares their session records:
+
+```bash
+baton compare-bundles a.baton.json b.baton.json          # readable list of differences
+baton compare-bundles a.baton.json b.baton.json --json   # { a, b, same, differences: [{ field, a, b }] }
+```
+
+```
+baton compare-bundles: a.baton.json vs b.baton.json
+
+Differences in the session record (5; - only in A, + only in B, ~ changed):
+  prompts.only_a  - Now add tests
+  prompts.only_b  + Now add tests and docs
+  files.changed   ~ src/a.ts: edited in A, created in B
+  files.only_a    - src/b.ts (created)
+  files.only_b    + src/c.ts (created)
+
+Summary: 5 differences.
+```
+
+Two bundles whose records match print `No differences: identical content in the session record (...)` and `--json` gives `same: true` with `differences: []`. Export metadata (`created_at`, `masked`, `truncated`, `checksum`) is not content, so two exports of the same record at different times are identical content.
+
+What is compared, in this order; each difference is `{ field, a, b }`, where `a` is null when the value is only in B and `b` is null when only in A:
+
+- **Session meta**: `id`, `agent`, `cwd`, `start`, `end` (ISO times), `tool_calls`, `plan_tool` — `A: …  B: …`.
+- **Prompts**: `prompts.count` when the counts differ; `prompts.only_a` / `prompts.only_b` for each prompt only one bundle has (added / removed); `prompts.order` (arrays of prompts) when the same prompts are in another order.
+- **Files touched**: `files.only_a` / `files.only_b` (`{ path, change }`), and `files.changed` (`{ path, change }` on each side) when a path has a different change kind (`created`, `edited`, `deleted` or `command`).
+- **Plan steps**: `plan.only_a` / `plan.only_b` (`{ step, status }`), `plan.changed` when the same step has another status (`pending`, `in_progress`, `completed`), and `plan.order` when the same steps are in another order.
+- **Commands**: `commands.only_a` / `commands.only_b` (`{ command, failed, exit?, unrecorded? }`), and `commands.changed` when the same command line has a different outcome (ok, failed, exit code, outcome not recorded).
+- **Open questions and commits**: `questions.only_a` / `questions.only_b` and `commits.only_a` / `commits.only_b` for those only one bundle has.
+
+A bundle (format v1) carries a session record, not a handoff record: it has no handoff name or state; the bundle's open questions are its notes. Order is compared for prompts and plan steps; files, questions and commits are compared as sets. Both files must be valid bundles — a missing, unreadable, oversized, non-JSON, wrong-format, wrong-version, tampered (checksum mismatch) or malformed file exits 1 with `baton: <file>: <what is wrong>` on stderr, as `baton verify` reports it. `--json` prints exactly `{ a, b, same, differences }` (`a` and `b` are the file names as given; each difference has `field`, `a`, `b`). Read-only: nothing is imported or written. Every string is masked (`maskSecrets`, home folders become `~`) and capped before it is compared or printed, as in `baton verify` and `baton diff`.
 
 ## Lint a handoff before handing it on
 
@@ -740,6 +775,15 @@ baton verify <FILE.baton.json>
                            what it holds (session id, agent, title, time, files changed, commands,
                            next steps, exported at); exit 1 on a missing or bad file, wrong format or
                            checksum mismatch  [--json: { ok, errors, summary }]
+baton compare-bundles <A.baton.json> <B.baton.json> [--json]
+                           compare two exported bundles: read and validate both the way `baton verify`
+                           does, then list what differs in their session records — session id, agent,
+                           folder, times, tool calls, plan tool, prompts (count, added, removed,
+                           order), files touched (added, removed, changed), plan steps (added,
+                           removed, status), commands (added, removed, outcome), open questions
+                           and commits — as only in A, only in B or changed; "identical content"
+                           when the records match (export metadata is not compared); masked as in
+                           verify  [--json: { a, b, same, differences: [{ field, a, b }] }]
 baton bundles [--repo DIR] [--json]
                            list the handoff bundles in this folder (*.baton.json at the top and one
                            level down, skipping node_modules and .git), newest first, with their

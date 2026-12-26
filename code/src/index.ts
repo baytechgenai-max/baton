@@ -33,6 +33,8 @@ export { buildReport, escapeHtml, renderReportHtml, renderReportMarkdown } from 
 export type { ReportCounts, SessionReport } from './report.js';
 export { VERIFY_LIMITS, renderVerify, verifyBundleFile, verifyBundleText } from './verify.js';
 export type { VerifyResult, VerifySummary } from './verify.js';
+export { COMPARE_BUNDLES_LIMITS, compareBundles, readCompareFile, renderCompareBundles } from './compare-bundles.js';
+export type { BundleComparison, BundleDifference, CompareBundlesOptions } from './compare-bundles.js';
 export { GC_DEFAULT_DAYS, GC_DAY_MS, GC_OLDEST_SHOWN, renderGc, runGc } from './gc.js';
 export type { GcCandidate, GcKind, GcOptions, GcReport, GcTotals } from './gc.js';
 export { LINT_LIMITS, lintHandoff, renderLint, runLint } from './lint.js';
