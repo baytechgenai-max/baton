@@ -15,6 +15,8 @@ export { BRIEF_LIMITS, buildBrief, formatBrief, formatFor, parseBrief, renderBri
 export type { BriefContext, BriefFormat, BriefOptions, SessionBrief } from './brief.js';
 export { BUNDLE_FORMAT, BUNDLE_LIMITS, BUNDLE_VERSION, bundleChecksum, bundleSummary, bundleToRecord, importBundle, listBundleFiles, listBundles, makeBundle, parseBundle, pickBundle, readBundleFile, serializeBundle } from './bundle.js';
 export type { BundleRecord, BundleSummary, HandoffBundle } from './bundle.js';
+export { HANDOFF_EXPORT_FORMAT, HANDOFF_EXPORT_LIMITS, HANDOFF_EXPORT_VERSION, handoffExportChecksum, importHandoffExport, makeHandoffExport, parseHandoffExport, pickExportHandoff, readHandoffExportFile, renderExportHandoff, runExportHandoff, serializeHandoffExport } from './export-handoff.js';
+export type { ExportHandoffOptions, HandoffExport } from './export-handoff.js';
 export { DIFF_LIMITS, buildDiff, renderDiff } from './diff.js';
 export type { DiffChangedFile, DiffChangedStep, DiffFile, DiffOptions, DiffSide, DiffStep, SessionDiff } from './diff.js';
 export { SEARCH_LIMITS, renderSearch, searchAgent, searchSessions } from './search.js';

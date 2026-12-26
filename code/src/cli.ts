@@ -30,6 +30,7 @@ import { bundleSummary, bundleToRecord, importBundle, listBundles, makeBundle, p
 import type { HandoffBundle } from './bundle.js';
 import { renderVerify, verifyBundleFile } from './verify.js';
 import { compareBundles, readCompareFile, renderCompareBundles } from './compare-bundles.js';
+import { HANDOFF_EXPORT_FORMAT, importHandoffExport, parseHandoffExport, renderExportHandoff, runExportHandoff, serializeHandoffExport } from './export-handoff.js';
 import { inspectBundles, renderBundles } from './bundles.js';
 import { GC_DEFAULT_DAYS, renderGc, runGc } from './gc.js';
 import { renderLint, runLint } from './lint.js';
@@ -294,6 +295,15 @@ const HELP = [
   '  send [name|id]         send a handoff kept in this repository to the hub, once one is set up (a teammate',
   '                         joined): same sender, addressee and brief; recorded here as sent. No name: the',
   '                         newest waiting one. [--to WHO] to address someone else [--repo DIR] [--version N]',
+  '  export-handoff [name]  one local handoff from this repository\'s store (the named one, or the newest',
+  '                         with no name; name@N or --version N picks another version) as one portable',
+  '                         file you can send over chat: the record, the handoff markdown content and a',
+  '                         sha256 checksum (format "baton-handoff-export", version 1). Secrets and home',
+  '                         folders are masked as in the brief and the report (*** and ~). No --out: the',
+  '                         file JSON prints to stdout; --out FILE writes it and prints a summary with how',
+  '                         to import it; --json prints the file JSON to stdout either way.',
+  '                         [--out FILE] [--version N] [--repo DIR] [--json]',
+  '                         [--json: { format, version, created_at, masked, truncated, record, content, checksum }]',
   '',
   'Portable session bundles: move a session brief to a machine with no session store and no hub [--repo DIR]',
   '  export <session-id|latest|AGENT> --out FILE.baton.json',
@@ -305,6 +315,9 @@ const HELP = [
   '                         check the format version, checksum and fields, then register it as a local',
   '                         session of this repository (.git/baton/sessions, never committed) so',
   '                         `baton handoff --from-session <id>` finds it (then `baton resume` as usual).',
+  '                         A handoff export (from `baton export-handoff`) is checked the same way and',
+  '                         added to this repository\'s local handoffs (.git/baton/handoffs), so',
+  '                         `baton resume <name>` picks it up.',
   '  verify <FILE.baton.json>',
   '                         check a bundle without importing or writing anything: format, version,',
   '                         checksum (recomputed as `baton export` writes it) and a masked summary of',
@@ -1213,6 +1226,19 @@ async function looksLikeBundle(file: string): Promise<boolean> {
   }
 }
 
+/** Whether a file starts like a handoff export (`"format": "baton-handoff-export"`), read from its first bytes. */
+async function looksLikeHandoffExport(file: string): Promise<boolean> {
+  const fh = await open(file, 'r').catch(() => undefined);
+  if (!fh) return false;
+  try {
+    const buf = Buffer.alloc(4096);
+    const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+    return new RegExp(`"format"\\s*:\\s*"${HANDOFF_EXPORT_FORMAT}"`).test(buf.subarray(0, bytesRead).toString('utf8'));
+  } finally {
+    await fh.close();
+  }
+}
+
 /**
  * What `baton report` reads: a bundle file (`*.baton.json`, or any existing `.json` that holds a
  * bundle), else a session picked the way `handoff --from-session` picks it (falling back to a
@@ -1707,11 +1733,56 @@ async function main(): Promise<void> {
       return;
     }
 
+    case 'export-handoff': {
+      // One local handoff from this repository's store as one portable JSON file to send over chat:
+      // the record, the markdown content (masked as in the brief and the report) and a sha256
+      // checksum. Read-only; --out writes the file, otherwise stdout is the file JSON itself.
+      const repoDir = path.resolve(values.repo ?? '.');
+      let version: number | undefined;
+      if (values.version !== undefined) {
+        if (!/^\d+$/.test(values.version) || Number(values.version) < 1) throw new Error('--version must be a positive whole number.');
+        version = Number(values.version);
+      }
+      const exp = await runExportHandoff(repoDir, { ...(rest[0] !== undefined ? { ref: rest[0] } : {}), ...(version !== undefined ? { version } : {}) });
+      const text = serializeHandoffExport(exp);
+      if (values.out === undefined) {
+        // The file JSON itself on stdout, so `baton export-handoff > handoff.json` writes the same file.
+        console.log(JSON.stringify(exp, null, 2));
+        return;
+      }
+      const file = path.resolve(values.out);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, text);
+      if (values.json) {
+        console.log(JSON.stringify(exp, null, 2));
+        return;
+      }
+      console.log(renderExportHandoff(exp, { file, bytes: Buffer.byteLength(text, 'utf8') }));
+      return;
+    }
+
     case 'import': {
       const file = rest[0];
-      if (!file) throw new Error('Missing bundle file: baton import <file.baton.json> [--repo DIR].');
+      if (!file) throw new Error('Missing file: baton import <file.baton.json|handoff-export.json> [--repo DIR].');
       const repoDir = path.resolve(values.repo ?? '.');
       const source = path.resolve(file);
+      // A handoff export (from `baton export-handoff`) is validated the same way and added to this
+      // repository's local handoff store (.git/baton/handoffs), where `baton resume` finds it.
+      if (await looksLikeHandoffExport(source)) {
+        const exp = parseHandoffExport(await readFile(source, 'utf8'));
+        const { dir, file: stored, already } = await importHandoffExport(repoDir, exp);
+        const h = exp.record;
+        show(
+          { handoff: h, export: exp, file: stored, dir, already, source },
+          [
+            `${already ? 'Already imported' : 'Imported'} handoff ${h.name} v${h.version} (${h.id}, from ${h.from.user}/${h.from.agent}@${h.from.machine}; ${exp.masked} secret(s) masked):`,
+            `  kept in ${shortPath(dir)} (inside .git: never committed)`,
+            `  resume it in the same repository:  baton resume ${/\s/.test(h.name) ? JSON.stringify(h.name) : h.name}   (\`baton resume --list\` lists them)`,
+            '  it carries the sender\'s code state: resuming needs a clone of that repository with the commits it starts from',
+          ].join('\n'),
+        );
+        return;
+      }
       const bundle = await readBundleFile(source);
       const { file: stored, already } = await importBundle(repoDir, bundle);
       const s = bundleSummary(bundle);
