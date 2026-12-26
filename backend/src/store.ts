@@ -48,6 +48,12 @@ interface SpaceState {
    * stays a line of its own that replay skips, instead of swallowing the next good record.
    */
   tornTail: boolean;
+  /**
+   * Bytes of an append that was reported as failed and could not be cut off (and may also
+   * have missed the `log.cut.json` sidecar if that write failed). Kept in memory so a failed
+   * flush's reload, which reads the log back, skips them too. A restart relies on the sidecar.
+   */
+  pendingCuts: LogCut[];
   /** With fsync on: group commit for this space's log, created by the first append in this process. */
   commit?: LogCommit;
 }
@@ -216,11 +222,25 @@ export const NODE_IO: DiskIO = {
       flags = 'r+';
     }
     const handle = await open(file, flags);
+    let failure: unknown;
+    let failed = false;
     try {
       await handle.sync();
-    } finally {
-      await handle.close().catch(() => {});
+    } catch (err) {
+      failure = err;
+      failed = true;
     }
+    try {
+      // A delayed write error can surface only on close (NFS and similar): it means the flush
+      // did not reach stable storage, so it is a failed flush, not a detail to ignore.
+      await handle.close();
+    } catch (err) {
+      if (!failed) {
+        failure = err;
+        failed = true;
+      }
+    }
+    if (failed) throw failure;
   },
 };
 
@@ -320,6 +340,83 @@ function withoutCuts(log: Buffer, cuts: LogCut[]): { text: string; applied: numb
   }
   parts.push(log.subarray(at));
   return { text: Buffer.concat(parts).toString('utf8'), applied };
+}
+
+const HEX64_RE = /^[a-f0-9]{64}$/;
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isIdentity(value: unknown): value is Identity {
+  return isObject(value) && typeof value.user === 'string' && typeof value.agent === 'string' && typeof value.machine === 'string';
+}
+
+function isAck(value: unknown): value is Ack {
+  return isObject(value) && isIdentity(value.by) && typeof value.at === 'string' && (value.note === undefined || typeof value.note === 'string');
+}
+
+/** A stored `space.json` with the directory's own id and every field the routes read. */
+function isSpaceFile(value: unknown, dirId: string): value is SpaceFile {
+  if (!isObject(value)) return false;
+  return (
+    value.id === dirId &&
+    typeof value.name === 'string' &&
+    typeof value.created_at === 'string' &&
+    typeof value.read_hash === 'string' &&
+    HEX64_RE.test(value.read_hash) &&
+    typeof value.write_hash === 'string' &&
+    HEX64_RE.test(value.write_hash)
+  );
+}
+
+/** One artifact record as the store writes it (a `put` line, or a compacted one). */
+function isArtifactRecord(value: unknown, spaceId: string): value is ArtifactMeta {
+  if (!isObject(value)) return false;
+  if (typeof value.id !== 'string' || value.id === '' || value.space !== spaceId) return false;
+  if (typeof value.name !== 'string' || value.name === '') return false;
+  if (!Number.isSafeInteger(value.seq) || (value.seq as number) < 0) return false;
+  if (!Number.isSafeInteger(value.version) || (value.version as number) < 1) return false;
+  if (typeof value.kind !== 'string' || typeof value.mime !== 'string' || typeof value.text !== 'boolean') return false;
+  if (!Number.isSafeInteger(value.size) || (value.size as number) < 0) return false;
+  if (typeof value.sha256 !== 'string' || !HEX64_RE.test(value.sha256)) return false;
+  if (!Array.isArray(value.tags) || !value.tags.every((t) => typeof t === 'string')) return false;
+  if (value.message !== undefined && typeof value.message !== 'string') return false;
+  if (value.to !== undefined && typeof value.to !== 'string') return false;
+  if (value.parent !== undefined && typeof value.parent !== 'string') return false;
+  if (value.preview !== undefined && typeof value.preview !== 'string') return false;
+  if (!isIdentity(value.author) || typeof value.created_at !== 'string') return false;
+  if (value.deleted !== undefined && typeof value.deleted !== 'boolean') return false;
+  if (value.share !== undefined && typeof value.share !== 'string') return false;
+  if (value.acks !== undefined && (!Array.isArray(value.acks) || !value.acks.every(isAck))) return false;
+  return true;
+}
+
+/**
+ * Whether a parsed log line is a record `apply` can take whole. A corrupt line (bad JSON, or
+ * valid JSON of the wrong shape) is skipped on replay instead of half-applying itself (a
+ * missing `size` turned `bytes` into NaN; a missing `name` listed an artifact without one).
+ */
+function isLogRecord(rec: unknown, spaceId: string): rec is LogRecord {
+  if (!isObject(rec)) return false;
+  switch (rec.t) {
+    case 'put':
+      return isArtifactRecord(rec.a, spaceId);
+    case 'ack':
+      return typeof rec.id === 'string' && isAck(rec.ack);
+    case 'del':
+      return typeof rec.id === 'string' && isIdentity(rec.by) && typeof rec.at === 'string';
+    case 'share':
+      return typeof rec.id === 'string' && typeof rec.share === 'string' && rec.share !== '';
+    case 'unshare':
+      return typeof rec.id === 'string';
+    case 'seq':
+      return Number.isSafeInteger(rec.n) && (rec.n as number) >= 0;
+    case 'names':
+      return isObject(rec.v) && Object.values(rec.v).every((n) => Number.isSafeInteger(n) && (n as number) >= 0);
+    default:
+      return false;
+  }
 }
 
 /**
@@ -579,6 +676,7 @@ function newState(info: SpaceFile): SpaceState {
     seq: 0,
     bytes: 0,
     tornTail: false,
+    pendingCuts: [],
     artifacts: new Map(),
     byName: new Map(),
     presence: new Map(),
@@ -685,32 +783,55 @@ export class Store extends EventEmitter {
       if (!entry.isDirectory()) continue;
       const dir = path.join(this.dir, 'spaces', entry.name);
       swept += await sweepDir(dir, SPACE_TMP_RE, cutoff, (f) => this.removeFile(f));
-      let info: SpaceFile;
+      let parsed: unknown;
       try {
-        info = JSON.parse(await readFile(path.join(dir, 'space.json'), 'utf8')) as SpaceFile;
-      } catch {
+        parsed = JSON.parse(await readFile(path.join(dir, 'space.json'), 'utf8'));
+      } catch (err) {
+        // A space directory whose space.json never landed (a crash during creation) is just skipped.
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          console.warn(`[baton] skipped space ${entry.name}: unreadable space.json (${(err as Error).message})`);
+        }
         continue;
       }
+      if (!isSpaceFile(parsed, entry.name)) {
+        // E.g. null, a list, missing hashes, or an id that is not this directory's: taking it
+        // would crash startup or write the log into a directory that does not exist.
+        console.warn(`[baton] skipped space ${entry.name}: space.json is not a valid space record`);
+        continue;
+      }
+      const info = parsed;
       const state = newState(info);
       this.spaces.set(info.id, state);
       const logPath = path.join(dir, 'log.jsonl');
       if (!existsSync(logPath)) continue;
       let records: number;
-      if (existsSync(path.join(dir, LOG_CUTS))) {
-        const log = await readFile(logPath);
-        const { text, applied } = withoutCuts(log, await readLogCuts(dir));
-        records = this.replay(state, text);
-        if (applied > 0) {
-          // The next append goes after the skipped bytes, which may end in a torn record.
-          state.tornTail = log.length > 0 && log[log.length - 1] !== 0x0a;
-          // Compaction rewrites the log without the skipped bytes; then the sidecar can go.
-          cut.add(state);
-          compactable.push(state);
-          continue;
+      try {
+        if (existsSync(path.join(dir, LOG_CUTS))) {
+          const log = await readFile(logPath);
+          const { text, applied } = withoutCuts(log, await readLogCuts(dir));
+          records = this.replay(state, text);
+          if (applied > 0) {
+            // The next append goes after the skipped bytes, which may end in a torn record.
+            state.tornTail = log.length > 0 && log[log.length - 1] !== 0x0a;
+            // Compaction rewrites the log without the skipped bytes; then the sidecar can go.
+            cut.add(state);
+            compactable.push(state);
+            continue;
+          }
+          // Stale: the log no longer holds what it names.
+          await this.removeFile(path.join(dir, LOG_CUTS)).catch(() => {});
+        } else records = this.replay(state, await readFile(logPath, 'utf8'));
+      } catch (err) {
+        // A log that cannot be read (a directory in its place, a permission error) must not
+        // stop the hub from serving its other spaces; leave the space's files untouched.
+        for (const a of state.artifacts.values()) {
+          if (!a.deleted) this.refs.set(a.sha256, (this.refs.get(a.sha256) ?? 1) - 1);
+          if (a.share) this.shares.delete(a.share);
         }
-        // Stale: the log no longer holds what it names.
-        await this.removeFile(path.join(dir, LOG_CUTS)).catch(() => {});
-      } else records = this.replay(state, await readFile(logPath, 'utf8'));
+        this.spaces.delete(info.id);
+        console.warn(`[baton] skipped space ${entry.name}: could not read its log (${(err as Error).message})`);
+        continue;
+      }
       // Deletes, re-publishes and shares leave records behind forever; compact when they pile up.
       const live = [...state.artifacts.values()].filter((a) => !a.deleted).length;
       if (records > live + Math.max(40, live)) compactable.push(state);
@@ -810,10 +931,12 @@ export class Store extends EventEmitter {
     for (const line of raw.slice(0, end).split('\n')) {
       if (!line) continue;
       try {
-        this.apply(state, JSON.parse(line) as LogRecord);
+        const rec: unknown = JSON.parse(line);
+        if (!isLogRecord(rec, state.info.id)) continue;
+        this.apply(state, rec);
         records++;
       } catch {
-        // A torn write from a crash: skip the record rather than refuse to start.
+        // A torn write from a crash, or a corrupt record: skip it rather than refuse to start.
       }
     }
     // Make sure the next append starts on its own line after a torn write. Nothing is
@@ -1199,8 +1322,9 @@ export class Store extends EventEmitter {
   }
 
   async readBlob(a: ArtifactMeta): Promise<Buffer> {
+    let data: Buffer;
     try {
-      return await readFile(this.blobPath(a.sha256));
+      data = await readFile(this.blobPath(a.sha256));
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         // Should be impossible with reference counting and pins; say so plainly if it happens.
@@ -1208,6 +1332,12 @@ export class Store extends EventEmitter {
       }
       throw err;
     }
+    // Content-addressed: the bytes must still hash to the name they are stored under. Bit rot,
+    // a half-written file or an edited blob is reported, never served as the artifact.
+    if (data.length !== a.size || sha256(data) !== a.sha256) {
+      throw new StoreError(500, 'blob_corrupt', `The stored content for ${a.name} v${a.version} is damaged on this hub. Delete that version and publish it again.`);
+    }
+    return data;
   }
 
   async ack(spaceId: string, id: string, by: Identity, noteInput?: unknown): Promise<ArtifactMeta> {
@@ -1443,11 +1573,22 @@ export class Store extends EventEmitter {
       throw diskError(err);
     }
     let written = 0;
+    let closed = false;
+    let start = 0;
     try {
-      // Durable mode records where this record starts, so a failed flush can cut the log
-      // back to its last flushed byte (one fstat, noise next to a flush).
-      const start = this.fsync ? (await handle.stat()).size : 0;
-      while (written < line.length) written += await this.io.append(handle, line, written);
+      // Durable mode needs where this record starts, so a failed flush can cut the log back
+      // to its last flushed byte; elsewhere it is only where the cut-back stops (one fstat).
+      start = (await handle.stat()).size;
+      while (written < line.length) {
+        const n = await this.io.append(handle, line, written);
+        // A write that reports no progress would spin here forever; the disk has given up.
+        if (!(n > 0)) throw Object.assign(new Error('EIO: i/o error, the log write made no progress'), { code: 'EIO' });
+        written += n;
+      }
+      // A delayed write error (NFS and similar) can surface only when the handle closes: the
+      // record did not reach the disk, so treat it as a failed append (cut it back below).
+      await handle.close();
+      closed = true;
       state.tornTail = false;
       if (this.fsync) {
         const commit = (state.commit ??= this.newCommit(file, start));
@@ -1455,26 +1596,45 @@ export class Store extends EventEmitter {
         commit.ticket = commit.group.mark();
       }
     } catch (err) {
+      if (!closed) await handle.close().catch(() => {});
       // A failed write(2) writes nothing, so exactly `written` bytes of this record landed.
       // Only this queue appends to the log, so they are the last bytes of the file.
       if (written > 0) {
         try {
           // Cut back through a second handle opened for writing: Windows refuses to truncate
           // through a handle opened only for appending (on POSIX either works).
-          const size = (await handle.stat()).size - written;
           const cut = await this.openFile(file, 'r+');
+          let cutClosed = false;
           try {
-            await this.io.truncate(cut, size);
+            // Back to where this record started: the `written` bytes that landed are undone.
+            await this.io.truncate(cut, start);
+            // The cut is only known to have landed once its close succeeds too.
+            await cut.close();
+            cutClosed = true;
           } finally {
-            await cut.close().catch(() => {});
+            if (!cutClosed) await cut.close().catch(() => {});
           }
         } catch {
           state.tornTail = true;
+          // A partial line stays unreadable behind {@link TORN_BREAK}. Only a whole record that
+          // landed (a delayed write error on close) would be replayed on restart: name its
+          // bytes in the sidecar first, as a failed durable flush does. (If the cut actually
+          // landed, the sidecar is stale and ignored on replay.) The in-memory copy covers a
+          // reload later in this run even if the sidecar write fails.
+          if (written === line.length) {
+            const cut: LogCut = { from: start, to: start + written, sha256: sha256(line) };
+            state.pendingCuts.push(cut);
+            try {
+              await this.addCut(path.dirname(file), cut);
+            } catch {
+              console.warn(
+                `[baton] could not cut back the log of space ${state.info.id}; a restart may replay writes that were reported as failed`,
+              );
+            }
+          }
         }
       }
       throw diskError(err);
-    } finally {
-      await handle.close().catch(() => {});
     }
   }
 
@@ -1485,8 +1645,11 @@ export class Store extends EventEmitter {
       const handle = await this.openFile(file, 'a', 0o600);
       try {
         await this.syncHandle(handle);
-      } finally {
+        // A delayed write error can surface only on close: the flush did not reach the disk.
+        await handle.close();
+      } catch (err) {
         await handle.close().catch(() => {});
+        throw err;
       }
       if (!entrySynced) {
         // The log file's own name in its space directory, once per process.
@@ -1569,8 +1732,13 @@ export class Store extends EventEmitter {
    */
   private async addLogCut(dir: string, from: number, log: Buffer): Promise<void> {
     if (log.length <= from) return; // nothing past the flushed prefix
+    await this.addCut(dir, { from, to: log.length, sha256: sha256(log.subarray(from)) });
+  }
+
+  /** Add one cut to the sidecar, keeping the earlier ones. */
+  private async addCut(dir: string, cut: LogCut): Promise<void> {
     const cuts = await readLogCuts(dir);
-    cuts.push({ from, to: log.length, sha256: sha256(log.subarray(from)) });
+    cuts.push(cut);
     await this.writeAtomic(path.join(dir, LOG_CUTS), JSON.stringify({ cuts }) + '\n');
   }
 
@@ -1591,10 +1759,14 @@ export class Store extends EventEmitter {
       const durable = commit.group.durableMark;
       try {
         const handle = await this.openFile(file, 'r+');
+        let cutClosed = false;
         try {
           await this.io.truncate(handle, durable);
+          // A delayed write error on close means the cut may not have landed: try the rewrite below.
+          await handle.close();
+          cutClosed = true;
         } finally {
-          await handle.close().catch(() => {});
+          if (!cutClosed) await handle.close().catch(() => {});
         }
       } catch (err) {
         let bytes: Buffer | undefined;
@@ -1622,7 +1794,10 @@ export class Store extends EventEmitter {
         // belongs to writes that were just told they failed. Cuts an earlier run recorded
         // inside that prefix still apply.
         const prefix = (await readFile(file)).subarray(0, durable);
-        raw = withoutCuts(prefix, await readLogCuts(path.dirname(file))).text;
+        // Cuts an earlier run recorded inside that prefix still apply, and so do cuts this run
+        // could not write to the sidecar (and whose bytes the prefix may now include).
+        const cuts = [...(await readLogCuts(path.dirname(file))), ...old.pendingCuts];
+        raw = withoutCuts(prefix, cuts).text;
       } catch {
         // Unreadable now: serve an empty space until the restart that the failure requires anyway.
       }

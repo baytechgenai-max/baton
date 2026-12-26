@@ -30,7 +30,7 @@ Errors are `{"error": {"code": "...", "message": "..."}}` with these codes:
 | 409 | `too_many_acks` | This artifact version already has 50 acknowledgements. |
 | 413 | `too_large` | Artifact or request body over this hub's limit (see [Limits](#limits)). |
 | 429 | `rate_limited` | Too many writes to this space in the last minute, or too many space creations (or admin-token attempts) on this hub. |
-| 500 | `blob_missing` | The record exists but its stored bytes do not (should not happen; the message says how to recover). |
+| 500 | `blob_missing`, `blob_corrupt` | The record exists but its stored bytes do not (`blob_missing`), or no longer match their content address (`blob_corrupt`: bit rot, an edited or half-written file). Both should not happen; the message says how to recover. |
 | 500 | `internal` | Anything unexpected; the hub logs the details. |
 | 503 | `too_many_streams`, `too_many_waiters` | This space already has 100 live event streams, or 200 waiting inbox requests. |
 | 503 | `shutting_down` | The hub is stopping; retry in a moment. |
