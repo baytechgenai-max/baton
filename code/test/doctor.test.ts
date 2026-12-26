@@ -435,6 +435,11 @@ test('config check: missing warns; unparsable, non-object, wrong field type and 
   assert.equal(badField.state, 'fail');
   assert.equal(badField.detail, 'Config field "pin" must be a string, not a number.');
 
+  // A UTF-8 byte order mark, as a Windows editor saves it, does not make a plain config unparsable.
+  const bom = await c('\ufeff{"user":"alice"}');
+  assert.equal(bom.state, 'ok');
+  assert.match(bom.detail, /parses\.$/);
+
   const asDir = await runDoctor({ repo: validRepo, configFile: dir, env: env() });
   assert.equal(check(asDir, 'config').state, 'fail');
   assert.match(check(asDir, 'config').detail, /^Cannot read the config file .*: .+\.$/);

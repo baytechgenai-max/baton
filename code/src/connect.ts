@@ -462,6 +462,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { replaceFileSync } from './config.js';
 import { GOOSE_KEEP, planGooseConfig, removeGooseConfig, YamlError } from './goose-yaml.js';
 import { planVibeConfig, removeVibeConfig, VibeTomlError } from './vibe-toml.js';
 import { DshYamlError, planDshPatch, removeDshPatch } from './dsh-yaml.js';
@@ -2292,9 +2293,20 @@ function writeAtomic(file: string, text: string, newMode?: number): void {
     mode = newMode;
   }
   const temp = `${file}.baton-${process.pid}.tmp`;
-  fs.writeFileSync(temp, text, mode === undefined ? undefined : { mode });
-  if (mode !== undefined) fs.chmodSync(temp, mode);
-  fs.renameSync(temp, file);
+  try {
+    fs.writeFileSync(temp, text, mode === undefined ? undefined : { mode });
+    if (mode !== undefined) fs.chmodSync(temp, mode);
+    // A Windows editor or antivirus can hold the target for a moment: retry as the hub and the
+    // config writer do, and leave no temporary behind when the rename still fails.
+    replaceFileSync(temp, file);
+  } catch (err) {
+    try {
+      fs.unlinkSync(temp);
+    } catch {
+      // already moved, or never written
+    }
+    throw err;
+  }
 }
 
 /** Claude Code entries for one project (local scope), which win over the user entry there. */

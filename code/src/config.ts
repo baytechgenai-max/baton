@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, renameSync } from 'node:fs';
 import { chmod, lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,11 +34,16 @@ export function configPath(): string {
   return process.env.BATON_CONFIG || path.join(os.homedir(), '.baton', 'config.json');
 }
 
+/** Drop a leading UTF-8 byte order mark, which Windows editors add to a file they save as UTF-8. */
+export function stripBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
 export async function readConfigFile(): Promise<ConfigFile> {
   const file = configPath();
   if (!existsSync(file)) return {};
   try {
-    const parsed = JSON.parse(await readFile(file, 'utf8')) as unknown;
+    const parsed = JSON.parse(stripBom(await readFile(file, 'utf8'))) as unknown;
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as ConfigFile) : {};
   } catch {
     return {};
@@ -126,6 +131,35 @@ export async function replaceFile(
       const code = (err as NodeJS.ErrnoException).code ?? '';
       if (platform !== 'win32' || attempt >= 8 || !['EPERM', 'EACCES', 'EBUSY'].includes(code)) throw err;
       await new Promise((resolve) => setTimeout(resolve, 10 * 2 ** Math.min(attempt, 6)));
+    }
+  }
+}
+
+/** A blocking wait, for the synchronous rename retry below (Node's main thread allows Atomics.wait). */
+function waitSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * {@link replaceFile} for callers that cannot await (`baton mcp-config --write`): the same eight
+ * retries with backoff on Windows for EPERM/EACCES/EBUSY, failing at once on other systems and
+ * for real errors. `move`, `platform` and `sleep` are injectable for tests.
+ */
+export function replaceFileSync(
+  from: string,
+  to: string,
+  move: (from: string, to: string) => void = renameSync,
+  platform: NodeJS.Platform = process.platform,
+  sleep: (ms: number) => void = waitSync,
+): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      move(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? '';
+      if (platform !== 'win32' || attempt >= 8 || !['EPERM', 'EACCES', 'EBUSY'].includes(code)) throw err;
+      sleep(10 * 2 ** Math.min(attempt, 6));
     }
   }
 }

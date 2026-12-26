@@ -1,7 +1,7 @@
 import { readFile, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { HubError, hubFetch, isLoopbackUrl } from './client.js';
-import { DEFAULT_HUB, configPath, defaultMachine, defaultUser } from './config.js';
+import { DEFAULT_HUB, configPath, defaultMachine, defaultUser, stripBom } from './config.js';
 import { parseHandoff } from './handoff.js';
 import { LOCAL_HANDOFF_ID, localDir } from './local.js';
 import type { LocalHandoff } from './local.js';
@@ -240,7 +240,7 @@ async function readConfigForDoctor(file: string): Promise<ConfigRead> {
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(stripBom(text));
   } catch (err) {
     return { file, raw: {}, check: { name, state: 'fail', detail: `Config file ${file} does not parse: ${oneLine(reason(err), 120)}.`, fix: fixConfig(file) } };
   }
