@@ -979,6 +979,7 @@ baton archive import <FILE> [--json]
                            and the hub records the import as you now  [--json: { space, hub, by,
                            artifacts, totals }]
 baton init [name]          create a space
+baton version              print the version of Baton (also: baton --version)
 baton join <invite-url>    join a space  [--pin sha256:… for a `baton up --tls` hub]
 baton status               one screen, read-only: who you are (user, agent, machine, space), the hub
                            (address, reachable within 2 s, or "no hub"), the handoffs waiting for you
@@ -988,7 +989,7 @@ baton status               one screen, read-only: who you are (user, agent, mach
 baton push <file>          publish a file   [--name N] [--to WHO] [-m MSG] [-t TAG]
 baton pull <name|id>       print or save    [-o FILE] [--version N]
 baton ls [search]          list artifacts (no hub set up: the repository's handoffs, as `pull` reads them)
-baton inbox [--wait 30]    open handoffs for you
+baton inbox [--wait 30]    open handoffs for you (--wait: whole seconds, 0 to 30)
 baton ack <id> [note]      acknowledge a handoff
 baton share <id>           public read-only link [--revoke]
 baton watch                follow the space live as artifacts and pickups arrive

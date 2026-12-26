@@ -100,10 +100,11 @@ baton digest [--days N] [--space S] [--md FILE] [--html FILE] [--json]  # a dige
 baton board [--space S] [--repo DIR] [--json]  # the handoffs in this repository's local store (.git/baton/handoffs) as a board by state: waiting, picked up, sent, newest first in each column; each card: short id, name, from -> to, age in days; columns side by side when they fit the terminal width, else stacked; read-only, masked; empty store prints "No handoffs."; --json prints { columns: [{ state, count, items: [{ id, name, from, to, ageDays, createdAt }] }], total }
 baton todo [--space S] [--repo DIR] [--all] [--json]  # every open next step across the handoffs still waiting in this repository's store (.git/baton/handoffs): the plan steps not completed from the brief and the Next steps: lines of the note, grouped by handoff (id, name, age, state), each step [ ] or [x] with its source (plan, note); --all also lists completed steps; empty prints "No open next steps." (masked, read-only)
 baton status [--repo DIR] [--json]  # one screen, read-only: who you are (user, agent, machine, space), the hub (address, reachable within 2 s, or no hub), handoffs waiting for you (count + newest few, hub or repository), handoffs kept in the repo (.git/baton), bundles exported in this folder, the newest session here (agent + time)
-baton init | join | whoami | mcp-config
+baton init | join | whoami | mcp-config | version
 baton push <file> | pull <name|id> | ls [search] | history <name>
 baton inbox [--wait 30] | ack <id> [note] | share <id> | rm <id> | watch
 baton activity [--limit N] [--json]  # the space's stored event log as a chronological timeline, oldest first: who joined (first seen in the log), published (-> addressee), acked ("note") or deleted which artifact name and version, and when; --limit N keeps the newest N with the header "last N of M events"; read-only, masked; empty log prints "No activity in \"NAME\" yet."; --json prints { space: { id, name }, events: [{ action, at, actor, name?, version?, to?, note? }], total }
+baton inbox [--wait 30] (whole seconds, 0 to 30) | ack <id> [note] | share <id> | rm <id> | watch
 ```
 
 `baton --help` lists every option.
