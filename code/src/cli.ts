@@ -32,6 +32,7 @@ import { renderVerify, verifyBundleFile } from './verify.js';
 import { inspectBundles, renderBundles } from './bundles.js';
 import { GC_DEFAULT_DAYS, renderGc, runGc } from './gc.js';
 import { renderLint, runLint } from './lint.js';
+import { renderBoard, runBoard } from './board.js';
 import { renderDoctor, runDoctor } from './doctor.js';
 import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
@@ -280,6 +281,13 @@ const HELP = [
   '                         read-only, masked as in the brief; --md FILE writes the same text as a',
   '                         Markdown file  [--days N] [--space S] [--repo DIR] [--json] [--md FILE]',
   '                         [--json: { days, from, to, handoffs, sessions, agents, pickedUp, open }]',
+  '  board                  the handoffs in this repository\'s local store (.git/baton/handoffs) as a',
+  '                         board by state: waiting, picked up, sent, newest first in each column; each',
+  '                         card: short id, name, from -> to, age in days; columns side by side when',
+  '                         they fit the terminal width, else stacked as sections; read-only, masked as',
+  '                         in the brief; empty store prints "No handoffs." [--space S] [--repo DIR] [--json]',
+  '                         [--json: { columns: [{ state, count, items: [{ id, name, from, to, ageDays,',
+  '                         createdAt }] }], total }]',
   '  send [name|id]         send a handoff kept in this repository to the hub, once one is set up (a teammate',
   '                         joined): same sender, addressee and brief; recorded here as sent. No name: the',
   '                         newest waiting one. [--to WHO] to address someone else [--repo DIR] [--version N]',
@@ -1575,6 +1583,15 @@ async function main(): Promise<void> {
         await writeFile(file, `${text}\n`);
       }
       show(report, text);
+      return;
+    }
+
+    case 'board': {
+      // The handoffs in this repository's local store as a board by state (waiting, picked up,
+      // sent), newest first in each column. Read-only; masked as in the brief.
+      const repo = path.resolve(values.repo ?? '.');
+      const report = await runBoard(repo, { space: values.space });
+      show(report, renderBoard(report, { width: process.stdout.isTTY ? process.stdout.columns : undefined }));
       return;
     }
 
