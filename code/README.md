@@ -99,6 +99,7 @@ baton status [--repo DIR] [--json]  # one screen, read-only: who you are (user, 
 baton init | join | whoami | mcp-config
 baton push <file> | pull <name|id> | ls [search] | history <name>
 baton inbox [--wait 30] | ack <id> [note] | share <id> | rm <id> | watch
+baton activity [--limit N] [--json]  # the space's stored event log as a chronological timeline, oldest first: who joined (first seen in the log), published (-> addressee), acked ("note") or deleted which artifact name and version, and when; --limit N keeps the newest N with the header "last N of M events"; read-only, masked; empty log prints "No activity in \"NAME\" yet."; --json prints { space: { id, name }, events: [{ action, at, actor, name?, version?, to?, note? }], total }
 ```
 
 `baton --help` lists every option.

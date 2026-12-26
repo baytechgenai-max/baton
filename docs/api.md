@@ -95,6 +95,10 @@ Each name keeps its newest 100 live versions by default (per-hub `BATON_VERSIONS
 
 `GET /v1/events` is a server-sent event stream for the token's space. Events are `published`, `acked`, `deleted`, `shared`, `unshared` (each with the artifact), plus `hello` (with the current `seq`) and `ping` every 25 seconds. Each frame's `id` is the event's `seq`, so a client that reconnects catches up with `GET /v1/artifacts?since_seq=`. A space allows 100 live streams at once; beyond that the hub answers 503 `too_many_streams`. A client that stops reading is disconnected once 1 MiB of events is waiting for it.
 
+### Activity
+
+`GET /v1/activity` returns the token's space and its stored event log (`log.jsonl`) as a chronological timeline, oldest first: `{"space": {...}, "events": [{"action", "at", "actor", "name"?, "version"?, "to"?, "note"?}], "total": N}`. `action` is `published`, `acked`, `deleted` or `joined`; `joined` is derived from the log (the first time an identity appears, since the log keeps no join record) and carries no artifact. `actor` is the identity (`user`, `agent`, `machine`), `at` the time as the log recorded it (ISO 8601), `to` the addressee of a publish that named one and `note` an acknowledgement's note. Shares and unshares carry no actor or time in the log and are not listed; message bodies and content never appear. A read-only token may ask; a space with an empty log returns `events: []` and `total: 0`.
+
 ## Limits
 
 | Limit | Default | Set with |
