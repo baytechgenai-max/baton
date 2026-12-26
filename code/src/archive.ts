@@ -360,7 +360,7 @@ export function parseSpaceArchive(text: string): SpaceArchive {
   try {
     raw = JSON.parse(text);
   } catch {
-    throw new Error('Not a space archive: the file is not valid JSON.');
+    throw new Error('Not a space archive: the file is not valid JSON (it may be truncated or damaged).');
   }
   if (!isObj(raw)) throw new Error('Not a space archive: the file must hold a JSON object.');
   if (raw.format !== SPACE_ARCHIVE_FORMAT) bad(`format must be "${SPACE_ARCHIVE_FORMAT}" (got ${JSON.stringify(raw.format)}). This is not a Baton space archive.`);
@@ -470,9 +470,16 @@ export function parseSpaceArchive(text: string): SpaceArchive {
 /** Read and validate a space archive file, rejecting missing, oversized, malformed or tampered files. */
 export async function readSpaceArchiveFile(file: string): Promise<SpaceArchive> {
   const info = await stat(file).catch(() => undefined);
-  if (!info?.isFile()) throw new Error(`Space archive not found: ${file}`);
+  if (!info) throw new Error(`Space archive not found: ${file}`);
+  if (!info.isFile()) throw new Error(`Space archive is not a file: ${file}`);
   if (info.size > L.bytes) throw new Error(`The space archive is too large (${info.size} bytes; the limit is ${L.bytes} bytes): ${file}`);
-  return parseSpaceArchive(await readFile(file, 'utf8'));
+  let text: string;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch (err) {
+    throw new Error(`Could not read space archive ${file}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return parseSpaceArchive(text);
 }
 
 /** The hub operations archiving and restoring use; `HubClient` satisfies it. */
@@ -733,7 +740,13 @@ export function renderArchiveImport(result: ArchiveImportResult, archive: SpaceA
     out.push(`  ${e.unchanged ? '=' : '+'} ${e.name} ${ver} (${size(e.bytes)})${e.unchanged ? '  already there, unchanged' : ''}${parent}`);
   }
   const parts = [`${t.published} published`, `${t.unchanged} unchanged`];
-  if (t.version_drift > 0) parts.push(`${t.version_drift} renumbered because the space already had versions`);
+  // Only a version this import published was renumbered; an unchanged one that matched an
+  // existing version at another number was simply already there (so the summary does not say
+  // "0 published, 2 unchanged, 2 renumbered" when nothing was written).
+  const renumbered = result.artifacts.filter((e) => !e.unchanged && e.version !== e.source_version).length;
+  const elsewhere = result.artifacts.filter((e) => e.unchanged && e.version !== e.source_version).length;
+  if (renumbered > 0) parts.push(`${renumbered} renumbered because the space already had versions`);
+  if (elsewhere > 0) parts.push(`${elsewhere} already held at a different version number`);
   if (t.parents_dropped > 0) parts.push(`${t.parents_dropped} parent reference${t.parents_dropped === 1 ? '' : 's'} dropped`);
   const head = `Summary: ${t.versions} version${t.versions === 1 ? '' : 's'} of ${t.names} artifact${t.names === 1 ? '' : 's'} (${size(t.bytes)}): ${parts.join(', ')}.`;
   // Only say who and when when something was published; a no-op import changed nothing.

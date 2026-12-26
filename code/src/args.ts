@@ -1,8 +1,8 @@
 /**
  * Command-line argument helpers shared by `baton` (the CLI): the two small corrections
- * made before Node's `parseArgs` sees argv, and the one-line version of the errors it
- * throws. Kept apart from `cli.ts`, which runs `main()` as soon as it is imported, so
- * they can be tested directly.
+ * made before Node's `parseArgs` sees argv, the one-line version of the errors it
+ * throws, and which options each of the round-39 commands takes. Kept apart from
+ * `cli.ts`, which runs `main()` as soon as it is imported, so they can be tested directly.
  */
 
 /**
@@ -51,4 +51,58 @@ export function cliArgError(err: unknown): string {
     message = `Option '${option}' does not take a value`;
   }
   return `${message}. Run \`baton --help\` for usage.`;
+}
+
+/**
+ * Options that go with every command (`--help` prints help before this is consulted, and the
+ * rest are the "Global options" block of `baton --help`: connection, identity, certificate pin
+ * and JSON output). `--version` is deliberately not one: `--version` alone prints the version
+ * and `--version N` is only for `pull`, `resume`, `send` and `export-handoff`.
+ */
+export const GLOBAL_OPTIONS = ['hub', 'token', 'user', 'agent', 'machine', 'pin', 'json'] as const;
+
+/** How a refused option is spelled in a message (the short alias too, for the ones that have one). */
+const OPTION_LABELS: Record<string, string> = { tag: '-t, --tag', out: '-o, --out' };
+
+export interface CommandOptionRule {
+  /** Command-specific options the command actually reads (long names, as `parseArgs` returns them). */
+  allow: readonly string[];
+  /** A clarifying sentence for one option, when there is a natural correction. */
+  hint?: Record<string, string>;
+}
+
+/**
+ * The options the round-39 commands take, beyond the global ones. `parseArgs` knows every
+ * option of every command, so without this a flag meant for another command (`--tag` on
+ * `baton activity`, `--space` on `bundles`, `--repo` on `pin`) was silently ignored.
+ */
+export const COMMAND_OPTIONS: Record<string, CommandOptionRule> = {
+  'space-stats': { allow: ['space', 'local', 'repo'] },
+  bundles: { allow: ['repo', 'tag'] },
+  tag: { allow: ['repo'], hint: { tag: 'give the tags as arguments: baton tag <bundle> <tag> [<tag>...]' } },
+  untag: { allow: ['repo'], hint: { tag: 'give the tags to remove as arguments: baton untag <bundle> <tag> [<tag>...]' } },
+  tags: { allow: ['repo'], hint: { tag: 'to add or remove a tag on a bundle use `baton tag` / `baton untag`; `baton bundles --tag TAG` filters the bundle list' } },
+  activity: { allow: ['limit'] },
+  'archive export': { allow: ['out'] },
+  'archive import': { allow: [] },
+  pin: { allow: ['repo', 'space'] },
+  unpin: { allow: ['repo', 'space'] },
+};
+
+/**
+ * One line refusing an option the command does not take (`given` is the set of option names
+ * `parseArgs` saw), or undefined when every option belongs to this command. Unknown options
+ * never get here: `parseArgs` refuses them first.
+ */
+export function commandFlagError(command: string, given: readonly string[]): string | undefined {
+  const rule = COMMAND_OPTIONS[command];
+  if (!rule) return undefined;
+  const allowed = new Set<string>([...GLOBAL_OPTIONS, ...rule.allow]);
+  const bad = given.find((name) => !allowed.has(name));
+  if (bad === undefined) return undefined;
+  const label = OPTION_LABELS[bad] ?? `--${bad}`;
+  const hint =
+    rule.hint?.[bad] ??
+    (bad === 'version' ? '`--version N` is only for pull, resume, send and export-handoff (write `baton --version` alone to print the version)' : undefined);
+  return `Option '${label}' does not go with \`baton ${command}\`${hint ? `; ${hint}` : ''}. Run \`baton --help\` for usage.`;
 }

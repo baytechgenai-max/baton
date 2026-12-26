@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
-import { mkdir, open, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -52,7 +52,7 @@ import { gooseEntryLines } from './goose-yaml.js';
 import type { ClaudeCli, ClineEditor } from './connect.js';
 import { spawnSync } from 'node:child_process';
 import { parsePin } from './tls.js';
-import { cliArgError, withSessionDefault } from './args.js';
+import { cliArgError, commandFlagError, withSessionDefault } from './args.js';
 import { VERSION } from './version.js';
 
 const HELP = [
@@ -1388,6 +1388,61 @@ function daysFlag(): number | undefined {
   return Number(values.days);
 }
 
+/** Positional arguments as an error may quote them: whole, JSON-quoted, capped at 80 characters. */
+function quotedArgs(args: readonly string[]): string {
+  return args.map((a) => JSON.stringify(a.length > 80 ? `${a.slice(0, 79)}…` : a)).join(', ');
+}
+
+/** Refuse positional arguments a command takes none of, before it reads a hub or a file. */
+function noPositionals(command: string, rest: readonly string[], hint = ''): void {
+  if (rest.length > 0) throw new Error(`baton ${command} takes no arguments (got ${quotedArgs(rest)})${hint}. Run \`baton --help\` for usage.`);
+}
+
+/** Why `baton archive export --out FILE` cannot be written (a folder, a parent that is a file), or undefined when it can. */
+async function archiveOutIssue(file: string): Promise<string | undefined> {
+  const info = await stat(file).catch(() => undefined);
+  if (info) {
+    if (info.isFile()) return undefined;
+    return `--out is ${info.isDirectory() ? 'a folder' : 'not a file'}: ${file}. Give \`--out\` a file path to write the space archive to.`;
+  }
+  // A missing file: the nearest folder above it must exist and be a folder (mkdir makes the rest).
+  let dir = path.dirname(file);
+  for (;;) {
+    const d = await stat(dir).catch(() => undefined);
+    if (d) {
+      return d.isDirectory() ? undefined : `Cannot write the space archive to ${file}: ${dir} is not a folder.`;
+    }
+    const up = path.dirname(dir);
+    if (up === dir) return undefined;
+    dir = up;
+  }
+}
+
+/** Write an archive file, saying in plain words why when the file system refuses. */
+async function writeArchiveFile(file: string, text: string): Promise<void> {
+  try {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, text);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    const why =
+      code === 'EACCES' || code === 'EPERM'
+        ? 'permission denied'
+        : code === 'ENOSPC'
+          ? 'the disk is full'
+          : code === 'EROFS'
+            ? 'the file system is read-only'
+            : code === 'EISDIR'
+              ? 'it is a folder'
+              : code === 'EEXIST' || code === 'ENOTDIR'
+                ? 'one of its folders is a file'
+                : err instanceof Error
+                  ? err.message
+                  : String(err);
+    throw new Error(`Cannot write the space archive to ${file}: ${why}.`);
+  }
+}
+
 async function main(): Promise<void> {
   // A bad argument was already reported on stderr, with exit 1: print nothing else.
   if (process.exitCode) return;
@@ -1396,6 +1451,11 @@ async function main(): Promise<void> {
     console.log(HELP);
     return;
   }
+  // An option that belongs to another command (`--tag` on `baton activity`, `--repo` on `pin`,
+  // `--version N` here) was silently ignored before: refuse it as plainly as an unknown one.
+  const command = cmd === 'archive' && (rest[0] === 'export' || rest[0] === 'import') ? `archive ${rest[0]}` : cmd;
+  const badFlag = commandFlagError(command, Object.keys(values));
+  if (badFlag) throw new Error(badFlag);
 
   switch (cmd) {
     case 'version': {
@@ -2002,6 +2062,7 @@ async function main(): Promise<void> {
       // Read-only: the *.baton.json files at the top of the folder and one level down (skipping
       // node_modules and .git), each checked the way `baton verify` checks one, newest first.
       // With --tag, only bundles carrying every named tag. Never imports a bundle or writes a file.
+      noPositionals('bundles', rest);
       const repo = path.resolve(values.repo ?? '.');
       const report = await inspectBundles(repo, { tags: values.tag });
       show(report.bundles, renderBundles(report));
@@ -2094,26 +2155,32 @@ async function main(): Promise<void> {
       if (action === 'export') {
         // Every live artifact version of the configured space as one JSON file: metadata plus each
         // distinct content blob. Read-only on the hub; --out writes the file, else stdout is the archive.
+        noPositionals('archive export', rest.slice(1), '; use --out FILE to choose where the archive is written');
+        // Check where it would go before asking the hub for the space.
+        const outFile = values.out !== undefined ? path.resolve(values.out) : undefined;
+        const outIssue = outFile !== undefined ? await archiveOutIssue(outFile) : undefined;
+        if (outIssue) throw new Error(outIssue);
         const c = await client();
         const archive = await runSpaceArchive(c);
         const text = serializeSpaceArchive(archive);
-        if (values.out === undefined) {
+        if (outFile === undefined) {
           console.log(JSON.stringify(archive, null, 2));
           return;
         }
-        const file = path.resolve(values.out);
-        await mkdir(path.dirname(file), { recursive: true });
-        await writeFile(file, text);
+        await writeArchiveFile(outFile, text);
         if (values.json) {
           console.log(JSON.stringify(archive, null, 2));
           return;
         }
-        console.log(renderArchiveExport(archive, { file, bytes: Buffer.byteLength(text, 'utf8') }));
+        console.log(renderArchiveExport(archive, { file: outFile, bytes: Buffer.byteLength(text, 'utf8') }));
         return;
       }
       if (action === 'import') {
         // Validate the whole archive first, then restore its versions into the configured space;
         // a version already there unchanged is skipped, so a second import is a no-op.
+        if (rest.length > 2) {
+          throw new Error(`baton archive import takes one archive file (got ${rest.length - 1}: ${quotedArgs(rest.slice(1))}). Run \`baton --help\` for usage.`);
+        }
         const file = rest[1];
         if (!file) throw new Error('Missing archive file: baton archive import <FILE> [--hub URL] [--token T] [--json].');
         const archive = await readSpaceArchiveFile(path.resolve(file));
@@ -2604,6 +2671,7 @@ async function main(): Promise<void> {
       // Read-only: the space's stats (bundles, bytes, publishers, agents, first/last activity, top
       // file types). Through a hub: the space overview and the artifact listing. With no hub set up
       // (or --local): this repository's handoffs, the same listing `baton ls` reads.
+      noPositionals('space-stats', rest);
       if (await localMode()) {
         const report = await runLocalSpaceStats(await localRepo(), { space: values.space });
         show(report, renderSpaceStats(report));
@@ -2652,6 +2720,7 @@ async function main(): Promise<void> {
     case 'activity': {
       // The space's stored event log (log.jsonl) as a chronological timeline: who published,
       // acknowledged or deleted an artifact and who joined, oldest first. Read-only; masked.
+      noPositionals('activity', rest);
       let limit: number | undefined;
       if (values.limit !== undefined) {
         if (!/^\d+$/.test(values.limit) || Number(values.limit) < 1) throw new Error('--limit must be a positive whole number.');

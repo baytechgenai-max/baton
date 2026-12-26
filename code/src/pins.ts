@@ -119,19 +119,19 @@ export async function pinsPath(repoDir: string): Promise<string> {
 }
 
 /** The local store's own folders or an error a person can act on (no git checkout, missing folder). */
-async function ensureStore(repoDir: string): Promise<void> {
+async function ensureStore(repoDir: string, action: 'pin' | 'unpin'): Promise<void> {
   try {
     const info = await stat(repoDir);
     if (!info.isDirectory()) throw new Error('not a directory');
   } catch {
-    throw new Error(`baton pin works on this repository's local store (.git/baton), and ${repoDir} is not a folder.`);
+    throw new Error(`baton ${action} works on this repository's local store (.git/baton), and ${repoDir} is not a folder.`);
   }
   try {
     await localDir(repoDir);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (/not inside a git checkout|No such file or directory|ENOENT/.test(msg)) {
-      throw new Error(`baton pin works on this repository's local store (.git/baton), and ${repoDir} is not inside a git checkout.`);
+      throw new Error(`baton ${action} works on this repository's local store (.git/baton), and ${repoDir} is not inside a git checkout.`);
     }
     throw err;
   }
@@ -269,8 +269,19 @@ async function matchBundleFile(repoDir: string, ref: string, bundles: { bundle: 
   const tried = [...new Set([path.resolve(ref), path.resolve(repoDir, ref)])];
   for (const file of tried) {
     const info = await stat(file).catch(() => undefined);
-    if (!info?.isFile()) continue;
-    const bundle = await readBundleFile(file);
+    if (!info) continue;
+    // A folder (or other non-file) named like a bundle: say so rather than "nothing matches".
+    if (!info.isFile()) {
+      if (/\.baton\.json$/i.test(ref)) throw new Error(`Handoff bundle is not a file: ${ref}`);
+      continue;
+    }
+    let bundle: HandoffBundle;
+    try {
+      bundle = await readBundleFile(file);
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      throw new Error(why.includes(ref) ? why : `${ref}: ${why}`);
+    }
     const id = bundle.record.id;
     if (!bundles.some((b) => b.bundle.record.id === id)) {
       throw new Error(
@@ -323,7 +334,7 @@ export async function runPin(repoDir: string, refs: string[], opts: PinOptions =
         : 'Name at least one pinned handoff or imported session to unpin: baton unpin <bundle> [more...].',
     );
   }
-  await ensureStore(repoDir);
+  await ensureStore(repoDir, action);
   const pins = await readPins(repoDir);
   const { handoffs, bundles } = await loadStore(repoDir);
   const at = new Date(opts.now instanceof Date ? opts.now.getTime() : (opts.now ?? Date.now())).toISOString();
@@ -344,7 +355,8 @@ export async function runPin(repoDir: string, refs: string[], opts: PinOptions =
         continue;
       }
     }
-    throw new Error(`No handoff or imported session matches "${clean(raw, D.ref)}" in this repository.${storeListing(handoffs, bundles)}`);
+    const missingFile = /\.baton\.json$/i.test(ref) ? ` There is no file at ${clean(ref, D.ref)}.` : '';
+    throw new Error(`No handoff or imported session matches "${clean(raw, D.ref)}" in this repository.${missingFile}${storeListing(handoffs, bundles)}`);
   }
 
   let next = [...pins];

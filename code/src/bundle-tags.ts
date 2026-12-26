@@ -101,7 +101,8 @@ function clean(text: string, cap: number): string {
 /** Read and validate a bundle file for tagging; every error names the file. */
 async function readForTags(file: string): Promise<HandoffBundle> {
   const info = await stat(file).catch(() => undefined);
-  if (!info?.isFile()) throw new Error(`Handoff bundle not found: ${file}`);
+  if (!info) throw new Error(`Handoff bundle not found: ${file}`);
+  if (!info.isFile()) throw new Error(`Handoff bundle is not a file: ${file}`);
   if (info.size > BUNDLE_LIMITS.bytes) {
     throw new Error(`The handoff bundle is too large (${info.size} bytes; the limit is ${BUNDLE_LIMITS.bytes} bytes): ${file}`);
   }
@@ -203,7 +204,8 @@ export async function readBundleTags(repoDir: string, ref: string): Promise<Bund
   const file = path.resolve(repoDir, ref);
   const display = clean(ref, C.file);
   const info = await stat(file).catch(() => undefined);
-  if (!info?.isFile()) throw new Error(`Handoff bundle not found: ${file}`);
+  if (!info) throw new Error(`Handoff bundle not found: ${file}`);
+  if (!info.isFile()) throw new Error(`Handoff bundle is not a file: ${file}`);
   if (info.size > BUNDLE_LIMITS.bytes) {
     throw new Error(`The handoff bundle is too large (${info.size} bytes; the limit is ${BUNDLE_LIMITS.bytes} bytes): ${file}`);
   }
