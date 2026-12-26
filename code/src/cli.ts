@@ -35,6 +35,7 @@ import { inspectBundles, renderBundles } from './bundles.js';
 import { GC_DEFAULT_DAYS, renderGc, runGc } from './gc.js';
 import { renderLint, runLint } from './lint.js';
 import { renderBoard, runBoard } from './board.js';
+import { renderActivity, runActivity } from './activity.js';
 import { renderTodo, runTodo } from './todo.js';
 import { renderDoctor, runDoctor } from './doctor.js';
 import { joinSnippets, up } from './up.js';
@@ -366,6 +367,14 @@ const HELP = [
   '  pull <name|id>         print an artifact, or save it with -o FILE [--version N] [-f]',
   '  ls [search]            list artifacts          [--prefix P] [-t TAG] [--to WHO] [--all-versions]',
   '  history <name>         list the versions of an artifact',
+  '  activity               the space\'s stored event log as a chronological timeline, oldest first:',
+  '                         who published, acknowledged or deleted an artifact and who joined (the',
+  '                         first time an identity appears in the log), with the time of each, the',
+  '                         artifact name and version, addressee and note when the log has them;',
+  '                         read-only, masked as in the brief; --limit N keeps the newest N events',
+  '                         [--limit N] [--json]',
+  '                         [--json: { space: { id, name }, events: [{ action, at, actor, name?,',
+  '                         version?, to?, note? }], total }]',
   '  inbox                  open handoffs addressed to you [--wait SECONDS]',
   '  ack <id> [note]        acknowledge a handoff',
   '  share <id>             create a public read-only link [--revoke]',
@@ -2428,6 +2437,19 @@ async function main(): Promise<void> {
       const name = need(rest[0], 'artifact name');
       const versions = await (await client()).history(name);
       show({ versions }, lines(versions, `No artifact named "${name}".`));
+      return;
+    }
+
+    case 'activity': {
+      // The space's stored event log (log.jsonl) as a chronological timeline: who published,
+      // acknowledged or deleted an artifact and who joined, oldest first. Read-only; masked.
+      let limit: number | undefined;
+      if (values.limit !== undefined) {
+        if (!/^\d+$/.test(values.limit) || Number(values.limit) < 1) throw new Error('--limit must be a positive whole number.');
+        limit = Number(values.limit);
+      }
+      const report = await runActivity(await client(), { limit });
+      show(report, renderActivity(report));
       return;
     }
 

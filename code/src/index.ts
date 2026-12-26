@@ -29,6 +29,8 @@ export { DIGEST_DEFAULT_DAYS, DIGEST_DAY_MS, DIGEST_LIMITS, buildDigest, renderD
 export type { DigestAgent, DigestHandoff, DigestHtmlOptions, DigestLatest, DigestOpenItem, DigestOptions, DigestReport } from './digest.js';
 export { BOARD_DAY_MS, BOARD_DEFAULT_WIDTH, BOARD_LIMITS, BOARD_STATES, buildBoard, renderBoard, runBoard, shortBoardId } from './board.js';
 export type { BoardCard, BoardColumn, BoardOptions, BoardReport, RenderBoardOptions } from './board.js';
+export { ACTIVITY_ACTIONS, ACTIVITY_LIMITS, activityWho, buildActivity, renderActivity, runActivity } from './activity.js';
+export type { ActivityItem, ActivityOptions, ActivityReport, ActivitySource } from './activity.js';
 export { STATUS_LIMITS, buildStatus, countExportedBundles, hasBatonConfig, hubStatus, localStatus, newestSession, renderStatus } from './status.js';
 export type { ConfigFlags, HubStatus, LocalStatus, RenderStatusOptions, StatusHub, StatusInbox, StatusInboxItem, StatusParts, StatusReport, StatusSession, StatusWhoami } from './status.js';
 export { buildReport, escapeHtml, htmlPage, renderReportHtml, renderReportMarkdown } from './report.js';

@@ -1,5 +1,6 @@
 import type {
   Ack,
+  ActivityResponse,
   ArtifactDetail,
   ArtifactFull,
   ArtifactFullResponse,
@@ -163,6 +164,11 @@ export class HubClient {
   async history(name: string): Promise<ArtifactSummary[]> {
     const res = await this.request<HistoryResponse>('GET', '/v1/history', { query: { name } });
     return res.versions;
+  }
+
+  /** The space's stored event log as a chronological activity list, oldest first. */
+  activity(): Promise<ActivityResponse> {
+    return this.request<ActivityResponse>('GET', '/v1/activity');
   }
 
   /** Open handoffs addressed to this identity. `waitSeconds` long-polls (max 30). */
