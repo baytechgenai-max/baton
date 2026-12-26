@@ -378,7 +378,7 @@ test('a --repo that does not exist, or is a file, says so (not "git is not insta
   }
 });
 
-test('a config file is read for the version command too (no hub or space needed)', async () => {
+test('baton --version needs no config file: a broken one is left alone', async () => {
   // The version commands must not touch the config file, even a broken one.
   const broken = path.join(dir, 'broken.json');
   await writeFile(broken, '{ not json');
