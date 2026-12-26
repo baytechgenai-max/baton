@@ -481,9 +481,11 @@ test('runLint: named files, missing file, bundles refused, empty folders, --spac
     assert.deepEqual(codes(two.handoffs[0]!), ['missing-record', 'missing-summary', 'missing-test-state']);
     assert.equal(two.ok, false);
 
-    // An explicit file outside the folder keeps its absolute path.
+    // An explicit file outside the folder keeps its absolute path (home masked as ~, with the platform's separators).
+    const home = os.homedir().replace(/[\\/]+$/, '');
+    const shown = (p: string) => (p === home ? '~' : p.startsWith(home + path.sep) ? '~' + p.slice(home.length) : p);
     const outside = await runLint(plain, { files: [md] });
-    assert.equal(outside.handoffs[0]!.file, md);
+    assert.equal(outside.handoffs[0]!.file, shown(md));
 
     // Missing file: a clear error, not a finding.
     await assert.rejects(() => runLint(repo, { files: ['handoffs/nope.md'] }), /^Error: Handoff file not found: handoffs\/nope\.md$/);
