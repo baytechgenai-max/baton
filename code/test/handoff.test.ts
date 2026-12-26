@@ -156,6 +156,43 @@ test('a handoff saved with CRLF line endings (a Windows editor) parses the same:
   assert.deepEqual(parseBrief(crlf), parseBrief(md));
 });
 
+test('a handoff keeps a CRLF text file byte for byte, and a copy of it saved with CRLF line endings does too', async () => {
+  // Like the two-machine run's host phase: uncommitted work with a CRLF file and a non-ASCII name.
+  const bare = path.join(dir, 'origin-crlf.git');
+  git(dir, 'init', '--quiet', '--bare', '-b', 'main', bare);
+  const from = path.join(dir, 'crlf-sender');
+  git(dir, 'clone', '--quiet', bare, from);
+  await writeFile(path.join(from, 'server.js'), 'listen(80);\n');
+  git(from, 'add', '-A');
+  git(from, 'commit', '--quiet', '-m', 'base');
+  git(from, 'push', '--quiet', 'origin', 'HEAD:main');
+  git(from, 'branch', '--quiet', '--set-upstream-to=origin/main');
+  await writeFile(path.join(from, 'server.js'), 'listen(Number(process.env.PORT) || 8080);\n');
+  git(from, 'commit', '--quiet', '-am', 'port from env');
+  await writeFile(path.join(from, 'windows.txt'), 'line one\r\nline two\r\n');
+  await writeFile(path.join(from, 'caf\u00e9.md'), 'menu\n');
+
+  const captured = await captureCodeState(from);
+  assert.ok(captured.workPatch.includes('+line one\r\n'), 'the work patch carries the CR LF bytes');
+  const md = renderHandoff({ name: 'handoff/crlf-file', note: 'Check it on Linux.', captured });
+  assert.match(md, /^<!-- baton-handoff:v1 .* -->\n/, 'the handoff itself is written with an LF header line');
+  const copies = [
+    ['as written (LF lines)', md, 'crlf-recv-lf'],
+    ['saved with CRLF line endings', md.replace(/\n/g, '\r\n'), 'crlf-recv-crlf'],
+  ] as const;
+  for (const [label, text, name] of copies) {
+    const parsed = parseHandoff(text);
+    assert.ok(parsed, `${label}: parses`);
+    assert.equal(parsed.workPatch, captured.workPatch, `${label}: the work patch keeps the CR LF bytes`);
+    const receiver = path.join(dir, name);
+    git(dir, 'clone', '--quiet', bare, receiver);
+    const res = await resumeHandoff(receiver, parsed, 'baton/crlf');
+    assert.equal(res.matches, true, `${label}: ${res.warnings.join('; ')}`);
+    assert.deepEqual(await readFile(path.join(receiver, 'windows.txt')), Buffer.from('line one\r\nline two\r\n'), label);
+    assert.equal(await readFile(path.join(receiver, 'caf\u00e9.md'), 'utf8'), 'menu\n', label);
+  }
+});
+
 test('every brief writer recognises a brief Baton wrote after it was saved with CRLF, and overwrites it', async () => {
   const text = `${HANDOFF_MARK}\n\n# Handoff\n`;
   assert.equal(carriesMark(`${HANDOFF_MARK}\r\n\r\n# Handoff\r\n`, HANDOFF_MARK), true);

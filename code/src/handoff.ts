@@ -255,20 +255,35 @@ function block(md: string, marker: string): string {
 }
 
 /**
+ * A handoff as `renderHandoff` wrote it has LF line breaks, and a patch line for a file with CRLF
+ * line endings keeps its `\r` before the `\n` as part of the file's bytes. A handoff saved again
+ * with CRLF line endings (a Windows editor) ends its first line, the header, with `\r\n` too:
+ * such a copy gets its CRLF breaks turned back to LF, so the markers match and a patch keeps
+ * every `\r` that is content. Any other handoff is returned as it is, lone `\r`s included.
+ */
+function handoffLines(md: string): string {
+  const nl = md.indexOf('\n');
+  return nl > 0 && md[nl - 1] === '\r' ? md.replace(/\r\n/g, '\n') : md;
+}
+
+/**
  * The sender's note in a handoff written by `renderHandoff` (without the brief and the code state).
  * A handoff saved with CRLF line endings reads the same as one with LF.
  */
 export function handoffNote(md: string): string {
-  md = md.replace(/\r\n?/g, '\n');
+  md = handoffLines(md);
   const body = md.replace(/^<!--.*?-->\n*/, '');
   const ends = ['\n<!-- baton-session:', '\n## Code state'].map((m) => body.indexOf(m)).filter((i) => i >= 0);
   const note = (ends.length ? body.slice(0, Math.min(...ends)) : body).trim();
   return note.startsWith('_No note was written for this handoff') ? '' : note;
 }
 
-/** Read a handoff written by `renderHandoff`; null if the text is not one. CRLF reads as LF. */
+/**
+ * Read a handoff written by `renderHandoff`; null if the text is not one. A handoff saved with
+ * CRLF line endings reads the same as one with LF (see {@link handoffLines}).
+ */
 export function parseHandoff(md: string): CapturedState | null {
-  md = md.replace(/\r\n?/g, '\n');
+  md = handoffLines(md);
   const m = new RegExp(`<!-- ${MARK} (\\{.*?\\}) -->`).exec(md);
   if (!m) return null;
   let state: CodeState;
