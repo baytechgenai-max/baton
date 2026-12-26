@@ -2,6 +2,7 @@ import { stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { bundleDir, listBundleFiles } from './bundle.js';
 import { LOCAL_HANDOFF_ID, LOCAL_SPACE, listLocal, localDir } from './local.js';
+import { pinKey, pinnedKeys } from './pins.js';
 import { humanSize } from './server.js';
 
 /**
@@ -19,10 +20,15 @@ import { humanSize } from './server.js';
  * are never candidates. `--days 0` sets the cutoff to this instant: anything already stored is
  * older than now; only a record stamped now or later is kept.
  *
+ * Pinned records are never candidates: `baton pin` keeps a handoff or imported session's kind and id
+ * in `.git/baton/pins.json` (`pins.ts`), and gc lists those older than the cutoff apart as kept.
+ * A pins file that cannot be read is an error, so a damaged file never lets gc remove a record
+ * somebody pinned.
+ *
  * Dry-run by default. `apply: true` deletes only those local files (both files of a handoff, the
- * one bundle file of a session); the hub, other machines, other files and the folder's own config
- * are never touched. The local store is the space `local` (`LOCAL_SPACE`); any other `--space` is
- * refused rather than guessed at.
+ * one bundle file of a session); the hub, other machines, other files, the pins file and the
+ * folder's own config are never touched. The local store is the space `local` (`LOCAL_SPACE`); any
+ * other `--space` is refused rather than guessed at.
  */
 
 export type GcKind = 'handoff' | 'session';
@@ -51,6 +57,8 @@ export interface GcReport {
   /** Oldest first. */
   candidates: GcCandidate[];
   totals: GcTotals;
+  /** Old enough but kept because they are pinned (same shape as `candidates`, oldest first); absent when none. */
+  pinned?: GcCandidate[];
   /** What `--apply` actually removed (same shape as `totals`); absent in a dry run. */
   removed?: GcTotals;
 }
@@ -122,12 +130,25 @@ async function storeDirs(repoDir: string): Promise<{ handoffs: string; sessions:
   }
 }
 
-/** Every record in the local store older than the cutoff, oldest first, with the files to remove. */
-async function findCandidates(repoDir: string, days: number, now: number): Promise<Found[]> {
+function byOldest(a: Found, b: Found): number {
+  return (
+    a.createdAt - b.createdAt ||
+    a.candidate.kind.localeCompare(b.candidate.kind) ||
+    a.candidate.id.localeCompare(b.candidate.id)
+  );
+}
+
+/**
+ * Every record in the local store older than the cutoff, oldest first, split into the ones to
+ * remove and the pinned ones gc keeps. A damaged pins file throws (see {@link pinnedKeys}).
+ */
+async function findRecords(repoDir: string, days: number, now: number): Promise<{ found: Found[]; kept: Found[] }> {
   const dirs = await storeDirs(repoDir);
-  if (!dirs) return [];
+  if (!dirs) return { found: [], kept: [] };
+  const pinned = await pinnedKeys(repoDir);
   const cutoffMs = days * GC_DAY_MS;
   const found: Found[] = [];
+  const kept: Found[] = [];
 
   for (const h of await listLocal(repoDir)) {
     // listLocal only returns valid records whose id matches LOCAL_HANDOFF_ID (no path separators).
@@ -139,7 +160,8 @@ async function findCandidates(repoDir: string, days: number, now: number): Promi
     const files = [path.join(dirs.handoffs, `${h.id}.json`), path.join(dirs.handoffs, `${h.id}.md`)];
     let bytes = 0;
     for (const file of files) bytes += await fileSize(file);
-    found.push({ candidate: { kind: 'handoff', id: h.id, ageDays: Math.floor(ageMs / GC_DAY_MS), bytes }, createdAt: created, files });
+    const item: Found = { candidate: { kind: 'handoff', id: h.id, ageDays: Math.floor(ageMs / GC_DAY_MS), bytes }, createdAt: created, files };
+    (pinned.has(pinKey('handoff', h.id)) ? kept : found).push(item);
   }
 
   for (const { file, bundle } of await listBundleFiles(repoDir)) {
@@ -149,19 +171,15 @@ async function findCandidates(repoDir: string, days: number, now: number): Promi
     const ageMs = now - created;
     if (!(ageMs > cutoffMs)) continue;
     const bytes = await fileSize(file);
-    found.push({
+    const item: Found = {
       candidate: { kind: 'session', id: bundle.record.id, ageDays: Math.floor(ageMs / GC_DAY_MS), bytes },
       createdAt: created,
       files: [file],
-    });
+    };
+    (pinned.has(pinKey('session', bundle.record.id)) ? kept : found).push(item);
   }
 
-  return found.sort(
-    (a, b) =>
-      a.createdAt - b.createdAt ||
-      a.candidate.kind.localeCompare(b.candidate.kind) ||
-      a.candidate.id.localeCompare(b.candidate.id),
-  );
+  return { found: found.sort(byOldest), kept: kept.sort(byOldest) };
 }
 
 function totalsOf(candidates: GcCandidate[]): GcTotals {
@@ -201,27 +219,36 @@ async function removeFound(found: Found[]): Promise<GcTotals> {
 }
 
 /**
- * Find the old handoffs and sessions of this repository's local store; with `apply`, delete them.
- * Never touches the hub or anything outside `.git/baton/handoffs` and `.git/baton/sessions`.
+ * Find the old, unpinned handoffs and sessions of this repository's local store; with `apply`,
+ * delete them. Pinned records are reported apart and never removed. Never touches the hub, the
+ * pins file or anything outside `.git/baton/handoffs` and `.git/baton/sessions`.
  */
 export async function runGc(repoDir: string, opts: GcOptions = {}): Promise<GcReport> {
   const days = opts.days ?? GC_DEFAULT_DAYS;
   if (!Number.isInteger(days) || days < 0) throw new Error('--days must be a whole number of days, 0 or more.');
   checkSpace(opts.space);
   const now = opts.now instanceof Date ? opts.now.getTime() : (opts.now ?? Date.now());
-  const found = await findCandidates(repoDir, days, now);
+  const { found, kept } = await findRecords(repoDir, days, now);
   const candidates = found.map((f) => f.candidate);
   const report: GcReport = { days, candidates, totals: totalsOf(candidates) };
+  if (kept.length) report.pinned = kept.map((f) => f.candidate);
   if (opts.apply) report.removed = await removeFound(found);
   return report;
 }
 
-/** The text output of `baton gc`: counts by kind, total bytes, the oldest five with age. */
+/**
+ * The text output of `baton gc`: counts by kind, total bytes, the oldest five with age, and any
+ * pinned records the cutoff would have removed but are kept.
+ */
 export function renderGc(report: GcReport): string {
   const { days, totals, candidates } = report;
+  const pinned = report.pinned ?? [];
   const applied = report.removed !== undefined;
   const counts = report.removed ?? totals;
   if (counts.count === 0) {
+    if (pinned.length) {
+      return `Nothing to remove: ${plural(pinned.length, 'pinned item')} older than ${plural(days, 'day')} ${pinned.length === 1 ? 'is' : 'are'} kept (run baton unpin to let gc remove them).`;
+    }
     return `Nothing to remove: no handoffs or sessions older than ${plural(days, 'day')} in this repository's local store.`;
   }
   const verb = applied ? 'Removed' : 'Would remove';
@@ -232,6 +259,13 @@ export function renderGc(report: GcReport): string {
     out.push(`  ${c.kind.padEnd(7)}  ${c.id}  ${plural(c.ageDays, 'day')}  ${humanSize(c.bytes)}`);
   }
   if (candidates.length > GC_OLDEST_SHOWN) out.push(`  ... and ${candidates.length - GC_OLDEST_SHOWN} more`);
+  if (pinned.length) {
+    out.push(`Kept ${plural(pinned.length, 'pinned item')} older than ${plural(days, 'day')} (run baton unpin to let gc remove them):`);
+    for (const c of pinned.slice(0, GC_OLDEST_SHOWN)) {
+      out.push(`  ${c.kind.padEnd(7)}  ${c.id}  ${plural(c.ageDays, 'day')}  ${humanSize(c.bytes)}`);
+    }
+    if (pinned.length > GC_OLDEST_SHOWN) out.push(`  ... and ${pinned.length - GC_OLDEST_SHOWN} more`);
+  }
   if (!applied) out.push('Run again with --apply to remove them (this repository only; the hub and other machines are not touched).');
   return out.join('\n');
 }

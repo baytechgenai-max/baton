@@ -35,6 +35,7 @@ import { inspectBundles, renderBundles } from './bundles.js';
 import { importSpaceArchive, readSpaceArchiveFile, renderArchiveExport, renderArchiveImport, runSpaceArchive, serializeSpaceArchive } from './archive.js';
 import { collectBundleTags, readBundleTags, renderBundleTag, renderBundleTags, renderBundleTagsOne, renderBundleUntag, tagBundle, untagBundle } from './bundle-tags.js';
 import { GC_DEFAULT_DAYS, renderGc, runGc } from './gc.js';
+import { renderPin, runPin } from './pins.js';
 import { renderLint, runLint } from './lint.js';
 import { renderBoard, runBoard } from './board.js';
 import { renderActivity, runActivity } from './activity.js';
@@ -78,12 +79,25 @@ const HELP = [
   '                         the repository (.git/baton), bundles exported in this folder and the newest',
   '                         session of this folder (agent and time); read-only [--repo DIR] [--json]',
   '  gc                     clean up old sessions and handoffs in this repository\'s local store',
-  '                         (.git/baton): handoffs and imported sessions older than N days (default 30).',
-  '                         Dry-run by default: count by kind, total bytes and the oldest 5 with age;',
-  '                         --apply deletes them from this repository only (never the hub or another',
-  '                         machine); --space names the space (only the local store, "local", is cleaned)',
+  '                         (.git/baton): handoffs and imported sessions older than N days (default 30),',
+  '                         except pinned ones (baton pin). Dry-run by default: count by kind, total bytes',
+  '                         and the oldest 5 with age, then the pinned records kept apart; --apply deletes',
+  '                         unpinned records from this repository only (never the hub, the pins file or',
+  '                         another machine); --space names the space (only the local store, "local", is',
+  '                         cleaned)',
   '                         [--days N] [--space S] [--repo DIR] [--json] [--apply]',
-  '                         [--json: { days, candidates: [{ kind, id, ageDays, bytes }], totals, removed? }]',
+  '                         [--json: { days, candidates: [{ kind, id, ageDays, bytes }], totals, pinned?, removed? }]',
+  '  pin <bundle...>        pin handoffs and imported sessions in this repository\'s local store (.git/baton)',
+  '                         so baton gc keeps them whatever their age. A bundle is a handoff id, name or',
+  '                         name@N; an imported session\'s latest, agent name, id or id prefix (4+ chars);',
+  '                         or a *.baton.json file already imported here. Pins live in .git/baton/pins.json',
+  '                         (never committed; shared by the repository\'s worktrees); an unknown ref is an',
+  '                         error and nothing is written [--space S] [--repo DIR] [--json]',
+  '                         [--json: { action: "pin", items: [{ kind, id, name?, agent?, changed }], total }]',
+  '  unpin <bundle...>      take pins out again so baton gc may remove those records; same refs as pin, and',
+  '                         an id still clears a pin whose record is gone; already unpinned says so',
+  '                         [--space S] [--repo DIR] [--json]',
+  '                         [--json: { action: "unpin", items: [{ kind, id, name?, agent?, changed }], total }]',
   '  lint [file...]         is this handoff good enough for another agent to pick up? Checks the content',
   '                         of handoff files (a .md or its .json record) or, with no file, every local',
   '                         handoff in this repository\'s store (.git/baton/handoffs): a summary or goal,',
@@ -1957,6 +1971,16 @@ async function main(): Promise<void> {
       }
       const report = await runGc(repo, { days, space: values.space, apply: Boolean(values.apply) });
       show(report, renderGc(report));
+      return;
+    }
+
+    case 'pin':
+    case 'unpin': {
+      // Pin (or unpin) local handoffs and imported sessions in this repository's local store so
+      // baton gc keeps them. Writes only .git/baton/pins.json; an unknown ref writes nothing.
+      const repo = path.resolve(values.repo ?? '.');
+      const report = await runPin(repo, rest, { action: cmd === 'pin' ? 'pin' : 'unpin', space: values.space });
+      show(report, renderPin(report));
       return;
     }
 

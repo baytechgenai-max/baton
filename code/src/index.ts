@@ -43,6 +43,8 @@ export { COMPARE_BUNDLES_LIMITS, compareBundles, readCompareFile, renderCompareB
 export type { BundleComparison, BundleDifference, CompareBundlesOptions } from './compare-bundles.js';
 export { GC_DEFAULT_DAYS, GC_DAY_MS, GC_OLDEST_SHOWN, renderGc, runGc } from './gc.js';
 export type { GcCandidate, GcKind, GcOptions, GcReport, GcTotals } from './gc.js';
+export { PINS_FILE, PINS_LIMITS, PINS_VERSION, matchPinTarget, matchPinnedEntry, pinKey, pinnedKeys, pinsPath, readPins, renderPin, runPin, writePins } from './pins.js';
+export type { PinEntry, PinItem, PinKind, PinOptions, PinReport, PinTarget } from './pins.js';
 export { LINT_LIMITS, lintHandoff, renderLint, runLint } from './lint.js';
 export type { LintFinding, LintHandoff, LintOptions, LintRecordError, LintReport, LintSeverity, LintSource } from './lint.js';
 export { TODO_DAY_MS, TODO_LIMITS, buildTodo, noteNextSteps, renderTodo, runTodo } from './todo.js';
