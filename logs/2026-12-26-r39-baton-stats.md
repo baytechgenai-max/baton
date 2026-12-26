@@ -120,13 +120,25 @@ that command; `baton stats` is left as it is (the two are named apart in README 
 
 ## Gates (cache copy `~/.cache/vibe-r13/r39-baton-stats`, Node 24.22.0)
 
-- `code` typecheck: `npx tsc -p tsconfig.json --noEmit` exit 0; `npx tsc -p tsconfig.test.json`
-  (noEmit) exit 0.
-- `node --import tsx --test test/space-stats.test.ts` (source mode): **10 pass, 0 fail, 0
-  skipped** (31.9 s).
-- `node --import tsx --test test/agent-consistency.test.ts`: pass (exit 0).
-- Full `npm run build -w code`, `npm run typecheck` (all workspaces) and `npm test -w code`
-  were queued through `heavy.sh baton`; see the queue status below.
+- `code` build: `npm run build -w code` (`tsc -p tsconfig.json`) exit 0, 1.2 s; `code/dist/space-stats.js`
+  emitted and `node code/dist/cli.js --help` lists `space-stats`.
+- `code` typecheck: `npx tsc -p tsconfig.json --noEmit` exit 0 (1.7 s); `npx tsc -p
+  tsconfig.test.json` (noEmit, src + test) exit 0 (1.1 s).
+- `node infra/check-scripts.mjs`: `check-scripts: 42 scripts parse` (exit 0).
+- `node infra/check-pack.mjs`: `packaging checks passed` (`baton-agent@0.1.0`: 145 files,
+  668.1 KB packed; `baton-hub` 20 files; `baton-protocol` 4 files).
+- `test/space-stats.test.ts`, source mode (tsx): **10 pass, 0 fail, 0 skipped** (31.9 s).
+- `test/space-stats.test.ts`, built `dist` mode (the build above): **10 pass, 0 fail, 0
+  skipped** (7.5 s).
+- `test/agent-consistency.test.ts`: pass (exit 0, 1.6 s; README, code/README, docs and HELP lists
+  agree).
+- `test/cli.test.ts` (CLI end-to-end, real hub): **10 pass, 0 fail** (41.5 s).
+- Full `npm test -w code`, `npm run typecheck` (all workspaces) and `npm run verify` were queued
+  through `heavy.sh baton` in the background, but the shared queue never started them: 1-minute
+  load stayed 98–183 the whole round (`heavy.sh` starts a slot only below 80 and pauses above
+  120), and the queue job was stopped before reporting rather than run over the load limit. Only
+  `code/` and docs changed; backend, frontend and protocol are untouched. Re-run `npm run verify`
+  after the merge on a quieter machine (or in CI).
 
 ## Not done / notes
 
