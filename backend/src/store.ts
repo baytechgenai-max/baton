@@ -422,8 +422,10 @@ async function readLogCuts(dir: string): Promise<LogCut[]> {
 }
 
 /**
- * The log's text without the cuts whose bytes it still holds; `applied` counts the cuts that
- * matched. Cuts can overlap: a failed flush's cut starts at the last durable byte, which can
+ * The log's text without the cuts whose bytes it still holds; `applied` counts the ranges
+ * removed (a cut that matches but lies wholly inside an earlier one adds none). A cut whose
+ * range is reversed or empty, reaches past the log or does not match the bytes there is
+ * ignored. Cuts can overlap: a failed flush's cut starts at the last durable byte, which can
  * be before a record an earlier failed append left behind and named in a cut of its own. The
  * bytes removed are therefore the union of every matching range, never just the first cut
  * that covers each byte (round 40: skipping the wider cut left its tail — a failed record
@@ -974,13 +976,14 @@ export class Store extends EventEmitter {
   }
 
   /**
-   * Durable mode, at startup. A run with fsync off may have left records, blobs and
-   * directory entries in the OS page cache, and a power cut would still lose them after
-   * this run starts acknowledging writes on top. Unless {@link DURABLE_MARKER} says every
-   * run since the last such flush was durable, flush everything once, in the same order a
-   * write uses: referenced blobs, then their directories, then each space's files and
-   * directory, then `spaces/`. A flush that fails refuses the start: claiming durability
-   * over a disk that cannot confirm it would be wrong.
+   * Durable mode, at startup. A run with fsync off may have left records, blobs, a log-cut
+   * sidecar and directory entries in the OS page cache, and a power cut would still lose them
+   * after this run starts acknowledging writes on top. Unless {@link DURABLE_MARKER} says every
+   * run since the last such flush was durable, flush everything once, in the same order a write
+   * uses: referenced blobs, then their directories, then each space's files (the log-cut sidecar
+   * included: its cuts are what keeps failed writes from replaying) and directory, then `spaces/`.
+   * A flush that fails refuses the start: claiming durability over a disk that cannot confirm it
+   * would be wrong.
    */
   private async flushExisting(): Promise<void> {
     const marker = path.join(this.dir, DURABLE_MARKER);
@@ -1005,6 +1008,8 @@ export class Store extends EventEmitter {
         const dir = path.join(this.dir, 'spaces', state.info.id);
         await flush(path.join(dir, 'space.json'));
         await flush(path.join(dir, 'log.jsonl'));
+        // Only a sidecar still on disk (a cut that matched, whose compaction has not run yet or failed).
+        if (existsSync(path.join(dir, LOG_CUTS))) await flush(path.join(dir, LOG_CUTS));
         await flush(dir);
       }
       await flush(path.join(this.dir, 'spaces'));

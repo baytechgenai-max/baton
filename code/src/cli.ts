@@ -52,7 +52,7 @@ import { gooseEntryLines } from './goose-yaml.js';
 import type { ClaudeCli, ClineEditor } from './connect.js';
 import { spawnSync } from 'node:child_process';
 import { parsePin } from './tls.js';
-import { cliArgError, commandFlagError, withSessionDefault } from './args.js';
+import { cliArgError, CLI_OPTIONS, commandFlagError, repeatedOptionError, withSessionDefault } from './args.js';
 import { VERSION } from './version.js';
 
 const HELP = [
@@ -1049,67 +1049,16 @@ async function askYesNo(question: string): Promise<boolean> {
 // command, `--version N` picks an artifact version and is validated by that command.
 const rawArgs = process.argv.slice(2);
 const versionOnly = rawArgs.length === 1 && (rawArgs[0] === '--version' || rawArgs[0] === '-V');
+/** argv as `parseArgs` reads it; kept for {@link repeatedOptionError} in `main()`. */
+const cliArgs = withSessionDefault(rawArgs);
 
 const { values, positionals } = (() => {
   if (versionOnly) return { values: {} as never, positionals: ['version'] };
   try {
     return parseArgs({
-      args: withSessionDefault(rawArgs),
+      args: cliArgs,
       allowPositionals: true,
-      options: {
-        hub: { type: 'string' },
-        token: { type: 'string' },
-        user: { type: 'string' },
-        agent: { type: 'string' },
-        machine: { type: 'string' },
-        name: { type: 'string', short: 'n' },
-        to: { type: 'string' },
-        message: { type: 'string', short: 'm' },
-        tag: { type: 'string', short: 't', multiple: true },
-        out: { type: 'string', short: 'o' },
-        version: { type: 'string' },
-        prefix: { type: 'string' },
-        wait: { type: 'string' },
-        'all-versions': { type: 'boolean' },
-        all: { type: 'boolean' },
-        revoke: { type: 'boolean' },
-        remote: { type: 'string' },
-        client: { type: 'string' },
-        write: { type: 'boolean' },
-        remove: { type: 'boolean' },
-        global: { type: 'boolean' },
-        'vscode-file': { type: 'string' },
-        editor: { type: 'string' },
-        force: { type: 'boolean', short: 'f' },
-        for: { type: 'string' },
-        port: { type: 'string' },
-        'mcp-port': { type: 'string' },
-        host: { type: 'string' },
-        'public-host': { type: 'string' },
-        data: { type: 'string' },
-        tls: { type: 'boolean' },
-        local: { type: 'boolean' },
-        pin: { type: 'string' },
-        repo: { type: 'string' },
-        branch: { type: 'string' },
-        'from-session': { type: 'string' },
-        'from-bundle': { type: 'string' },
-        html: { type: 'string' },
-        md: { type: 'string' },
-        'to-user': { type: 'string' },
-        prompts: { type: 'boolean' },
-        // The old opt-out, kept so scripts that pass it still work: prompts are now left out by default.
-        'no-prompt': { type: 'boolean' },
-        yes: { type: 'boolean', short: 'y' },
-        list: { type: 'boolean' },
-        limit: { type: 'string' },
-        days: { type: 'string' },
-        space: { type: 'string' },
-        apply: { type: 'boolean' },
-        format: { type: 'string' },
-        json: { type: 'boolean' },
-        help: { type: 'boolean', short: 'h' },
-      },
+      options: CLI_OPTIONS,
     });
   } catch (err) {
     // parseArgs runs before main(): its own errors (a Node stack trace, and Node's wording)
@@ -1456,6 +1405,10 @@ async function main(): Promise<void> {
   const command = cmd === 'archive' && (rest[0] === 'export' || rest[0] === 'import') ? `archive ${rest[0]}` : cmd;
   const badFlag = commandFlagError(command, Object.keys(values));
   if (badFlag) throw new Error(badFlag);
+  // A value option given twice (`--limit abc --limit 5`) was silently reduced to the last value
+  // by parseArgs: refuse it as plainly as an option that belongs to another command.
+  const twiceFlag = repeatedOptionError(cliArgs);
+  if (twiceFlag) throw new Error(twiceFlag);
 
   switch (cmd) {
     case 'version': {

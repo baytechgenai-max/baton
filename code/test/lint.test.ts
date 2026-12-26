@@ -192,6 +192,23 @@ test('a complete handoff lints clean, and each acceptable way to cover a piece s
   assert.equal(finding(goalOnly, 'missing-summary'), undefined);
 });
 
+test('a handoff saved with a UTF-8 BOM or CRLF line endings lints the same as its LF original (round 41)', () => {
+  // A BOM used to leave the header comment in the extracted note; a handoff with no note then
+  // looked like it had a summary (the header itself) and passed the missing-summary check.
+  const clean = handoffMd();
+  for (const content of [`\uFEFF${clean}`, clean.replace(/\n/g, '\r\n'), `\uFEFF${clean.replace(/\n/g, '\r\n')}`]) {
+    const h = lintHandoff({ id: 'lh_m1a2c24_00a011', file: 'lh_m1a2c24_00a011.md', content, record: record('lh_m1a2c24_00a011') });
+    assert.deepEqual(h.findings, []);
+  }
+  const bare = renderHandoff({ name: 'handoff/bare', note: '', captured: captured() });
+  const plain = lintHandoff({ id: 'lh_m1a2c24_00a012', file: 'lh_m1a2c24_00a012.md', content: bare, record: record('lh_m1a2c24_00a012') });
+  assert.ok(codes(plain).includes('missing-summary'), 'the placeholder note is no summary');
+  for (const content of [`\uFEFF${bare}`, bare.replace(/\n/g, '\r\n'), `\uFEFF${bare.replace(/\n/g, '\r\n')}`]) {
+    const h = lintHandoff({ id: 'lh_m1a2c24_00a012', file: 'lh_m1a2c24_00a012.md', content, record: record('lh_m1a2c24_00a012') });
+    assert.deepEqual(codes(h), codes(plain));
+  }
+});
+
 test('each finding fires on a handoff missing that piece and stays quiet on the clean one', () => {
   const clean = cleanHandoff();
   const checks: Array<{ code: string; severity: string; missing: LintHandoff }> = [];

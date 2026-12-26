@@ -1,7 +1,8 @@
 /**
  * Command-line argument helpers shared by `baton` (the CLI): the two small corrections
  * made before Node's `parseArgs` sees argv, the one-line version of the errors it
- * throws, and which options each of the round-39 commands takes. Kept apart from
+ * throws, the table of options `parseArgs` parses, which options each of the round-39
+ * commands takes, and which value options may be given only once. Kept apart from
  * `cli.ts`, which runs `main()` as soon as it is imported, so they can be tested directly.
  */
 
@@ -54,6 +55,70 @@ export function cliArgError(err: unknown): string {
 }
 
 /**
+ * Every option `baton` takes, the table `parseArgs` in `cli.ts` parses (long name as `parseArgs`
+ * returns it). It lives here, beside the refusals, so the option list, the commands that may use
+ * each option and which options take a value cannot drift apart.
+ */
+export const CLI_OPTIONS = {
+  hub: { type: 'string' },
+  token: { type: 'string' },
+  user: { type: 'string' },
+  agent: { type: 'string' },
+  machine: { type: 'string' },
+  name: { type: 'string', short: 'n' },
+  to: { type: 'string' },
+  message: { type: 'string', short: 'm' },
+  tag: { type: 'string', short: 't', multiple: true },
+  out: { type: 'string', short: 'o' },
+  version: { type: 'string' },
+  prefix: { type: 'string' },
+  wait: { type: 'string' },
+  'all-versions': { type: 'boolean' },
+  all: { type: 'boolean' },
+  revoke: { type: 'boolean' },
+  remote: { type: 'string' },
+  client: { type: 'string' },
+  write: { type: 'boolean' },
+  remove: { type: 'boolean' },
+  global: { type: 'boolean' },
+  'vscode-file': { type: 'string' },
+  editor: { type: 'string' },
+  force: { type: 'boolean', short: 'f' },
+  for: { type: 'string' },
+  port: { type: 'string' },
+  'mcp-port': { type: 'string' },
+  host: { type: 'string' },
+  'public-host': { type: 'string' },
+  data: { type: 'string' },
+  tls: { type: 'boolean' },
+  local: { type: 'boolean' },
+  pin: { type: 'string' },
+  repo: { type: 'string' },
+  branch: { type: 'string' },
+  'from-session': { type: 'string' },
+  'from-bundle': { type: 'string' },
+  html: { type: 'string' },
+  md: { type: 'string' },
+  'to-user': { type: 'string' },
+  prompts: { type: 'boolean' },
+  // The old opt-out, kept so scripts that pass it still work: prompts are now left out by default.
+  'no-prompt': { type: 'boolean' },
+  yes: { type: 'boolean', short: 'y' },
+  list: { type: 'boolean' },
+  limit: { type: 'string' },
+  days: { type: 'string' },
+  space: { type: 'string' },
+  apply: { type: 'boolean' },
+  format: { type: 'string' },
+  json: { type: 'boolean' },
+  help: { type: 'boolean', short: 'h' },
+} as const;
+
+/** One entry of {@link CLI_OPTIONS}, as the scans below read it by name. */
+type OptionSpec = { type: 'string' | 'boolean'; short?: string; multiple?: boolean };
+const optionSpecs: Record<string, OptionSpec> = CLI_OPTIONS;
+
+/**
  * Options that go with every command (`--help` prints help before this is consulted, and the
  * rest are the "Global options" block of `baton --help`: connection, identity, certificate pin
  * and JSON output). `--version` is deliberately not one: `--version` alone prints the version
@@ -61,8 +126,15 @@ export function cliArgError(err: unknown): string {
  */
 export const GLOBAL_OPTIONS = ['hub', 'token', 'user', 'agent', 'machine', 'pin', 'json'] as const;
 
-/** How a refused option is spelled in a message (the short alias too, for the ones that have one). */
-const OPTION_LABELS: Record<string, string> = { tag: '-t, --tag', out: '-o, --out' };
+/** How a refused option is spelled in a message (with its short alias, for the options that have one). */
+const OPTION_LABELS: Record<string, string> = {
+  name: '-n, --name',
+  message: '-m, --message',
+  tag: '-t, --tag',
+  out: '-o, --out',
+  force: '-f, --force',
+  yes: '-y, --yes',
+};
 
 export interface CommandOptionRule {
   /** Command-specific options the command actually reads (long names, as `parseArgs` returns them). */
@@ -105,4 +177,60 @@ export function commandFlagError(command: string, given: readonly string[]): str
     rule.hint?.[bad] ??
     (bad === 'version' ? '`--version N` is only for pull, resume, send and export-handoff (write `baton --version` alone to print the version)' : undefined);
   return `Option '${label}' does not go with \`baton ${command}\`${hint ? `; ${hint}` : ''}. Run \`baton --help\` for usage.`;
+}
+
+/** Long name of each short alias in {@link CLI_OPTIONS} (`-n` → `name`), as `parseArgs` reads them. */
+const SHORT_NAMES: Record<string, string> = Object.fromEntries(
+  Object.entries(optionSpecs).flatMap(([name, spec]) => (spec.short ? [[spec.short, name]] : [])),
+);
+
+/**
+ * One line refusing a value option given more than once, or undefined when each appears at most
+ * once. Node's `parseArgs` keeps the last value of a repeated single-valued option without a
+ * word, so the earlier ones were silently dropped — a mistyped `--limit abc --limit 5` was
+ * accepted as 5. Only options that take a value are refused: `--tag` is given once per tag (it
+ * collects a list), and a repeated switch (`--json --json`, `-y --yes`) means the same as one.
+ * `argv` is the array `parseArgs` was given (after {@link withSessionDefault}), so every value
+ * option has its value after `=` or as the next token; scanning stops at `--`.
+ */
+export function repeatedOptionError(argv: readonly string[]): string | undefined {
+  const seen = new Set<string>();
+  const refuse = (name: string): string | undefined => {
+    const spec = optionSpecs[name];
+    if (!spec || spec.type !== 'string' || spec.multiple) return undefined;
+    if (seen.has(name)) {
+      const label = OPTION_LABELS[name] ?? `--${name}`;
+      return `Option '${label}' is given more than once; give it a single value. Run \`baton --help\` for usage.`;
+    }
+    seen.add(name);
+    return undefined;
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === '--') break;
+    if (arg.startsWith('--') && arg.length > 2) {
+      const eq = arg.indexOf('=');
+      const name = arg.slice(2, eq < 0 ? undefined : eq);
+      const spec = optionSpecs[name];
+      if (!spec) continue; // an unknown option: parseArgs refuses it before this runs
+      const twice = refuse(name);
+      if (twice) return twice;
+      if (eq < 0 && spec.type === 'string') i++; // its value is the next token (parseArgs accepted argv)
+    } else if (arg.length > 1 && arg[0] === '-') {
+      const cluster = arg.slice(1);
+      for (let j = 0; j < cluster.length; j++) {
+        const name = SHORT_NAMES[cluster[j]!];
+        if (name === undefined) break; // an unknown short: parseArgs refuses it before this runs
+        const spec = optionSpecs[name]!;
+        const twice = refuse(name);
+        if (twice) return twice;
+        if (spec.type === 'string') {
+          // The rest of the cluster is its value; when the option ends the cluster, the next token is.
+          if (j === cluster.length - 1) i++;
+          break;
+        }
+      }
+    }
+  }
+  return undefined;
 }

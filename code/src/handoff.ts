@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AMAZONQ_RULES, carriesMark, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, REASONIX_CONTEXT, REASONIX_FALLBACK, QODER_RULES, QODER_FALLBACK, QODERCN_RULES, QODERCN_FALLBACK, DROID_CONTEXT, DROID_FALLBACK, DEVIN_RULES, DEVIN_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
+import { stripBom } from './config.js';
 import { freehandHomeDir } from './freehand-session.js';
 
 /**
@@ -241,37 +242,61 @@ export function renderHandoff(input: { name: string; note: string; captured: Cap
   return lines.join('\n');
 }
 
-function block(md: string, marker: string): string {
-  const at = md.indexOf(`<!-- ${marker} -->\n`);
-  if (at < 0) return '';
-  const start = at + marker.length + 10;
-  const open = /^(`{3,})diff\n/.exec(md.slice(start));
-  if (!open) return '';
-  const bodyStart = start + open[0].length;
-  const close = md.indexOf(`\n${open[1]}\n`, bodyStart - 1);
-  const end = close < 0 ? md.lastIndexOf(`\n${open[1]}`) : close;
-  if (end < bodyStart - 1) return '';
-  return md.slice(bodyStart, end) + '\n';
-}
-
 /**
+ * The patch in the fenced block after `<!-- marker -->`, with the block's own line endings undone.
+ *
  * A handoff as `renderHandoff` wrote it has LF line breaks, and a patch line for a file with CRLF
  * line endings keeps its `\r` before the `\n` as part of the file's bytes. A handoff saved again
- * with CRLF line endings (a Windows editor) ends its first line, the header, with `\r\n` too:
- * such a copy gets its CRLF breaks turned back to LF, so the markers match and a patch keeps
- * every `\r` that is content. Any other handoff is returned as it is, lone `\r`s included.
+ * with CRLF line endings (a Windows editor, git's `core.autocrlf`) ends its lines, the opening
+ * fence line included, with `\r\n`, and a patch line that was `+line one\r\n` is then
+ * `+line one\r\r\n`: such a block gets one `\r` taken back from each line ending, so every `\r`
+ * that is content stays. A block whose opening fence line ends with LF was not converted, so its
+ * bytes are kept as they are. The block decides for itself rather than the header line, so a
+ * handoff whose lines mix the two endings keeps its patches either way round: a CRLF-saved header
+ * over an LF body no longer loses the `\r`s of the patch, and a CRLF body under an LF header no
+ * longer loses its patch, and the note reads the same in every case.
  */
-function handoffLines(md: string): string {
-  const nl = md.indexOf('\n');
-  return nl > 0 && md[nl - 1] === '\r' ? md.replace(/\r\n/g, '\n') : md;
+function block(md: string, marker: string): string {
+  const tag = `<!-- ${marker} -->`;
+  let at = md.indexOf(tag);
+  while (at > 0 && md[at - 1] !== '\n') at = md.indexOf(tag, at + 1);
+  if (at < 0) return '';
+  let line = at + tag.length;
+  if (md[line] === '\r') line++;
+  if (md[line] !== '\n') return '';
+  line++;
+  const open = /^(`{3,})diff(\r?\n)/.exec(md.slice(line));
+  if (!open) return '';
+  const fence = open[1]!;
+  const crlfBlock = open[2] === '\r\n';
+  const bodyStart = line + open[0].length;
+  // The closing fence is a line of its own holding the opening fence's backticks.
+  let close = -1;
+  for (let p = bodyStart; p <= md.length; ) {
+    const nl = md.indexOf('\n', p);
+    const end = nl < 0 ? md.length : nl;
+    const text = md.slice(p, end);
+    if (text === fence || text === `${fence}\r`) {
+      close = p;
+      break;
+    }
+    if (nl < 0) break;
+    p = nl + 1;
+  }
+  if (close < 0) return '';
+  const raw = md.slice(bodyStart, close);
+  const patch = crlfBlock ? raw.replace(/\r\n/g, '\n') : raw;
+  return patch.endsWith('\n') ? patch : `${patch}\n`;
 }
 
 /**
  * The sender's note in a handoff written by `renderHandoff` (without the brief and the code state).
- * A handoff saved with CRLF line endings reads the same as one with LF.
+ * A handoff saved with CRLF line endings (a Windows editor) and a UTF-8 BOM reads the same as one
+ * with LF, and so does one whose lines mix the two endings: a note is LF text as `renderHandoff`
+ * writes it (it strips any CR from the note it is given).
  */
 export function handoffNote(md: string): string {
-  md = handoffLines(md);
+  md = stripBom(md).replace(/\r\n?/g, '\n');
   const body = md.replace(/^<!--.*?-->\n*/, '');
   const ends = ['\n<!-- baton-session:', '\n## Code state'].map((m) => body.indexOf(m)).filter((i) => i >= 0);
   const note = (ends.length ? body.slice(0, Math.min(...ends)) : body).trim();
@@ -279,11 +304,12 @@ export function handoffNote(md: string): string {
 }
 
 /**
- * Read a handoff written by `renderHandoff`; null if the text is not one. A handoff saved with
- * CRLF line endings reads the same as one with LF (see {@link handoffLines}).
+ * Read a handoff written by `renderHandoff`; null if the text is not one. A UTF-8 BOM is ignored,
+ * and a handoff saved with CRLF line endings (whole or mixed with LF) reads the same as one with
+ * LF (see {@link block}).
  */
 export function parseHandoff(md: string): CapturedState | null {
-  md = handoffLines(md);
+  md = stripBom(md);
   const m = new RegExp(`<!-- ${MARK} (\\{.*?\\}) -->`).exec(md);
   if (!m) return null;
   let state: CodeState;

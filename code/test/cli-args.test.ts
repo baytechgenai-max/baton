@@ -8,7 +8,7 @@ import { after, before, test } from 'node:test';
 import { parseArgs } from 'node:util';
 import { startHub } from 'baton-hub';
 import type { RunningHub } from 'baton-hub';
-import { cliArgError, withSessionDefault } from '../src/args.js';
+import { cliArgError, repeatedOptionError, withSessionDefault } from '../src/args.js';
 import { programArgs } from './entry.js';
 
 /**
@@ -114,6 +114,40 @@ test('cliArgError says a parseArgs error in one line, in words a baton user read
   }
 });
 
+test('repeatedOptionError refuses a value option given twice; --tag, switches and `--` are fine', () => {
+  const suffix = ' Run `baton --help` for usage.';
+  const twice = (label: string): string => `Option '${label}' is given more than once; give it a single value.${suffix}`;
+  assert.equal(repeatedOptionError([]), undefined);
+  // Given twice, with a space or `=`, or once by long name and once by its short alias.
+  assert.equal(repeatedOptionError(['activity', '--limit', '1', '--limit', '2']), twice('--limit'));
+  assert.equal(repeatedOptionError(['activity', '--limit=abc', '--limit=2']), twice('--limit'));
+  assert.equal(repeatedOptionError(['bundles', '--repo', 'a', '--repo', 'b']), twice('--repo'));
+  assert.equal(repeatedOptionError(['pin', '--space', 'local', '--space', 'local']), twice('--space'));
+  assert.equal(repeatedOptionError(['pull', 'x', '--version', '1', '--version', '2']), twice('--version'));
+  assert.equal(repeatedOptionError(['archive', 'export', '-o', 'a', '--out', 'b']), twice('-o, --out'));
+  assert.equal(repeatedOptionError(['archive', 'export', '-o', 'a', '-ob']), twice('-o, --out'));
+  assert.equal(repeatedOptionError(['pin', '-n', 'a', '--name', 'b']), twice('-n, --name'));
+  assert.equal(repeatedOptionError(['handoff', '-m', 'a', '--message', 'b']), twice('-m, --message'));
+  // A short option inside a cluster (-yn bob = -y -n bob).
+  assert.equal(repeatedOptionError(['handoff', '-yn', 'a', '-n', 'b']), twice('-n, --name'));
+  // --from-session has its `latest` added first, as parseArgs sees it.
+  assert.equal(repeatedOptionError(withSessionDefault(['handoff', '--from-session', '--from-session', 'codex'])), twice('--from-session'));
+  // --tag collects a list: repeat it as often as you like, apart or in one cluster.
+  assert.equal(repeatedOptionError(['bundles', '--tag', 'a', '--tag', 'b', '--tag=a']), undefined);
+  assert.equal(repeatedOptionError(['bundles', '-t', 'a', '-tb']), undefined);
+  assert.equal(repeatedOptionError(['pack', '--tag', 'a', '--tag', 'b']), undefined);
+  // Repeating a switch means the same as giving it once; clusters of switches are fine too.
+  assert.equal(repeatedOptionError(['activity', '--json', '--json']), undefined);
+  assert.equal(repeatedOptionError(['handoff', '-y', '--yes']), undefined);
+  assert.equal(repeatedOptionError(['bundles', '-f', '-ff', '--force']), undefined);
+  assert.equal(repeatedOptionError(['handoff', '-yf', '-f']), undefined);
+  // Nothing after `--` is an option, so a positional spelled like one is not a repetition.
+  assert.equal(repeatedOptionError(['ack', 'art_1', '--', '--limit', '1', '--limit', '2']), undefined);
+  assert.equal(repeatedOptionError(['bundles', '--tag', 'a', '--', '--tag', 'b']), undefined);
+  // A value that happens to look like an option is consumed as the value, not counted as one.
+  assert.equal(repeatedOptionError(['ack', 'art_1', '--message=--limit', '--limit', '2']), undefined);
+});
+
 // ---------------------------------------------------------------------------------------------
 // CLI: version, help, parse errors, numeric flags
 
@@ -175,6 +209,45 @@ test('a bad option is one clean line on stderr, exit 1 and nothing on stdout', a
     const [args, message] = cases[i]!;
     assertRefused(res, usage(message), args.join(' '));
   });
+});
+
+test('a value option given more than once is refused instead of silently keeping the last', async () => {
+  const twice = (label: string): string => usage(`Option '${label}' is given more than once; give it a single value`);
+  const cases: [string[], string][] = [
+    [['activity', '--limit', '1', '--limit', '2'], twice('--limit')],
+    // Before: the bad first value was dropped and the command ran with 2.
+    [['activity', '--limit', 'abc', '--limit', '2'], twice('--limit')],
+    [['activity', '--limit=1', '--limit=abc'], twice('--limit')],
+    [['space-stats', '--space', 'a', '--space', 'b'], twice('--space')],
+    [['bundles', '--repo', '.', '--repo', '.'], twice('--repo')],
+    [['tag', 'one.baton.json', 'plan', '--repo', '.', '--repo', '.'], twice('--repo')],
+    [['archive', 'export', '--out', 'a.json', '--out', 'b.json'], twice('-o, --out')],
+    [['archive', 'export', '-o', 'a.json', '--out', 'b.json'], twice('-o, --out')],
+    [['archive', 'import', 'a.json', '--hub', 'http://a.example', '--hub', 'http://b.example'], twice('--hub')],
+    [['pin', 'notes', '--space', 'local', '--space', 'local'], twice('--space')],
+    [['handoff', '--from-session', 'latest', '--from-session', 'codex'], twice('--from-session')],
+    [['handoff', '-n', 'a', '--name', 'b'], twice('-n, --name')],
+    [['handoff', '-m', 'a', '--message', 'b'], twice('-m, --message')],
+    [['pull', 'x', '--version', '1', '--version', '2'], twice('--version')],
+  ];
+  const results = await Promise.all(cases.map(([args]) => baton(args)));
+  results.forEach((res, i) => {
+    const [args, message] = cases[i]!;
+    assertRefused(res, message, args.join(' '));
+  });
+  // Repeatable --tag still takes several values; repeating a switch still means giving it once.
+  for (const args of [
+    ['bundles', '--tag', 'plan', '--tag', 'wip'],
+    ['bundles', '-t', 'plan', '-t', 'wip', '--json', '--json'],
+    ['bundles', '--json', '--json', '--tag=plan', '--tag=wip'],
+  ]) {
+    const res = await baton(args);
+    assert.equal(res.code, 0, `${args.join(' ')}: ${res.stderr}`);
+    assert.equal(res.stderr, '', args.join(' '));
+  }
+  // A flag that is repeated but does not go with the command is still refused as a foreign one.
+  const foreign = await baton(['pin', '-n', 'a', '--name', 'b', 'notes']);
+  assertRefused(foreign, usage("Option '-n, --name' does not go with `baton pin`"), 'pin --name twice');
 });
 
 test('--version N is a positive whole number everywhere it takes one', async () => {

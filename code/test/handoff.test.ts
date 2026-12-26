@@ -193,6 +193,69 @@ test('a handoff keeps a CRLF text file byte for byte, and a copy of it saved wit
   }
 });
 
+test('a handoff with a BOM, mixed line endings or a CRLF-saved header around an LF body keeps its note and both patches (round 41)', async () => {
+  // A handoff is written with LF lines and a patch for a CRLF file keeps that file's `\r` before
+  // each `\n`. A Windows editor may save the whole file with CRLF, add a UTF-8 BOM, or only part
+  // of it (two tools, a merge, a copy pasted together). Deciding the line endings block by block,
+  // from each block's opening fence line, must keep every variant exact:
+  //  - header CRLF + LF body: converting everything stripped the `\r` of the CRLF file (round 40);
+  //  - header LF + CRLF body: converting nothing left both patches empty;
+  //  - a BOM left the header comment in the note.
+  const bare = path.join(dir, 'origin-mixed.git');
+  git(dir, 'init', '--quiet', '--bare', '-b', 'main', bare);
+  const from = path.join(dir, 'mixed-sender');
+  git(dir, 'clone', '--quiet', bare, from);
+  await writeFile(path.join(from, 'server.js'), 'listen(80);\n');
+  git(from, 'add', '-A');
+  git(from, 'commit', '--quiet', '-m', 'base');
+  git(from, 'push', '--quiet', 'origin', 'HEAD:main');
+  git(from, 'branch', '--quiet', '--set-upstream-to=origin/main');
+  await writeFile(path.join(from, 'server.js'), 'listen(Number(process.env.PORT) || 8080);\n');
+  git(from, 'commit', '--quiet', '-am', 'port from env');
+  await writeFile(path.join(from, 'windows.txt'), 'line one\r\nline two\r\n');
+  await writeFile(path.join(from, 'caf\u00e9.md'), 'menu\n');
+
+  const captured = await captureCodeState(from);
+  const md = renderHandoff({ name: 'handoff/mixed', note: 'Check it.\nSecond line.', captured });
+  const lines = md.split('\n');
+  const codeAt = lines.indexOf('## Code state');
+  const fenceAt = lines.findIndex((l) => /^`{3,}diff$/.test(l));
+  assert.ok(codeAt > 0 && fenceAt > codeAt, 'the rendered handoff has a code state table and patch fences');
+  const cr = (s: string[]): string => s.join('\n');
+  const variants: [string, string][] = [
+    ['LF as written', md],
+    ['all CRLF', md.replace(/\n/g, '\r\n')],
+    ['BOM + LF', `\uFEFF${md}`],
+    ['BOM + all CRLF', `\uFEFF${md.replace(/\n/g, '\r\n')}`],
+    ['header CRLF, LF body', md.replace('\n', '\r\n')],
+    ['header LF, CRLF body', cr(lines.map((l, i) => (i === 0 ? l : `${l}\r`)))],
+    ['CRLF above the code state, LF below', cr(lines.map((l, i) => (i < codeAt ? `${l}\r` : l)))],
+    ['LF above the code state, CRLF below', cr(lines.map((l, i) => (i >= codeAt ? `${l}\r` : l)))],
+    ['LF above the patch fence, CRLF from it on', cr(lines.map((l, i) => (i >= fenceAt ? `${l}\r` : l)))],
+  ];
+  let n = 0;
+  for (const [label, text] of variants) {
+    const parsed = parseHandoff(text);
+    assert.ok(parsed, `${label}: parses`);
+    assert.deepEqual(parsed.state, captured.state, `${label}: code state`);
+    assert.equal(parsed.commitsPatch, captured.commitsPatch, `${label}: commits patch`);
+    assert.equal(parsed.workPatch, captured.workPatch, `${label}: work patch keeps the CR LF bytes`);
+    assert.equal(handoffNote(text), 'Check it.\nSecond line.', `${label}: note`);
+    const receiver = path.join(dir, `mixed-recv-${n++}`);
+    git(dir, 'clone', '--quiet', bare, receiver);
+    const res = await resumeHandoff(receiver, parsed, 'baton/mixed');
+    assert.equal(res.matches, true, `${label}: ${res.warnings.join('; ')}`);
+    assert.deepEqual(await readFile(path.join(receiver, 'windows.txt')), Buffer.from('line one\r\nline two\r\n'), label);
+    assert.equal(await readFile(path.join(receiver, 'caf\u00e9.md'), 'utf8'), 'menu\n', label);
+    assert.equal(await readFile(path.join(receiver, 'server.js'), 'utf8'), 'listen(Number(process.env.PORT) || 8080);\n', label);
+  }
+  // A handoff with no note (the placeholder) still has no note with a BOM; the header is not note text.
+  const placeholder = renderHandoff({ name: 'handoff/empty', note: '', captured });
+  assert.equal(handoffNote(placeholder), '');
+  assert.equal(handoffNote(`\uFEFF${placeholder}`), '');
+  assert.equal(handoffNote(`\uFEFF${placeholder.replace(/\n/g, '\r\n')}`), '');
+});
+
 test('every brief writer recognises a brief Baton wrote after it was saved with CRLF, and overwrites it', async () => {
   const text = `${HANDOFF_MARK}\n\n# Handoff\n`;
   assert.equal(carriesMark(`${HANDOFF_MARK}\r\n\r\n# Handoff\r\n`, HANDOFF_MARK), true);

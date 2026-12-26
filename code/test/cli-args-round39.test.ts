@@ -163,6 +163,11 @@ test('commandFlagError: each round-39 command takes only its own options plus th
   assert.match(commandFlagError('bundles', ['local'])!, /^Option '--local' does not go with `baton bundles`\./);
   assert.match(commandFlagError('archive import', ['out'])!, /^Option '-o, --out' does not go with `baton archive import`\./);
   assert.match(commandFlagError('pin', ['local'])!, /^Option '--local' does not go with `baton pin`\./);
+  // Every option with a short alias is named by both spellings (`-n, --name`, `-m, --message`, ...).
+  assert.equal(commandFlagError('pin', ['name']), "Option '-n, --name' does not go with `baton pin`. Run `baton --help` for usage.");
+  assert.match(commandFlagError('activity', ['message'])!, /^Option '-m, --message' does not go with `baton activity`\./);
+  assert.match(commandFlagError('bundles', ['force'])!, /^Option '-f, --force' does not go with `baton bundles`\./);
+  assert.match(commandFlagError('tags', ['yes'])!, /^Option '-y, --yes' does not go with `baton tags`\./);
   // Hints for a flag that has a natural correction.
   assert.match(commandFlagError('tag', ['tag'])!, /give the tags as arguments: baton tag <bundle> <tag> \[<tag>\.\.\.\]/);
   assert.match(commandFlagError('untag', ['tag'])!, /give the tags to remove as arguments: baton untag <bundle> <tag> \[<tag>\.\.\.\]/);
@@ -284,7 +289,7 @@ test('extra positional arguments are refused before the command reads a hub or a
 test('empty, duplicate and odd tags: refused in plain words or normalised, and bundles --tag matches', async () => {
   // Empty and whitespace-only tags, unicode, punctuation, a space inside, and 41 characters.
   const refusals: Promise<{ res: Result; expected: string; label: string }>[] = [];
-  for (const bad of ['', '  ', '日本', 'plan wip', 'plan/wip', 'bad!', 'a'.repeat(41)]) {
+  for (const bad of ['', '  ', '日本', 'plan wip', 'plan\nwip', 'plan\twip', 'plan/wip', 'bad!', 'a'.repeat(41)]) {
     const shown = bad.trim() === '' ? '' : bad.replace(/\s+/g, ' ').trim();
     const expected = `"${shown}" is not a valid tag. Tags are 1-40 chars of a-z, 0-9 and ._:- (e.g. "plan", "pr:142").`;
     for (const args of [['tag', 'one.baton.json', bad], ['bundles', '--tag', bad]]) {
