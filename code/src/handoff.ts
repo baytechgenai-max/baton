@@ -146,9 +146,19 @@ async function snapshot(repo: string, exclude: string[], patch: boolean): Promis
   }
 }
 
+/** Why `dir` cannot be a repository folder (missing, or not a folder), or undefined when it is one. */
+async function repoDirIssue(dir: string): Promise<string | undefined> {
+  try {
+    const info = await stat(dir);
+    return info.isDirectory() ? undefined : `${dir} is not a folder.`;
+  } catch {
+    return `${dir} does not exist.`;
+  }
+}
+
 export async function captureCodeState(repoDir: string): Promise<CapturedState> {
   const inside = await maybe(repoDir, ['rev-parse', '--show-toplevel']);
-  if (!inside) throw new Error(`${repoDir} is not inside a git checkout.`);
+  if (!inside) throw new Error((await repoDirIssue(repoDir)) ?? `${repoDir} is not inside a git checkout.`);
   const repo = inside;
   const head = await maybe(repo, ['rev-parse', 'HEAD']);
   if (!head) throw new Error('The repository has no commits yet; commit once before handing off.');
@@ -2353,7 +2363,7 @@ export const SET_GIT_IDENTITY = 'git config --global user.name "Your Name" && gi
 export async function resumeHandoff(repoDir: string, captured: CapturedState, branch: string, opts: ResumeOptions = {}): Promise<ResumeResult> {
   const { state, commitsPatch, workPatch } = captured;
   const repo = await maybe(repoDir, ['rev-parse', '--show-toplevel']);
-  if (!repo) throw new Error(`${repoDir} is not inside a git checkout. Clone ${state.remote || 'the repository'} first.`);
+  if (!repo) throw new Error((await repoDirIssue(repoDir)) ?? `${repoDir} is not inside a git checkout. Clone ${state.remote || 'the repository'} first.`);
   const warnings: string[] = [];
   const here = cleanRemote(await maybe(repo, ['remote', 'get-url', 'origin']));
   if (state.remote && here && !sameRemote(state.remote, here)) {

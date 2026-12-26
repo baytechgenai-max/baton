@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { formatBrief, formatFor, knownAgent, parseBrief } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
@@ -54,10 +54,21 @@ export const LOCAL_DIR = path.join('baton', 'handoffs');
 
 function gitOut(cwd: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (err, stdout, stderr) => {
-      if (err) reject(new Error((err as NodeJS.ErrnoException).code === 'ENOENT' ? 'git is not installed or not on PATH.' : `${cwd} is not inside a git checkout. ${String(stderr).trim()}`));
-      else resolve(stdout.trim());
-    });
+    // `execFile` reports a missing cwd as ENOENT too; say which folder is missing instead
+    // of calling git absent. A file where a folder was meant is ENOTDIR: same reason.
+    stat(cwd).then(
+      (info) => {
+        if (!info.isDirectory()) {
+          reject(new Error(`${cwd} is not a folder.`));
+          return;
+        }
+        execFile('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (err, stdout, stderr) => {
+          if (err) reject(new Error((err as NodeJS.ErrnoException).code === 'ENOENT' ? 'git is not installed or not on PATH.' : `${cwd} is not inside a git checkout. ${String(stderr).trim()}`));
+          else resolve(stdout.trim());
+        });
+      },
+      () => reject(new Error(`${cwd} does not exist.`)),
+    );
   });
 }
 

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import type { Stats } from 'node:fs';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -152,7 +153,13 @@ export function loadUiResource(uiPath?: string): UiResource {
  * would be read and base64-encoded in memory only for the hub to refuse it.
  */
 export async function readUpload(file: string, client: HubClient): Promise<Buffer> {
-  const info = await stat(file);
+  let info: Stats;
+  try {
+    info = await stat(file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`File not found: ${file}`);
+    throw err;
+  }
   if (!info.isFile()) throw new Error(`${file} is not a file.`);
   const max = (await client.hubInfo()).limits.max_artifact_bytes;
   const refuse = (size: number): Error =>

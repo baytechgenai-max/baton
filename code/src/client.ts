@@ -216,7 +216,15 @@ export class HubClient {
   }
 
   private async send(method: string, path: string, opts: RequestOptions): Promise<Response> {
-    const url = new URL(this.cfg.hub + path);
+    let url: URL;
+    try {
+      url = new URL(this.cfg.hub + path);
+    } catch {
+      throw new HubError(0, 'bad_hub', `This is not a hub address: "${this.cfg.hub}". Use a URL like http://127.0.0.1:8787, or run \`baton up --local\` for a hub on this machine.`);
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      throw new HubError(0, 'bad_hub', `A hub address must be an http:// or https:// URL (got "${this.cfg.hub}").`);
+    }
     if (this.cfg.pin && url.protocol !== 'https:') {
       throw new HubError(
         0,
