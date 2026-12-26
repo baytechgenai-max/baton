@@ -248,13 +248,22 @@ export function renderMarkdown(src: string, depth = 1): HTMLElement {
 
 export function renderDiff(src: string): HTMLElement {
   const pre = el('pre', { class: 'diff' });
-  for (const line of src.split('\n')) {
+  // Bounded like markdown: a huge diff shows its beginning rather than freezing the page.
+  const byChars = src.length > MAX_RENDER_CHARS ? src.slice(0, MAX_RENDER_CHARS) : src;
+  const all = byChars.split('\n');
+  const clipped = byChars.length < src.length || all.length > MAX_DIFF_LINES;
+  const lines = all.length > MAX_DIFF_LINES ? all.slice(0, MAX_DIFF_LINES) : all;
+  for (const line of lines) {
     let cls = 'ln';
     if (line.startsWith('@@')) cls = 'ln hunk';
     else if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff ') || line.startsWith('index ')) cls = 'ln file';
     else if (line.startsWith('+')) cls = 'ln add';
     else if (line.startsWith('-')) cls = 'ln del';
     pre.append(el('span', { class: cls }, line || ' '));
+  }
+  if (clipped) {
+    const limit = byChars.length < src.length ? `the first ${MAX_RENDER_CHARS} characters` : `the first ${MAX_DIFF_LINES} lines`;
+    pre.append(el('span', { class: 'ln' }, `… Showing ${limit}. Download the artifact for the rest.`));
   }
   return pre;
 }
@@ -295,6 +304,8 @@ const CSV_ROWS = 300;
 
 /** Above this many line pairs the diff degrades to "all removed, then all added". */
 const DIFF_CELL_LIMIT = 250000;
+/** Lines a rendered diff draws at most; each line is its own element. */
+const MAX_DIFF_LINES = 20000;
 
 /**
  * Line diff of two text versions: common lines unchanged, removals and additions
@@ -352,7 +363,8 @@ export function renderLineDiff(oldText: string, newText: string): HTMLElement {
 
   const pre = el('pre', { class: 'diff' });
   let changed = 0;
-  for (const [sign, line] of ops) {
+  const shown = ops.length > MAX_DIFF_LINES ? ops.slice(0, MAX_DIFF_LINES) : ops;
+  for (const [sign, line] of shown) {
     if (sign === ' ') {
       pre.append(el('span', { class: 'ln' }, ` ${line}`));
     } else {
@@ -361,6 +373,9 @@ export function renderLineDiff(oldText: string, newText: string): HTMLElement {
     }
   }
   if (changed === 0 && removed.length === 0) pre.append(el('span', { class: 'ln' }, 'No textual changes.'));
+  if (shown.length < ops.length) {
+    pre.append(el('span', { class: 'ln' }, `… Showing the first ${MAX_DIFF_LINES} lines. Download the artifacts for the rest.`));
+  }
   return pre;
 }
 

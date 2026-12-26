@@ -74,6 +74,9 @@ const TEXT_PAIRS = [
   ['--baton-color-attention-fg', '--baton-color-attention'],
   ['--baton-color-fg', '--baton-color-diff-add'],
   ['--baton-color-fg', '--baton-color-diff-del'],
+  // Accent used as text: markdown links, the view-menu check, diff hunks.
+  ['--baton-color-accent', '--baton-color-bg'],
+  ['--baton-color-accent', '--baton-color-surface'],
   // Semantic text (badges, chips, errors) on either page background.
   ...['ok', 'danger', 'provenance-user', 'provenance-agent', 'provenance-machine'].flatMap((c) => [
     [`--baton-color-${c}`, '--baton-color-bg'],
