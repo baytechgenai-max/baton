@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -220,7 +220,9 @@ test('a delayed close error during a directory flush fails the publish with disk
       ...NODE_IO,
       // Like NODE_IO.syncPath, but the handle's close fails after a successful sync.
       syncPath: async (file) => {
-        const handle = await open(file, 'r');
+        // NODE_IO.syncPath: Windows cannot flush a directory and needs write access to flush a file.
+        if (process.platform === 'win32' && (await lstat(file)).isDirectory()) return;
+        const handle = await open(file, process.platform === 'win32' ? 'r+' : 'r');
         let failure: unknown;
         try {
           await handle.sync();
@@ -262,7 +264,9 @@ test('a delayed close error while creating a space removes the half-made space a
     const io: DiskIO = {
       ...NODE_IO,
       syncPath: async (file) => {
-        const handle = await open(file, 'r');
+        // NODE_IO.syncPath: Windows cannot flush a directory and needs write access to flush a file.
+        if (process.platform === 'win32' && (await lstat(file)).isDirectory()) return;
+        const handle = await open(file, process.platform === 'win32' ? 'r+' : 'r');
         let failure: unknown;
         try {
           await handle.sync();
