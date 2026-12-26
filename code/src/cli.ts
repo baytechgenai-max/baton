@@ -35,6 +35,7 @@ import { inspectBundles, renderBundles } from './bundles.js';
 import { GC_DEFAULT_DAYS, renderGc, runGc } from './gc.js';
 import { renderLint, runLint } from './lint.js';
 import { renderBoard, runBoard } from './board.js';
+import { renderTodo, runTodo } from './todo.js';
 import { renderDoctor, runDoctor } from './doctor.js';
 import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
@@ -86,6 +87,13 @@ const HELP = [
   '                         error; --space names the space (only the local store, "local", is read)',
   '                         [--space S] [--repo DIR] [--json]',
   '                         [--json: { ok, handoffs: [{ id, file, ok, findings: [{ severity, code, message, hint }] }] }]',
+  '  todo                   every open next step across the handoffs still waiting in this repository\'s',
+  '                         store (.git/baton/handoffs): the plan steps not completed from the session',
+  '                         brief and the "Next steps:" lines of the note, grouped by handoff (id, name,',
+  '                         age, state), each step with [ ] or [x] and its source (plan, note); --all',
+  '                         also lists completed steps; read-only, masked as in the brief',
+  '                         [--space S] [--repo DIR] [--json] [--all]',
+  '                         [--json: { handoffs: [{ id, name, state, ageDays, steps: [{ text, done }] }], total, open }]',
   '  mcp-config             print the MCP client config snippet for this machine',
   '                         [--client claude-code|claude-desktop|codex|open-interpreter|cursor|vscode|gemini|opencode|copilot|cline|roo|kilo|zed|continue|goose|qwen|crush|kimi|codebuff|codewhale|freehand|forge|openhands|vibe|amazon-q|deepcode|mimocode|omp|pi|jcode|janus|reasonix|qoder|qodercn|droid|devin|dsh]',
   '                         [--agent NAME]',
@@ -982,6 +990,7 @@ const { values, positionals } = parseArgs({
     prefix: { type: 'string' },
     wait: { type: 'string' },
     'all-versions': { type: 'boolean' },
+    all: { type: 'boolean' },
     revoke: { type: 'boolean' },
     remote: { type: 'string' },
     client: { type: 'string' },
@@ -1823,6 +1832,15 @@ async function main(): Promise<void> {
       const report = await runLint(repo, { files: rest, space: values.space });
       show(report, renderLint(report));
       if (!report.ok) process.exitCode = 1;
+      return;
+    }
+
+    case 'todo': {
+      // Read-only: every open next step across the handoffs still waiting in this repository's store
+      // (.git/baton/handoffs): the brief's plan steps not completed and the note's next-steps lines.
+      const repo = path.resolve(values.repo ?? '.');
+      const result = await runTodo(repo, { all: Boolean(values.all), space: values.space });
+      show(result.report, renderTodo(result));
       return;
     }
 

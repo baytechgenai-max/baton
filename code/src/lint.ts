@@ -1,7 +1,7 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parseBrief } from './brief.js';
-import type { SessionBrief } from './brief.js';
+import type { BriefStep, SessionBrief } from './brief.js';
 import { recordProblem } from './doctor.js';
 import { handoffNote, parseHandoff } from './handoff.js';
 import type { CodeState } from './handoff.js';
@@ -116,14 +116,19 @@ function clean(text: string, cap: number): string {
 }
 
 /** A "Next steps:" line or heading in the sender's note, or "Next steps:" anywhere in it. */
-const NEXT_STEPS_NOTE = /(?:^|\n)[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?(?:next[ \t]+steps?|next|to[ \t-]?do|remaining)[ \t]*(?:\*\*)?[ \t]*(?::|\n|$)|(?:^|[^a-z])(?:next[ \t]+steps?|to[ \t-]?do)[ \t]*(?:\*\*)?[ \t]*:/i;
+export const NEXT_STEPS_NOTE = /(?:^|\n)[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?(?:next[ \t]+steps?|next|to[ \t-]?do|remaining)[ \t]*(?:\*\*)?[ \t]*(?::|\n|$)|(?:^|[^a-z])(?:next[ \t]+steps?|to[ \t-]?do)[ \t]*(?:\*\*)?[ \t]*:/i;
 
 /** A mention of tests in text the handoff carries. */
 const TEST_MENTION = /\b(?:test(?:s|ing|ed)?|jest|vitest|mocha|pytest|unittest|rspec|phpunit|test[ _-]suite|test[ _-]results?)\b/i;
 
 /** Plan steps not marked completed (in progress or pending), as the report's next steps. */
-function pendingSteps(brief: SessionBrief | null): number {
-  return (brief?.plan ?? []).filter((s) => s.status !== 'completed').length;
+export function pendingPlanSteps(brief: SessionBrief | null): BriefStep[] {
+  return (brief?.plan ?? []).filter((s) => s.status !== 'completed');
+}
+
+/** Plan steps not marked completed (in progress or pending), as the report's next steps. */
+export function pendingSteps(brief: SessionBrief | null): number {
+  return pendingPlanSteps(brief).length;
 }
 
 /** The code state is recorded when the marker parses and names the branch, commit and tree. */
