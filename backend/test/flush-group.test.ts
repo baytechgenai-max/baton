@@ -103,3 +103,29 @@ test('not sticky: a failure fails only the writers it covered; the next writer f
   assert.equal(g.failed, null);
   assert.equal(g.durableTicket, 2);
 });
+
+test('sticky: a flush that rejects with a falsy value still stays failed (round 39)', async () => {
+  const m = manualFlush();
+  const g = new FlushGroup(m.flush, { sticky: true });
+  const covered = g.wait(g.mark());
+  await settle();
+  m.calls[0]!.reject(null);
+  await assert.rejects(covered, (err: unknown) => err === null);
+  assert.notEqual(g.failed, null, 'the group reports a failure, not "fine"');
+  await assert.rejects(g.wait(g.mark()), (err: unknown) => err === null, 'a later write is refused, never flushed');
+  assert.equal(m.calls.length, 1, 'no second flush after a failure');
+});
+
+test('a ticket that was never issued is refused instead of flushing in a loop (round 39)', async () => {
+  const m = manualFlush();
+  const g = new FlushGroup(m.flush);
+  g.mark();
+  await assert.rejects(g.wait(2), RangeError);
+  assert.equal(m.calls.length, 0, 'no flush was started for a ticket that does not exist');
+  // The tickets that were issued still flush normally.
+  const done = g.wait();
+  await settle();
+  m.calls[0]!.resolve();
+  await done;
+  assert.equal(g.durableTicket, 1);
+});

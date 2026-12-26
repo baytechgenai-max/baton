@@ -32,6 +32,8 @@ export class FlushGroup {
   private durableAt: number;
   private running: FlushRun | null = null;
   private failure: unknown = null;
+  /** Separate from `failure`: a flush may reject with `null` or `undefined`, and that is still a failure. */
+  private hasFailed = false;
   /** Flushes started so far; tests and benchmarks read it. */
   flushes = 0;
 
@@ -54,9 +56,10 @@ export class FlushGroup {
     return ++this.issued;
   }
 
-  /** The error a sticky group failed with, if it did. */
+  /** The error a sticky group failed with, if it did (always non-null once it has failed). */
   get failed(): unknown {
-    return this.failure;
+    if (!this.hasFailed) return null;
+    return this.failure ?? new Error('the flush failed');
   }
 
   /** Highest ticket covered by a completed flush. */
@@ -71,8 +74,12 @@ export class FlushGroup {
 
   /** Resolve once `ticket` (default: everything issued so far) is covered by a completed flush. */
   async wait(ticket: number = this.issued): Promise<void> {
+    // A ticket that was never issued can never be covered: refuse it instead of flushing in a loop.
+    if (!Number.isInteger(ticket) || ticket > this.issued) {
+      throw new RangeError(`FlushGroup: ticket ${ticket} has not been issued (${this.issued} so far)`);
+    }
     for (;;) {
-      if (this.failure !== null) throw this.failure;
+      if (this.hasFailed) throw this.failure;
       if (this.durable >= ticket) return;
       const run = this.running ?? this.start();
       if (run.upto >= ticket) {
@@ -99,7 +106,10 @@ export class FlushGroup {
           }
         },
         (err: unknown) => {
-          if (this.options.sticky) this.failure = err;
+          if (this.options.sticky) {
+            this.hasFailed = true;
+            this.failure = err;
+          }
           throw err;
         },
       );
