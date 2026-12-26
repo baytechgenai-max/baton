@@ -19,7 +19,9 @@ import type { ArtifactMeta, DiskIO, Limits, StoreEvent } from '../src/store.js';
  * `space.json` temporaries (`write`, possibly part-way), log appends (possibly part-way,
  * including the boundary of a whole record without its newline), the cut-back
  * (`truncate`), log flushes (`sync`), file and directory flushes (`syncPath`),
- * `rename`, and (review 2026-12-13) `open`, `mkdir` and `unlink`, with EIO or ENOSPC. Every seed runs with fsync off and on. After every batch,
+ * `rename`, and (review 2026-12-13) `open`, `mkdir` and `unlink`, with EIO or ENOSPC; and
+ * (round 39, 2026-12-26) the handle's own `stat` and `close` (a delayed write error that
+ * surfaces only on close). Every seed runs with fsync off and on. After every batch,
  * and after every restart (close, plant crash leftovers, replay), the invariants below
  * are checked against a model of what was acknowledged.
  *
@@ -37,7 +39,7 @@ import type { ArtifactMeta, DiskIO, Limits, StoreEvent } from '../src/store.js';
  */
 
 const CI_SEEDS = Array.from({ length: 12 }, (_, i) => i + 1);
-const SEAMS = ['append', 'truncate', 'write', 'sync', 'syncPath', 'rename', 'open', 'mkdir', 'unlink'] as const;
+const SEAMS = ['append', 'truncate', 'write', 'sync', 'syncPath', 'rename', 'open', 'mkdir', 'unlink', 'stat', 'close'] as const;
 type Seam = (typeof SEAMS)[number];
 
 function seedList(): number[] {
@@ -84,7 +86,7 @@ const injected = (code: string, what: string): NodeJS.ErrnoException =>
 
 class FaultIO implements DiskIO {
   enabled = true;
-  readonly counts: Record<Seam, number> = { append: 0, truncate: 0, write: 0, sync: 0, syncPath: 0, rename: 0, open: 0, mkdir: 0, unlink: 0 };
+  readonly counts: Record<Seam, number> = { append: 0, truncate: 0, write: 0, sync: 0, syncPath: 0, rename: 0, open: 0, mkdir: 0, unlink: 0, stat: 0, close: 0 };
   /**
    * Files an injected `unlink` fault left in place (an unused blob, a failed temporary, a
    * swept leftover). Leaking them is the accepted outcome: the store never depends on a
@@ -161,7 +163,27 @@ class FaultIO implements DiskIO {
   }
   async open(file: string, flags: string, mode?: number): Promise<FileHandle> {
     if (this.hit('open')) throw injected(this.code('open'), `open ${path.basename(file)}`);
-    return open(file, flags, mode);
+    const handle = await open(file, flags, mode);
+    // A handle's own fstat and close can fail too: a delayed write error surfaces only on close
+    // (NFS and similar), after the bytes looked written. The store must not take either for success.
+    return new Proxy(handle, {
+      get: (target, prop, receiver) => {
+        if (prop === 'stat') {
+          return async () => {
+            if (this.hit('stat')) throw injected(this.code('stat'), 'fstat log');
+            return target.stat();
+          };
+        }
+        if (prop === 'close') {
+          return async () => {
+            await target.close();
+            if (this.hit('close')) throw injected(this.code('close'), 'close');
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    }) as FileHandle;
   }
   async mkdir(dir: string): Promise<void> {
     if (this.hit('mkdir')) throw injected(this.code('mkdir'), `mkdir ${path.basename(dir)}`);
