@@ -5,7 +5,7 @@ import { lstat, mkdir, open, readFile, readdir, rename, rm, unlink, writeFile } 
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import type { Ack, ArtifactEventType, ArtifactRecord, Identity, Kind, Member, Role, SpaceInfo, SpaceStats } from 'baton-protocol';
+import type { Ack, ActivityEvent, ActivityResponse, ArtifactEventType, ArtifactRecord, Identity, Kind, Member, Role, SpaceInfo, SpaceStats } from 'baton-protocol';
 import { FlushGroup } from './flush-group.js';
 
 /**
@@ -163,6 +163,101 @@ type LogRecord =
   | { t: 'seq'; n: number }
   /** Written only by compaction: the highest version number each name has ever had. */
   | { t: 'names'; v: Record<string, number> };
+
+function logIdentity(who: unknown): Identity | undefined {
+  if (!who || typeof who !== 'object') return undefined;
+  const w = who as Partial<Identity>;
+  if (typeof w.user !== 'string' || typeof w.agent !== 'string' || typeof w.machine !== 'string') return undefined;
+  return { user: w.user, agent: w.agent, machine: w.machine };
+}
+
+/**
+ * A space's activity from the text of its stored log (`log.jsonl`), oldest first: who
+ * published, acknowledged, deleted an artifact, and who joined, with when and what.
+ *
+ * - one `published` per `put` record, at its `created_at` by its author, with the
+ *   addressee when the publish named one;
+ * - one `acked` per `ack` record, plus any acknowledgement a compacted `put` record
+ *   carries inside it (the same acknowledgement is never listed twice);
+ * - one `deleted` per `del` record, at its time by whoever deleted it;
+ * - one `joined` per identity, at the earliest moment it appears in the log. The log
+ *   has no join record, so joining is derived from first activity.
+ *
+ * `share`, `unshare`, `seq` and `names` records carry no actor or time and are skipped,
+ * as are lines that are not whole records (a torn tail, a `#` break, junk). Pure: no I/O.
+ */
+export function activityFromLog(raw: string): ActivityEvent[] {
+  // Whole records end with a newline; anything after the last one is a torn write.
+  const end = raw.lastIndexOf('\n') + 1;
+  const metas = new Map<string, { name: string; version: number }>();
+  const drafts: ActivityEvent[] = [];
+  const seenAcks = new Set<string>();
+  const addAck = (id: string, by: Identity, at: string, note: string | undefined): void => {
+    const key = [id, by.user, by.agent, by.machine, at].join('\0');
+    if (seenAcks.has(key)) return;
+    seenAcks.add(key);
+    const meta = metas.get(id);
+    drafts.push({
+      action: 'acked',
+      at,
+      actor: by,
+      ...(meta ? { name: meta.name, version: meta.version } : {}),
+      ...(note ? { note } : {}),
+    });
+  };
+  for (const line of raw.slice(0, end).split('\n')) {
+    if (!line || line.startsWith('#')) continue;
+    let rec: LogRecord;
+    try {
+      rec = JSON.parse(line) as LogRecord;
+    } catch {
+      continue;
+    }
+    if (!rec || typeof rec !== 'object') continue;
+    if (rec.t === 'put') {
+      const a = rec.a as Partial<ArtifactMeta> | undefined;
+      const author = logIdentity(a?.author);
+      if (!a || typeof a.id !== 'string' || typeof a.name !== 'string' || !Number.isInteger(a.version) || typeof a.created_at !== 'string' || !author) continue;
+      metas.set(a.id, { name: a.name, version: a.version! });
+      drafts.push({
+        action: 'published',
+        at: a.created_at,
+        actor: author,
+        name: a.name,
+        version: a.version,
+        ...(typeof a.to === 'string' && a.to ? { to: a.to } : {}),
+      });
+      for (const ack of Array.isArray(a.acks) ? a.acks : []) {
+        const by = logIdentity(ack?.by);
+        if (by && typeof ack.at === 'string') addAck(a.id, by, ack.at, typeof ack.note === 'string' ? ack.note : undefined);
+      }
+    } else if (rec.t === 'ack') {
+      const by = logIdentity(rec.ack?.by);
+      if (typeof rec.id === 'string' && by && typeof rec.ack.at === 'string') addAck(rec.id, by, rec.ack.at, typeof rec.ack.note === 'string' ? rec.ack.note : undefined);
+    } else if (rec.t === 'del') {
+      const by = logIdentity(rec.by);
+      if (typeof rec.id === 'string' && by && typeof rec.at === 'string') {
+        const meta = metas.get(rec.id);
+        drafts.push({ action: 'deleted', at: rec.at, actor: by, ...(meta ? { name: meta.name, version: meta.version } : {}) });
+      }
+    }
+  }
+  // Who joined, and when: each identity's earliest appearance in the log.
+  const first = new Map<string, { at: string; actor: Identity }>();
+  for (const e of drafts) {
+    const key = memberKey(e.actor);
+    const cur = first.get(key);
+    if (!cur || e.at < cur.at) first.set(key, { at: e.at, actor: e.actor });
+  }
+  const joined: ActivityEvent[] = [...first.values()].map(({ at, actor }) => ({ action: 'joined' as const, at, actor }));
+  // Chronological by time; at the same moment a join comes before the action that first
+  // showed the identity, then log order.
+  const rank = (action: ActivityEvent['action']): number => (action === 'joined' ? 0 : 1);
+  return [...joined, ...drafts]
+    .map((e, i) => ({ e, i }))
+    .sort((x, y) => (x.e.at < y.e.at ? -1 : x.e.at > y.e.at ? 1 : 0) || rank(x.e.action) - rank(y.e.action) || x.i - y.i)
+    .map((x) => x.e);
+}
 
 /**
  * The store's low-level writes. Production uses {@link NODE_IO}; tests substitute
@@ -1268,6 +1363,28 @@ export class Store extends EventEmitter {
   history(spaceId: string, name: string): ArtifactMeta[] {
     const versions = this.mustSpace(spaceId).byName.get(name) ?? [];
     return versions.filter((a) => !a.deleted).reverse();
+  }
+
+  /**
+   * The space's activity from its stored log (`log.jsonl`), oldest first: who published,
+   * acknowledged or deleted an artifact and who joined (first seen in the log), with when.
+   * Read-only. In durable mode this waits out pending flushes first, like the other reads.
+   */
+  async activity(spaceId: string): Promise<ActivityResponse> {
+    const state = this.mustSpace(spaceId);
+    await this.view(spaceId, () => undefined);
+    const dir = path.join(this.dir, 'spaces', spaceId);
+    let raw = '';
+    try {
+      let log = await readFile(path.join(dir, 'log.jsonl'));
+      if (existsSync(path.join(dir, LOG_CUTS))) log = Buffer.from(withoutCuts(log, await readLogCuts(dir)).text);
+      raw = log.toString('utf8');
+    } catch (err) {
+      // A space with no log yet has no activity; any other read error is real.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    const events = activityFromLog(raw);
+    return { space: publicSpace(state.info), events, total: events.length };
   }
 
   list(spaceId: string, f: ListFilter = {}): ArtifactMeta[] {

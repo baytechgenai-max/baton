@@ -299,6 +299,41 @@ export interface HelloEvent {
   seq: number;
 }
 
+// --------------------------------------------------------------- activity
+
+/**
+ * What happened in a space, read from its stored append-only log (`log.jsonl`).
+ * `joined` is derived: the log has no join record, so it is the first time an
+ * identity appears in the log (its first publish, acknowledgement or deletion).
+ * Shares and unshares carry no actor or time in the log and are not listed.
+ */
+export type ActivityAction = 'joined' | 'published' | 'acked' | 'deleted';
+
+/** One entry in a space's activity, oldest first. */
+export interface ActivityEvent {
+  action: ActivityAction;
+  /** ISO 8601 timestamp of the activity. */
+  at: string;
+  /** Who did it. */
+  actor: Identity;
+  /** Artifact name, for `published`, `acked` and `deleted`. */
+  name?: string;
+  /** Artifact version, for `published`, `acked` and `deleted`. */
+  version?: number;
+  /** Addressee(s) a publish named, if any. */
+  to?: string;
+  /** Note the acknowledgement carried, if any. */
+  note?: string;
+}
+
+/** `GET /v1/activity` */
+export interface ActivityResponse {
+  space: SpaceInfo;
+  /** Oldest first. */
+  events: ActivityEvent[];
+  total: number;
+}
+
 // ------------------------------------------------------------- MCP tools
 
 /**

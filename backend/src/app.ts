@@ -10,6 +10,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { Store, StoreError, addressedTo, cleanLabel, sha256 } from './store.js';
 import type { ArtifactMeta, Identity, Role, SpaceInfo, StoreEvent } from './store.js';
 import type {
+  ActivityResponse,
   ArtifactDetail,
   ArtifactEvent,
   ArtifactFull,
@@ -451,6 +452,13 @@ export function createApp(store: Store, opts: AppOptions = {}): Hono<Env> {
     if (!name) throw new StoreError(400, 'bad_request', 'Query parameter "name" is required.');
     const spaceId = c.get('space').id;
     return c.json({ versions: await store.view(spaceId, () => store.history(spaceId, name).map(summary)) } satisfies HistoryResponse);
+  });
+
+  // The space's stored event log as a chronological timeline: published, acked, deleted
+  // and joined (derived from first appearance). Read-only; a read token may ask too.
+  app.get('/v1/activity', auth('read'), async (c) => {
+    const spaceId = c.get('space').id;
+    return c.json((await store.activity(spaceId)) satisfies ActivityResponse);
   });
 
   app.get('/v1/artifacts/:id', auth('read'), async (c) => {
