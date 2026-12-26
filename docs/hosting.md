@@ -177,7 +177,7 @@ is plain JSONL.
 | `PORT` or `BATON_PORT` | `8787` | Port. `--port` overrides it. |
 | `BATON_UI_PATH` | the bundled UI | Serve another build of the web UI (one HTML file). |
 
-`baton-hub --help` prints the same list. The remote MCP gateway
+`baton-hub --help` prints the same list except `BATON_UI_PATH`. The remote MCP gateway
 (`node code/dist/mcp.js --http`, the `mcp` service) reads `BATON_HUB` (the hub
 it forwards to), `BATON_MCP_HOST` and `BATON_MCP_PORT` (default `127.0.0.1` and
 `8788`, or `--host` and `--port`), and `BATON_APP_UI_PATH` (another build of the
