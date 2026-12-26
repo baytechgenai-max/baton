@@ -209,7 +209,8 @@ test('fsync on: a delayed close error on the log flush answers 503 storage_faile
   }
 });
 
-test('a delayed close error during a directory flush fails the publish with disk_full and leaves no blob behind', async () => {
+// Windows cannot flush a directory (NODE_IO.syncPath returns for one there), so this edge is POSIX-only.
+test('a delayed close error during a directory flush fails the publish with disk_full and leaves no blob behind', { skip: process.platform === 'win32' }, async () => {
   const dir = await tempDir('close-syncpath');
   try {
     const data = Buffer.from('# a\n');
