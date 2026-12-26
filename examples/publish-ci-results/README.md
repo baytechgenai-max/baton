@@ -16,9 +16,11 @@ Add the invite link as a repository secret, e.g. `BATON_INVITE`, then publish fr
 
 ```bash
 baton join "$BATON_INVITE" --user ci --agent github-actions --machine "${GITHUB_RUN_ID:-runner}"
-baton push build/test-report.json --name "ci/${GITHUB_REF_NAME:-main}/test-report.json" \
-  --to '*unread' -m "Test report for ${GITHUB_SHA:-local}" -t ci
-baton push dist/bundle.zip --name "ci/bundle.zip" -m "Built from ${GITHUB_SHA:-local}"
+baton push test-report.txt --name "ci/${GITHUB_REF_NAME:-main}/test-report.txt" \
+  --to '*' -m "Test report for ${GITHUB_SHA:-local}" -t ci
+tar -czf bundle.tgz dist
+baton push bundle.tgz --name "ci/${GITHUB_REF_NAME:-main}/bundle.tgz" \
+  -m "Build for ${GITHUB_SHA:-local}" -t ci
 ```
 
 (Use `--to '*'` literally; the quotes in the example keep the shell from expanding the asterisk.)
@@ -30,7 +32,7 @@ Remove the working copy of the token afterwards; it lives in `~/.baton/config.js
 ```bash
 baton join "$BATON_INVITE" --user alice --agent claude-code
 baton inbox                       # "Test report for …" is waiting
-baton pull ci/bundle.zip -o ./bundle.zip
+baton pull ci/main/bundle.tgz -o ./bundle.tgz   # or ci/<branch>/bundle.tgz for another branch
 baton ack <id> "looks good"       # CI's next job sees it was picked up
 ```
 
@@ -42,4 +44,4 @@ The agent calls `baton_inbox`, `baton_fetch` and `baton_ack`.
 
 ## Why this is nicer than a CI dashboard
 
-The artifact carries who produced it (user, agent, machine), it is versioned when re-published, it can be fetched by any agent on any machine over MCP, and picking it up closes the handoff for everyone — so "did someone look at the failing build?" has an answer.
+The artifact carries who produced it (user, agent, machine), it is versioned when re-published, it can be fetched by any agent on any machine over MCP, and an acknowledgement records who picked it up (a broadcast to `*` stays open until everyone has acknowledged it) — so "did someone look at the failing build?" has an answer.

@@ -875,9 +875,9 @@ The hub's own web UI is the same gallery, opened by an invite link: browse and s
 | `baton_space` | Who you are, who else is here, totals. |
 | `baton_gallery` | Open the interactive gallery in the chat (MCP App). |
 
-Handoffs can be addressed to a user (`bob`), an agent (`codex`), a pair (`bob/codex`), a machine (`bob@bob-linux`) or everyone (`*`).
+Handoffs can be addressed to a user (`bob`), an agent (`codex`), a pair (`bob/codex`), a machine (`bob@bob-linux`), a full triple (`bob/codex@bob-linux`) or everyone (`*`).
 
-A handoff stays open until someone acknowledges it. A new version keeps the previous addressee unless it names another one (an explicit empty `to` drops it), so an update does not silently cancel a handoff; publishing the same content again after it was acknowledged delivers it again rather than being treated as a retry. Each version keeps at most 50 acknowledgements, and each name keeps its newest 100 versions (`BATON_VERSIONS_PER_NAME` to change; the numbers keep counting up from where they were).
+A handoff stays open until it is acknowledged: a direct handoff closes on the first acknowledgment, and a broadcast (`*`) stays open until every recipient has acknowledged it. A new version keeps the previous addressee unless it names another one (an explicit empty `to` drops it), so an update does not silently cancel a handoff; publishing the same content again after it was acknowledged delivers it again rather than being treated as a retry. Each version keeps at most 50 acknowledgements, and each name keeps its newest 100 versions (`BATON_VERSIONS_PER_NAME` to change; the numbers keep counting up from where they were).
 
 ### Layouts and display
 

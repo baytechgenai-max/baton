@@ -17,7 +17,7 @@ Baton is a shared artifact space reached through the `baton_*` MCP tools. Everyt
 Use `baton_publish` with:
 
 - `name`: a stable, path-like name such as `plans/auth-refactor.md`. Re-publishing the same name creates a new version, so reuse the name when you update something.
-- `to`: who should pick it up. A user (`bob`), an agent (`codex`), a pair (`bob/codex`), a machine (`bob@bob-linux`), or `*` for everyone. Run `baton_space` to see who is in the space.
+- `to`: who should pick it up. A user (`bob`), an agent (`codex`), a pair (`bob/codex`), a machine (`bob@bob-linux`), a full triple (`bob/codex@bob-linux`), or `*` for everyone. Run `baton_space` to see who is in the space.
 - `message`: one or two sentences saying what it is and what should happen next. Write it for a reader with none of your context.
 - `parent`: the id of the artifact this one answers or derives from, when there is one.
 
