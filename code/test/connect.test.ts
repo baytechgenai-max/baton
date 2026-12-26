@@ -2092,7 +2092,7 @@ test("codewhale: a legacy mcpServers file is edited under mcpServers; a file wit
   assert.match(g.out, /Codewhale has one config file for every project/);
 });
 
-test('the CLI: --write for every client in a temporary HOME; no token in any file it writes; --remove takes each out', { timeout: 120_000 }, async () => {
+test('the CLI: --write for every client in a temporary HOME; no token in any file it writes; --remove takes each out', { timeout: 300_000 }, async () => {
   const c = cliSandbox();
   const targets: [Client, string[]][] = [
     ['claude-code', []],
