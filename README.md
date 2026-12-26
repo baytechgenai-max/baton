@@ -321,7 +321,7 @@ claude.baton.json        7a1b2c3d  Claude Code  2026-12-23 01:02 UTC  3 files ch
 Summary: 3 bundles, 2 ok, 1 broken.
 ```
 
-Each file is checked the same way `baton verify` checks one: the format, the version, the sha256 checksum recomputed the way `baton export` writes it, and every field and cap. The table gives the file (relative to the folder, `/` separators), the short session id, the agent, when it was exported (UTC), the title made from the files changed, the bundle's tags (a `Tags` column appears only when at least one listed bundle has tags; untagged rows show `—`), and `ok` or `broken`, with the error under any broken row (a checksum mismatch, bad JSON, a wrong format or version). `--json` prints the array in the same order, each entry `{ file, ok, error?, session, agent, exportedAt, title, tags? }`: `error` only when broken, `session` the full id (the table shows its first 8 characters), `agent` the agent as people read it, `exportedAt` the bundle's `created_at`, `tags` only when the bundle has tags (as stored, without spaces: `plan,wip`), and the strings masked and capped as in `baton verify`. A file named `*.baton.json` that is not a bundle is still listed, broken, with `unknown` / empty fields.
+Each file is checked the same way `baton verify` checks one: the format, the version, the sha256 checksum recomputed the way `baton export` writes it, and every field and cap. The table gives the file (relative to the folder, `/` separators), the short session id, the agent, when it was exported (UTC), the title made from the files changed, the bundle's tags (a `Tags` column appears only when at least one listed bundle has tags; untagged rows show `—`), and `ok` or `broken`, with the error under any broken row (a checksum mismatch, bad JSON, a wrong format or version). `--json` prints the array in the same order, each entry `{ file, ok, error?, session, agent, exportedAt, title, tags? }`: `error` only when broken, `session` the full id (the table shows its first 8 characters), `agent` the agent as people read it, `exportedAt` the bundle's `created_at`, `tags` only when the bundle has tags (an array of the bundle's tags, e.g. `["plan", "wip"]`; the table joins them with commas: `plan,wip`), and the strings masked and capped as in `baton verify`. A file named `*.baton.json` that is not a bundle is still listed, broken, with `unknown` / empty fields.
 
 `baton bundles` is read-only: it never imports a bundle into `.git/baton` and never writes a file. A folder with no bundles prints `No handoff bundles (*.baton.json) found here.` and `--json` prints `[]`.
 
@@ -514,11 +514,11 @@ An archive is **not masked**: unlike `baton export` and `baton export-handoff`, 
 
 ```
 Imported into space "restored space" at http://127.0.0.1:8787 as bob/cli@b1:
-  + plan.md v1 (1.2 KB)
-  + plan.md v2 (1.3 KB)
+  + plan.md v2 (archive v1) (1.2 KB)
+  + plan.md v3 (archive v2) (1.3 KB)
   + notes/orphan.md v1 (7 B); parent not in the archive, left out
   = img/icon.png v1 (14 B)  already there, unchanged
-Summary: 6 versions of 4 artifacts (3.4 KB): 3 published, 1 unchanged, 2 renumbered because the space already had versions, 1 parent reference dropped.
+Summary: 4 versions of 3 artifacts (2.5 KB): 3 published, 1 unchanged, 2 renumbered because the space already had versions, 1 parent reference dropped.
   the target hub records these versions as published by you now; original authors, times and acknowledgements stay in the archive metadata
 ```
 
