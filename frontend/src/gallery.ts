@@ -99,6 +99,14 @@ export class Gallery {
   readonly #livePatches = new Map<string, { record: Artifact; seq: number }>();
   /** The open artifact's version list, reused when a pickup or link change re-renders the pane. */
   #history: { name: string; list: Artifact[] } | null = null;
+  /** What the stats line last said, so a refresh that changes nothing leaves its buttons alone. */
+  #statsSignature = '';
+  /** The artifact the detail pane last drew: a re-render of the same one keeps its scroll position. */
+  #detailId = '';
+  /** The viewer picked this artifact, so the pane scrolls back to the top. */
+  #resetDetailScroll = false;
+  /** Focus was on a version button when the pane was rebuilt; refocus it once the strip is refilled. */
+  #refocusVersion = false;
   #ui: UiConfig;
   /** Version the open artifact is being compared with (part of the route). */
   #compareVersion: number | undefined;
@@ -430,20 +438,39 @@ export class Gallery {
     const items = this.#view === 'inbox' ? data.inbox.filter((a) => authorMatches(a.author, this.#by)) : data.artifacts;
     this.#renderFilter(data.artifacts, data.inbox);
     const env = this.#env;
-    this.#statsEl.replaceChildren(
-      ...spaceStats({
-        space: s,
-        // A publisher filter narrows the inbox here; it is not a cut, and a capped inbox does not tell how many match.
-        cap: capNote(this.#view, items.length, filteredInboxTotal(this.#by, items.length, data.inbox.length, data.inboxTotal), data.listLimit),
-        rename: env.renameUser?.bind(env),
-        onRenamed: async (user) => {
-          await this.refresh();
-          this.notify(`You are now ${user} here.`);
-        },
-        copyText: env.copyText?.bind(env),
-        onError: (err) => this.notify(errorText(err), true),
-      }),
-    );
+    // A publisher filter narrows the inbox here; it is not a cut, and a capped inbox does not tell how many match.
+    const cap = capNote(this.#view, items.length, filteredInboxTotal(this.#by, items.length, data.inbox.length, data.inboxTotal), data.listLimit);
+    // Rebuild the stats line only when what it says changes. A refresh must not
+    // wipe the open rename form, so the form is carried over to the new line, and
+    // focus inside the line (the form's field, the edit or Copy button) is restored.
+    const statsSignature = [s.stats.artifacts, s.stats.users, s.stats.agents, s.stats.machines, s.you.user, s.you.agent, s.you.machine, cap].join('|');
+    if (statsSignature !== this.#statsSignature) {
+      this.#statsSignature = statsSignature;
+      const active = document.activeElement as HTMLElement | null;
+      const inStats = active && this.#statsEl.contains(active) ? active : null;
+      const statsFocus = inStats ? (inStats.classList.contains('who-input') ? 'who-input' : (inStats.getAttribute('data-role') ?? inStats.getAttribute('data-action') ?? '')) : '';
+      const selection = inStats instanceof HTMLInputElement ? ([inStats.selectionStart, inStats.selectionEnd] as const) : null;
+      const form = this.#statsEl.querySelector('.who-form');
+      this.#statsEl.replaceChildren(
+        ...spaceStats({
+          space: s,
+          cap,
+          rename: env.renameUser?.bind(env),
+          onRenamed: async (user) => {
+            await this.refresh();
+            this.notify(`You are now ${user} here.`);
+          },
+          copyText: env.copyText?.bind(env),
+          onError: (err) => this.notify(errorText(err), true),
+        }),
+      );
+      if (form) this.#statsEl.querySelector('[data-role="edit-identity"]')?.replaceWith(form);
+      if (statsFocus) {
+        const target = this.#statsEl.querySelector<HTMLElement>(`[data-role="${statsFocus}"], [data-action="${statsFocus}"], .${statsFocus}`);
+        target?.focus();
+        if (selection && target instanceof HTMLInputElement) target.setSelectionRange(selection[0], selection[1]);
+      }
+    }
 
     // The real number of open handoffs, even when the inbox page is capped.
     const open = Math.max(data.inbox.length, data.inboxTotal ?? 0);
@@ -523,6 +550,7 @@ export class Gallery {
     // button the visitor just pressed (and from a keyboard user's row).
     for (const item of this.#listEl.children) setRowSelected(item, item.getAttribute('data-artifact-id') === a.id);
     syncTabStops(this.#listEl, a.id);
+    this.#resetDetailScroll = true;
     this.#renderDetail(a);
     // In a one-pane layout the row just pressed is now hidden; without this
     // the focus falls to <body> and keyboard users lose their place.
@@ -553,6 +581,8 @@ export class Gallery {
   #renderDetail(a?: Artifact, reuseHistory = false): void {
     this.#feedbackEl.replaceChildren();
     if (!a) {
+      this.#detailId = '';
+      this.#refocusVersion = false;
       this.#detailEl.replaceChildren(detailEmpty());
       return;
     }
@@ -563,14 +593,29 @@ export class Gallery {
     const versions = versionBar((v) => this.#select(v));
 
     // Keep focus inside the open pane across re-renders (live refresh, re-read).
+    // The version strip is refilled asynchronously, so a version button gets its
+    // focus back once the history arrives (the callback passed to detailPane).
     const active = document.activeElement as HTMLElement | null;
     const inPane = active && this.#detailEl.contains(active) ? active : null;
     const action = inPane?.getAttribute('data-action');
     const role = inPane?.getAttribute('data-role');
+    this.#refocusVersion = role === 'version';
     this.#detailEl.replaceChildren(head, bar.element, this.#feedbackEl, versions.element, body);
-    if (action || role) this.#detailEl.querySelector<HTMLElement>(action ? `[data-action="${action}"]` : `[data-role="${role}"]`)?.focus();
-    this.#detailEl.scrollTop = 0;
-    flow.start(detailPane(a, flow, body, bar, versions, this.#feedbackEl));
+    if (action || (role && role !== 'version')) {
+      this.#detailEl.querySelector<HTMLElement>(action ? `[data-action="${action}"]` : `[data-role="${role}"]`)?.focus();
+    }
+    // An in-place update (a pickup, a re-read) keeps the reader's place; opening
+    // an artifact scrolls the pane back to the top.
+    if (this.#resetDetailScroll || a.id !== this.#detailId) this.#detailEl.scrollTop = 0;
+    this.#resetDetailScroll = false;
+    this.#detailId = a.id;
+    flow.start(
+      detailPane(a, flow, body, bar, versions, this.#feedbackEl, () => {
+        if (!this.#refocusVersion) return;
+        this.#refocusVersion = false;
+        versions.element.querySelector<HTMLElement>('[data-role="version"][aria-current="true"]')?.focus();
+      }),
+    );
   }
 
   /** The controller state a detail flow reads and changes. */

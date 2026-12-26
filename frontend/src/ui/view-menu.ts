@@ -138,7 +138,9 @@ export class ViewMenu {
       return;
     }
     if (event.key === 'Tab') {
-      this.#close(false);
+      // Hand focus back to the Display button so Tab carries on from there
+      // rather than from a now-hidden option (which would drop it to <body>).
+      this.#close();
       return;
     }
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;

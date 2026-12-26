@@ -41,10 +41,10 @@ function artifact(n, over = {}) {
   };
 }
 
-function snapshot({ artifacts = [], inbox = [], seq = 10, ...rest } = {}) {
+function snapshot({ artifacts = [], inbox = [], seq = 10, name = 'dom test', ...rest } = {}) {
   return {
     space: {
-      space: { id: 'spc_1', name: 'dom test', created_at: AT },
+      space: { id: 'spc_1', name, created_at: AT },
       role: 'write',
       you: YOU,
       hub: 'https://hub.test',
@@ -380,5 +380,262 @@ test('chat: the status line says when the data was loaded, Refresh reloads it, a
   await mount({ snapshot: snapshot({ artifacts: [a] }) });
   assert.equal(await page.locator('[data-role="last-updated"]').count(), 0);
   assert.equal(await page.locator('[data-role="status"]').textContent(), '');
+  noProblems();
+});
+
+test('keyboard focus: picking a version, leaving compare, leaving a preview, closing the View menu and dismissing the rename form all keep focus', async () => {
+  const html = artifact(1, { name: 'demo/page.html', kind: 'html', mime: 'text/html' });
+  const v2 = artifact(2, { name: 'notes/todo.md', version: 2, author: BOB });
+  const v1 = artifact(3, { name: 'notes/todo.md', version: 1 });
+  await mount({
+    snapshot: snapshot({ artifacts: [v2, html] }),
+    history: { 'notes/todo.md': [v2, v1] },
+    bodies: { art_2: '# v2\n\n- one\n- two\n', art_3: '# v1\n\n- one\n', art_1: '<h1>x</h1>' },
+    ports: ['renameUser', 'copyText'],
+  });
+  const active = () =>
+    page.evaluate(() => {
+      const a = document.activeElement;
+      return a ? { role: a.getAttribute('data-role'), action: a.getAttribute('data-action'), version: a.getAttribute('data-version') } : null;
+    });
+
+  // Picking another version rebuilds the pane and refills the strip asynchronously:
+  // focus goes back to the picked version button, not to <body>.
+  await row('art_2').click();
+  await page.locator('[data-role="detail-body"] .md').waitFor();
+  const bar = page.locator('[data-role="version-bar"]');
+  await bar.locator('[data-role="version"]').first().waitFor();
+  await bar.locator('[data-version="1"]').focus();
+  await page.keyboard.press('Enter');
+  await page.locator('[data-role="detail-title"]', { hasText: 'notes/todo.md v1' }).waitFor();
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute('data-role') === 'version' && document.activeElement?.getAttribute('data-version') === '1',
+  );
+  assert.equal(await bar.locator('[data-version="1"]').getAttribute('aria-current'), 'true');
+
+  // Leaving a compare returns focus to the Compare action that leads back into it.
+  await page.locator('[data-action="compare"]').click();
+  const compare = page.locator('[data-role="compare-bar"]');
+  await compare.waitFor();
+  await compare.locator('[data-action="exit-compare"]').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('[data-role="compare-bar"]') === null);
+  assert.equal((await active()).action, 'compare', 'focus returns to the Compare action, not <body>');
+
+  // Leaving a preview returns focus to the Preview action.
+  await row('art_1').click();
+  await page.locator('[data-role="detail-body"] pre', { hasText: '<h1>x</h1>' }).waitFor();
+  await page.locator('[data-action="preview"]').focus();
+  await page.keyboard.press('Enter');
+  await page.locator('[data-role="detail-body"] iframe.preview').waitFor();
+  await page.locator('[data-action="view-source"]').focus();
+  await page.keyboard.press('Enter');
+  await page.locator('[data-role="detail-body"] pre', { hasText: '<h1>x</h1>' }).waitFor();
+  assert.equal((await active()).action, 'preview', 'focus returns to the Preview action, not <body>');
+
+  // Tab closes the View menu and carries on from the Display button (the next control
+  // is Refresh); Shift+Tab carries on to the control before it (the publisher filter).
+  await page.locator('.view-btn').focus();
+  await page.keyboard.press('Enter');
+  await page.locator('.view-menu').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-value')), 'classic', 'opening focuses the first option');
+  assert.equal(await page.locator('.view-menu').isVisible(), true);
+  await page.keyboard.press('Tab');
+  assert.equal(await page.locator('.view-menu').isVisible(), false);
+  assert.equal((await active()).role, 'refresh', 'Tab continues from the Display button');
+  await page.locator('.view-btn').focus();
+  await page.keyboard.press('Enter');
+  await page.locator('.view-menu').waitFor();
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await page.locator('.view-menu').isVisible(), false);
+  assert.equal((await active()).role, 'filter-by', 'Shift+Tab continues before the Display button');
+
+  // Escape or Cancel on the rename form hands focus back to the edit button.
+  await page.locator('[data-role="edit-identity"]').focus();
+  await page.keyboard.press('Enter');
+  await page.locator('.who-input').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('who-input')), true, 'the form opens focused');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-role') === 'edit-identity');
+  await page.keyboard.press('Enter');
+  await page.locator('.who-input').waitFor();
+  await page.locator('.who-form .ghost').click();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-role') === 'edit-identity');
+  noProblems();
+});
+
+test('a refresh keeps the rename form, its typing and its caret; saving returns focus to the edit button with the new name', async () => {
+  const a = artifact(1);
+  await mount({ snapshot: snapshot({ artifacts: [a] }), ports: ['renameUser'] });
+  await page.locator('[data-role="edit-identity"]').focus();
+  await page.keyboard.press('Enter');
+  const input = page.locator('.who-input');
+  await input.waitFor();
+  await input.fill('pat');
+  // Put the caret inside the word (after "p") to check it survives the rebuild.
+  await page.evaluate(() => {
+    const i = document.querySelector('.who-input');
+    i.focus();
+    i.setSelectionRange(1, 2);
+  });
+
+  // A live refresh arrives while the viewer is typing: another artifact was published.
+  const next = snapshot({ artifacts: [artifact(2, { name: 'live/new.txt' }), a], seq: 12 });
+  await page.evaluate((s) => window.dom.setSnapshot(s), next);
+  await page.evaluate(() => window.dom.gallery.refresh());
+  await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 2);
+  const state = await page.evaluate(() => {
+    const i = document.querySelector('.who-input');
+    return i && { value: i.value, focused: document.activeElement === i, selection: [i.selectionStart, i.selectionEnd] };
+  });
+  assert.deepEqual(state, { value: 'pat', focused: true, selection: [1, 2] }, 'the form survives a refresh with its text, focus and caret');
+  assert.equal(await page.locator('[data-role="edit-identity"]').count(), 0, 'the edit button stays swapped out while the form is open');
+
+  // Saving: the hub now knows the viewer as pat; the stats line rebuilds and focus lands
+  // on its new edit button, not on <body>.
+  await page.locator('.who-form .btn').click();
+  await page.waitForFunction(() => /pat/.test(document.activeElement?.textContent ?? '') && document.activeElement?.getAttribute('data-role') === 'edit-identity');
+  assert.ok((await page.evaluate(() => window.dom.log.calls)).includes('rename:pat'));
+  assert.match(await page.locator('[data-role="status"]').textContent(), /You are now pat here\./);
+  assert.equal(await page.locator('.who-input').count(), 0, 'the form closes after saving');
+  noProblems();
+});
+
+test('long text wraps instead of widening the page, the list or the detail pane (desktop and phone)', async () => {
+  const LONG_SPACE = `baton-long-${'s'.repeat(90)}`;
+  const LONG_TO = Array.from({ length: 12 }, (_, i) => `recipient-${i}/very-long-agent-name@machine-with-a-long-name-${i}`).join(', ');
+  const longAuthor = { user: 'u'.repeat(64), agent: 'a'.repeat(64), machine: 'm'.repeat(64) };
+  const a1 = artifact(1, {
+    name: `plans/${'n'.repeat(140)}.md`,
+    to: LONG_TO,
+    message: 'm'.repeat(300),
+    tags: ['t'.repeat(120)],
+    ack_count: 1,
+    acks: [{ by: BOB, at: AT, note: 'q'.repeat(300) }],
+  });
+  const a2 = artifact(2, { name: 'notes/long.md', author: longAuthor });
+  const a3 = artifact(3, { name: 'notes/plain.md' });
+  const longBody = [
+    `# ${'H'.repeat(200)}`,
+    '',
+    `p${'x'.repeat(400)}end`,
+    '',
+    `- ${'y'.repeat(400)}`,
+    '',
+    `> ${'z'.repeat(400)}`,
+    '',
+    `inline \`${'c'.repeat(400)}\` code and [a link](https://example.com/${'a'.repeat(200)})`,
+    '',
+    '| key | value | note |',
+    '| --- | --- | --- |',
+    `| ${'k'.repeat(120)} | ${'v'.repeat(120)} | ${'w'.repeat(120)} |`,
+    '',
+  ].join('\n');
+  await mount({ snapshot: snapshot({ name: LONG_SPACE, artifacts: [a3, a2, a1] }), bodies: { art_2: longBody } });
+
+  /** No page, list or pane may scroll sideways: every box's content fits its client width. */
+  const fits = async (where) => {
+    const boxes = await page.evaluate(() => {
+      const box = (e) => (e ? { tag: e.getAttribute('data-role') ?? e.className ?? e.tagName, sw: e.scrollWidth, cw: e.clientWidth } : null);
+      return {
+        page: { tag: 'page', sw: document.documentElement.scrollWidth, cw: window.innerWidth },
+        list: box(document.querySelector('[data-role="list"]')),
+        detail: box(document.querySelector('[data-role="detail"]')),
+      };
+    });
+    for (const [name, b] of Object.entries(boxes)) {
+      if (!b) continue;
+      assert.ok(b.sw <= b.cw + 1, `${where}: ${name} scrolls sideways (${b.sw} > ${b.cw})`);
+    }
+  };
+
+  // A long space name and an addressed row with a 12-recipient addressee, a long message,
+  // tag and over-long identity names: the list itself must not scroll sideways.
+  await fits('desktop list');
+  assert.equal(await row('art_1').locator('[data-badge="to"]').getAttribute('title'), LONG_TO, 'the full addressee stays in the title');
+  assert.equal(await row('art_1').locator('[data-badge="to"]').evaluate((e) => e.scrollWidth > e.clientWidth), true, 'the addressee badge is cut with an ellipsis');
+  assert.equal(await row('art_1').locator('[data-role="artifact-name"]').evaluate((e) => e.scrollWidth > e.clientWidth), true, 'the long name is cut with an ellipsis');
+
+  // Long markdown paragraphs, list items, quotes, inline code and links wrap; the
+  // table keeps its own horizontal scroll inside .scroll.
+  await row('art_2').click();
+  await page.locator('[data-role="detail-body"] .md').waitFor();
+  await fits('desktop markdown');
+  assert.ok((await page.evaluate(() => document.querySelector('.md .scroll').scrollWidth)) > (await page.evaluate(() => document.querySelector('.md .scroll').clientWidth)), 'a wide table scrolls inside its own box');
+  await row('art_1').click();
+  await page.locator('[data-role="detail"] [data-role="ack"]').waitFor();
+  await fits('desktop handoff');
+  assert.equal(await page.locator('[data-role="ack"]').evaluate((e) => e.scrollWidth <= e.clientWidth + 1), true);
+
+  // Phone width: one pane at a time, still no sideways scrolling.
+  await page.setViewportSize({ width: 420, height: 760 });
+  await fits('phone handoff');
+  await page.locator('[data-role="back"]').click();
+  assert.equal(await page.locator('[data-role="list"]').isVisible(), true);
+  await fits('phone list');
+  await row('art_2').click();
+  await page.locator('[data-role="detail-body"] .md').waitFor();
+  await fits('phone markdown');
+  noProblems();
+});
+
+test('an in-place pickup keeps the reading position; opening another artifact starts at the top', async () => {
+  const a1 = artifact(1);
+  const a2 = artifact(2);
+  const long = Array.from({ length: 120 }, (_, i) => `Paragraph ${i}: ${'w'.repeat(60)}.`).join('\n\n');
+  await mount({ snapshot: snapshot({ artifacts: [a2, a1] }), bodies: { art_1: long, art_2: long } });
+  await row('art_1').click();
+  await page.locator('[data-role="detail-body"] .md').waitFor();
+  await page.waitForFunction(() => window.dom.log.calls.some((c) => c.startsWith('history:')));
+  const scrollTop = () => page.evaluate(() => document.querySelector('[data-role="detail"]').scrollTop);
+  await page.evaluate(() => {
+    const d = document.querySelector('[data-role="detail"]');
+    d.scrollTop = 500;
+  });
+  assert.ok((await scrollTop()) >= 400, 'the pane scrolls for long content');
+
+  const acked = { ...a1, ack_count: 1, acks: [{ by: BOB, at: AT, note: 'seen' }] };
+  await page.evaluate((r) => window.dom.gallery.applyArtifact(r, 11), acked);
+  await page.locator('[data-role="detail"] [data-role="ack"]').waitFor();
+  assert.ok((await scrollTop()) >= 400, 'an in-place pickup keeps the reading position');
+
+  // Opening another artifact scrolls the freshly drawn pane back to the top.
+  await row('art_2').click();
+  await page.locator('[data-role="detail-title"]', { hasText: 'notes/n2.md' }).waitFor();
+  await page.locator('[data-role="detail-body"] .md').waitFor();
+  assert.equal(await scrollTop(), 0, 'opening another artifact starts at the top');
+  noProblems();
+});
+
+test('list keys: modified keys are left to the browser; the focused row is the one Tab stop; Enter opens it', async () => {
+  const a1 = artifact(1);
+  const a2 = artifact(2);
+  const a3 = artifact(3);
+  await mount({ snapshot: snapshot({ artifacts: [a3, a2, a1] }) });
+  const stops = () => page.locator('[data-role="artifact-row"]').evaluateAll((rows) => rows.map((r) => r.tabIndex));
+  assert.deepEqual(await stops(), [0, -1, -1], 'one Tab stop before any selection');
+
+  await row('art_3').focus();
+  await page.keyboard.down('Control');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.up('Control');
+  assert.equal(await focusedId(), 'art_3', 'Ctrl+ArrowDown is not the list’s key');
+  assert.equal(await page.locator('[data-role="detail-empty"]').count(), 1, 'arrow keys never open a row');
+
+  await page.keyboard.press('End');
+  assert.equal(await focusedId(), 'art_1');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await focusedId(), 'art_1', 'ArrowDown stops at the last row');
+  await page.keyboard.press('Home');
+  assert.equal(await focusedId(), 'art_3');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await focusedId(), 'art_3', 'ArrowUp stops at the first row');
+  assert.deepEqual(await stops(), [0, -1, -1], 'the focused row is the list’s one Tab stop');
+
+  await page.keyboard.press('Enter');
+  await page.locator('[data-role="detail-title"]').waitFor();
+  assert.equal(await page.locator('[data-role="detail-title"]').textContent(), 'notes/n3.md v1');
+  assert.deepEqual(await stops(), [0, -1, -1], 'the open row stays the Tab stop');
+  assert.equal(await row('art_3').getAttribute('aria-current'), 'true');
   noProblems();
 });

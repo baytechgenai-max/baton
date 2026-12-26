@@ -19,8 +19,13 @@ import { el, errorText, renderBody, renderLineDiff, renderPreview } from '../ren
 import type { Artifact } from '../types';
 import type { ActionBar } from './action-bar';
 import { compareBar, type VersionBar } from './detail-versions';
+import type { ActionId } from './policy';
 
-/** `feedback` is the line under the actions, where the results of a click land. */
+/**
+ * `feedback` is the line under the actions, where the results of a click land.
+ * `onVersions` runs after the strip is refilled, for a caller restoring focus
+ * to a version button (the strip is empty at the moment the pane is rebuilt).
+ */
 export function detailPane(
   a: Artifact,
   flow: Pick<DetailFlow, 'exitCompare' | 'viewSource'>,
@@ -28,15 +33,34 @@ export function detailPane(
   bar: ActionBar,
   versions: VersionBar,
   feedback: HTMLElement,
+  onVersions?: () => void,
 ): DetailView {
+  // Leaving a view replaces the button that had focus; put focus on the action
+  // that leads back into it instead of letting it fall to <body>.
+  const returnFocus = (id: ActionId): void => {
+    (bar.button(id) ?? bar.element.querySelector<HTMLButtonElement>('button:not([disabled])'))?.focus();
+  };
   return {
     showText: (model) => {
       body.replaceChildren();
       if (model.mode === 'compare') {
-        body.append(compareBar({ from: model.from, to: model.to, onExit: () => flow.exitCompare() }), renderLineDiff(model.text, model.other));
+        body.append(
+          compareBar({
+            from: model.from,
+            to: model.to,
+            onExit: () => {
+              flow.exitCompare();
+              returnFocus('compare');
+            },
+          }),
+          renderLineDiff(model.text, model.other),
+        );
       } else if (model.mode === 'preview') {
         const back = el('button', { type: 'button', class: 'btn', 'data-action': 'view-source' }, '← View source');
-        back.addEventListener('click', () => flow.viewSource());
+        back.addEventListener('click', () => {
+          flow.viewSource();
+          returnFocus('preview');
+        });
         body.append(el('div', { class: 'actions' }, back), renderPreview(a.kind, model.text));
       } else {
         // Under the page's h1 (brand) and the artifact's h2 title.
@@ -51,7 +75,10 @@ export function detailPane(
       body.replaceChildren(el('div', { class: isError ? 'hint err' : 'hint' }, text));
     },
     setCopyEnabled: (enabled, title) => bar.setEnabled('copy', enabled, title),
-    setVersions: (list, openId) => versions.setVersions(list, openId),
+    setVersions: (list, openId) => {
+      versions.setVersions(list, openId);
+      onVersions?.();
+    },
     addAction: (spec) => void bar.add(spec),
     pending: (id, work, enabledAfter) => bar.pending(id, work, enabledAfter),
     clearFeedback: () => feedback.replaceChildren(),

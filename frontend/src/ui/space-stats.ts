@@ -111,6 +111,8 @@ export function identityForm(replace: HTMLElement, current: string, props: Pick<
   const rename = props.rename;
   const finish = (): void => {
     form.replaceWith(replace);
+    // Closing the form must not drop focus to <body>: put it back on the edit button.
+    if (replace.isConnected) replace.focus();
   };
   save.addEventListener('click', () => {
     const value = input.value.trim();

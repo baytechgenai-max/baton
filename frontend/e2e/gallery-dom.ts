@@ -123,7 +123,13 @@ function fakeEnv(opts: MountOptions): Env {
   if (ports.has('viewing')) env.viewing = (a) => log.viewing.push(a.id);
   if (ports.has('saveFile')) env.saveFile = async (_data, name) => void log.calls.push(`save:${name}`);
   if (ports.has('askAgent')) env.askAgent = async (a) => void log.calls.push(`ask:${a.id}`);
-  if (ports.has('renameUser')) env.renameUser = async (name) => void log.calls.push(`rename:${name}`);
+  if (ports.has('renameUser')) {
+    env.renameUser = async (name) => {
+      log.calls.push(`rename:${name}`);
+      // As the hub does: the next listing (and the stats line) says who you act as.
+      if (current) current.space.you = { ...current.space.you, user: name };
+    };
+  }
   return env;
 }
 
