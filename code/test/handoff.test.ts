@@ -5,7 +5,29 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { callingAgent, captureCodeState, cleanRemote, fallbackCommitter, parseHandoff, receivingAgent, renderHandoff, resumeHandoff, sameRemote } from '../src/handoff.js';
+import { carriesMark, HANDOFF_MARK, parseBrief } from '../src/brief.js';
+import type { SessionBrief } from '../src/brief.js';
+import {
+  callingAgent,
+  captureCodeState,
+  cleanRemote,
+  fallbackCommitter,
+  handoffNote,
+  parseHandoff,
+  receivingAgent,
+  renderHandoff,
+  resumeHandoff,
+  sameRemote,
+  writeAiderHandoff,
+  writeAmazonQRules,
+  writeClineRules,
+  writeContinueRules,
+  writeCopilotInstructions,
+  writeGooseHints,
+  writeOpenCodeInstructions,
+  writeRooRules,
+  writeZedRules,
+} from '../src/handoff.js';
 
 /**
  * Resumable handoffs against real git: a bare "origin", the sender's clone with pushed,
@@ -99,6 +121,65 @@ test('the code state survives render and parse, and a fresh clone rebuilds the e
   assert.equal(await readFile(path.join(receiver, 'app.js'), 'utf8'), 'console.log(3);\n// still to do\n');
   assert.deepEqual(await readFile(path.join(receiver, 'logo.bin')), Buffer.from([0, 1, 2, 255, 0, 10, 13, 10]));
   assert.equal(existsSync(path.join(receiver, '.env')), false);
+});
+
+test('a handoff saved with CRLF line endings (a Windows editor) parses the same: note, brief and both patches', async () => {
+  const captured = await captureCodeState(sender);
+  const brief: SessionBrief = {
+    v: 1,
+    agent: 'claude-code',
+    session: '5f0c2a9e-1111-4222-8333-944445555666',
+    prompts: 1,
+    plan: [{ step: 'finish the TODO in app.js', status: 'in_progress' }],
+    files: [{ path: 'app.js', change: 'edited' }],
+    files_outside: 0,
+    failed: [],
+    questions: ['Should app.js print 3 or 4?'],
+    commands: 0,
+    tool_calls: 0,
+    masked: 0,
+    truncated: false,
+  };
+  // The note comes with CRLF (a note file from Windows): the rendered handoff is LF only.
+  const md = renderHandoff({ name: 'handoff/crlf', note: 'Finish the TODO.\r\n\r\nNext steps:\r\n- run the tests\r\n', captured, brief });
+  assert.ok(!md.includes('\r'), 'renderHandoff writes LF line endings');
+  assert.equal(handoffNote(md), 'Finish the TODO.\n\nNext steps:\n- run the tests');
+  assert.equal(parseBrief(md)?.plan[0]?.step, 'finish the TODO in app.js');
+
+  const crlf = md.replace(/\n/g, '\r\n');
+  const parsed = parseHandoff(crlf);
+  assert.ok(parsed, 'a CRLF handoff still parses');
+  assert.deepEqual(parsed.state, captured.state);
+  assert.equal(parsed.commitsPatch, captured.commitsPatch);
+  assert.equal(parsed.workPatch, captured.workPatch);
+  assert.equal(handoffNote(crlf), handoffNote(md));
+  assert.deepEqual(parseBrief(crlf), parseBrief(md));
+});
+
+test('every brief writer recognises a brief Baton wrote after it was saved with CRLF, and overwrites it', async () => {
+  const text = `${HANDOFF_MARK}\n\n# Handoff\n`;
+  assert.equal(carriesMark(`${HANDOFF_MARK}\r\n\r\n# Handoff\r\n`, HANDOFF_MARK), true);
+  assert.equal(carriesMark('# Theirs\r\n', HANDOFF_MARK), false);
+  const writers = [
+    ['copilot', writeCopilotInstructions],
+    ['cline', writeClineRules],
+    ['roo', writeRooRules],
+    ['continue', writeContinueRules],
+    ['zed', writeZedRules],
+    ['goose', writeGooseHints],
+    ['opencode', writeOpenCodeInstructions],
+    ['amazon-q', writeAmazonQRules],
+    ['aider', writeAiderHandoff],
+  ] as const;
+  for (const [name, write] of writers) {
+    const repo = path.join(dir, 'crlf-' + name);
+    git(dir, 'init', '--quiet', '-b', 'main', repo);
+    const first = await write(repo, text);
+    await writeFile(first.file, (await readFile(first.file, 'utf8')).replace(/\n/g, '\r\n'));
+    const second = await write(repo, text.replace('# Handoff', '# Handoff 2'));
+    assert.equal(second.file, first.file, `${name}: the CRLF copy is Baton's own, so the same file is rewritten`);
+    assert.match(await readFile(first.file, 'utf8'), /# Handoff 2/, name);
+  }
 });
 
 test('resume refuses a dirty checkout and an unknown base, and leaves the checkout as it was', async () => {

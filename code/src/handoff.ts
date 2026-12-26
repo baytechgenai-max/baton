@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, REASONIX_CONTEXT, REASONIX_FALLBACK, QODER_RULES, QODER_FALLBACK, QODERCN_RULES, QODERCN_FALLBACK, DROID_CONTEXT, DROID_FALLBACK, DEVIN_RULES, DEVIN_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { AMAZONQ_RULES, carriesMark, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, REASONIX_CONTEXT, REASONIX_FALLBACK, QODER_RULES, QODER_FALLBACK, QODERCN_RULES, QODERCN_FALLBACK, DROID_CONTEXT, DROID_FALLBACK, DEVIN_RULES, DEVIN_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 import { freehandHomeDir } from './freehand-session.js';
 
@@ -208,10 +208,11 @@ const MARK = 'baton-handoff:v1';
 /** The handoff as markdown: the note first, then the session brief (if any), then resume steps, then the patches. */
 export function renderHandoff(input: { name: string; note: string; captured: CapturedState; brief?: SessionBrief }): string {
   const { state, commitsPatch, workPatch } = input.captured;
+  const note = input.note.replace(/\r\n?/g, '\n').trim(); // a note file from Windows: the handoff stays LF
   const header = JSON.stringify(state).replace(/--/g, '-\\u002d');
   const short = (sha: string): string => sha.slice(0, 12);
   const placeholder = input.brief ? '_No note was written for this handoff; the session brief below has the context._' : '_No note was written for this handoff._';
-  const lines: string[] = [`<!-- ${MARK} ${header} -->`, '', input.note.trim() || placeholder, ''];
+  const lines: string[] = [`<!-- ${MARK} ${header} -->`, '', note || placeholder, ''];
   if (input.brief) lines.push(renderBriefSection(input.brief));
   lines.push('## Code state', '');
   lines.push(`| | |`, `| --- | --- |`);
@@ -253,16 +254,21 @@ function block(md: string, marker: string): string {
   return md.slice(bodyStart, end) + '\n';
 }
 
-/** The sender's note in a handoff written by `renderHandoff` (without the brief and the code state). */
+/**
+ * The sender's note in a handoff written by `renderHandoff` (without the brief and the code state).
+ * A handoff saved with CRLF line endings reads the same as one with LF.
+ */
 export function handoffNote(md: string): string {
+  md = md.replace(/\r\n?/g, '\n');
   const body = md.replace(/^<!--.*?-->\n*/, '');
   const ends = ['\n<!-- baton-session:', '\n## Code state'].map((m) => body.indexOf(m)).filter((i) => i >= 0);
   const note = (ends.length ? body.slice(0, Math.min(...ends)) : body).trim();
   return note.startsWith('_No note was written for this handoff') ? '' : note;
 }
 
-/** Read a handoff written by `renderHandoff`; null if the text is not one. */
+/** Read a handoff written by `renderHandoff`; null if the text is not one. CRLF reads as LF. */
 export function parseHandoff(md: string): CapturedState | null {
+  md = md.replace(/\r\n?/g, '\n');
   const m = new RegExp(`<!-- ${MARK} (\\{.*?\\}) -->`).exec(md);
   if (!m) return null;
   let state: CodeState;
@@ -832,7 +838,7 @@ export async function writeCopilotInstructions(repoDir: string, text: string): P
     throw new Error(`${COPILOT_INSTRUCTIONS} is tracked by git in this repository; Baton does not overwrite it. The brief is printed below instead.`);
   }
   const existing = await readFile(file, 'utf8').catch(() => undefined);
-  if (existing !== undefined && !existing.split('\n').slice(0, 8).includes(HANDOFF_MARK)) {
+  if (existing !== undefined && !carriesMark(existing, HANDOFF_MARK)) {
     throw new Error(`${COPILOT_INSTRUCTIONS} is already here and Baton did not write it; Baton does not overwrite it. The brief is printed below instead.`);
   }
   await mkdir(path.dirname(file), { recursive: true });
@@ -878,7 +884,7 @@ export async function writeClineRules(repoDir: string, text: string): Promise<Cl
   const file = path.join(repo, ...rel.split('/'));
   if (await tracked(repo, rel)) throw new Error(`${rel} is tracked by git in this repository; Baton does not overwrite it. The brief is printed below instead.`);
   const existing = await readFile(file, 'utf8').catch(() => undefined);
-  if (existing !== undefined && !existing.split('\n').slice(0, 8).includes(HANDOFF_MARK)) {
+  if (existing !== undefined && !carriesMark(existing, HANDOFF_MARK)) {
     throw new Error(`${rel} is already here and Baton did not write it; Baton does not overwrite it. The brief is printed below instead.`);
   }
   await mkdir(path.dirname(file), { recursive: true });
@@ -947,7 +953,7 @@ export async function writeRooRules(repoDir: string, text: string, env: NodeJS.P
   const file = path.join(repo, ...rel.split('/'));
   if (await tracked(repo, rel)) throw new Error(`${rel} is tracked by git in this repository; Baton does not overwrite it. The brief is printed below instead.`);
   const existing = await readFile(file, 'utf8').catch(() => undefined);
-  if (existing !== undefined && !existing.split('\n').slice(0, 8).includes(HANDOFF_MARK)) {
+  if (existing !== undefined && !carriesMark(existing, HANDOFF_MARK)) {
     throw new Error(`${rel} is already here and Baton did not write it; Baton does not overwrite it${fallback ? `, and putting the brief in ${ROO_RULES} would make Roo Code stop reading this repository's ${legacy.join(' and ')}` : ''}. The brief is printed below instead.`);
   }
   await mkdir(path.dirname(file), { recursive: true });
@@ -986,7 +992,7 @@ export async function writeContinueRules(repoDir: string, text: string): Promise
   const file = path.join(repo, ...CONTINUE_RULES.split('/'));
   if (await tracked(repo, CONTINUE_RULES)) throw new Error(`${CONTINUE_RULES} is tracked by git in this repository; Baton does not overwrite it. The brief is printed below instead.`);
   const existing = await readFile(file, 'utf8').catch(() => undefined);
-  if (existing !== undefined && !existing.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK)) {
+  if (existing !== undefined && !carriesMark(existing, HANDOFF_MARK)) {
     throw new Error(`${CONTINUE_RULES} is already here and Baton did not write it; Baton does not overwrite it. The brief is printed below instead.`);
   }
   await mkdir(path.dirname(file), { recursive: true });
@@ -1031,7 +1037,7 @@ export interface ZedRulesResult {
  */
 export async function writeZedRules(repoDir: string, text: string): Promise<ZedRulesResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   let reads: string | undefined;
   for (const name of ZED_RULE_FILES) {
     const full = path.join(repo, ...name.split('/'));
@@ -1079,7 +1085,7 @@ export interface GooseHintsResult {
  */
 export async function writeGooseHints(repoDir: string, text: string): Promise<GooseHintsResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for Goose (never committed)';
   // A candidate is free when it is not there, or is a brief of ours, and git does not track it.
@@ -1123,7 +1129,7 @@ export interface QwenContextResult {
  */
 export async function writeQwenContext(repoDir: string, text: string): Promise<QwenContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for Qwen Code (never committed)';
   const free = async (rel: string): Promise<boolean> => {
@@ -1169,7 +1175,7 @@ export interface CrushContextResult {
  */
 export async function writeCrushContext(repoDir: string, text: string): Promise<CrushContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for Crush (never committed)';
   const names = await readdir(repo).catch(() => [] as string[]);
@@ -1233,7 +1239,7 @@ const KIMI_AGENTS_MAX = 32 * 1024;
  */
 export async function writeKimiContext(repoDir: string, text: string): Promise<KimiContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for Kimi CLI (never committed)';
   const names = await readdir(repo).catch(() => [] as string[]);
@@ -1309,7 +1315,7 @@ export interface CodewhaleContextResult {
  */
 export async function writeCodebuffContext(repoDir: string, text: string): Promise<CodebuffContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for Codebuff (never committed)';
   const names = await readdir(repo).catch(() => [] as string[]);
@@ -1362,7 +1368,7 @@ export interface AmazonQRulesResult {
  */
 export async function writeCodewhaleContext(repoDir: string, text: string): Promise<CodewhaleContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for Codewhale (never committed)';
   const names = await readdir(repo).catch(() => [] as string[]);
@@ -1420,7 +1426,7 @@ export async function writeAmazonQRules(repoDir: string, text: string): Promise<
   const file = path.join(repo, ...AMAZONQ_RULES.split('/'));
   if (await tracked(repo, AMAZONQ_RULES)) throw new Error(`${AMAZONQ_RULES} is tracked by git in this repository; Baton does not overwrite it. The brief is printed below instead.`);
   const existing = await readFile(file, 'utf8').catch(() => undefined);
-  if (existing !== undefined && !existing.split('\n').slice(0, 8).includes(HANDOFF_MARK)) {
+  if (existing !== undefined && !carriesMark(existing, HANDOFF_MARK)) {
     throw new Error(`${AMAZONQ_RULES} is already here and Baton did not write it; Baton does not overwrite it. The brief is printed below instead.`);
   }
   await mkdir(path.dirname(file), { recursive: true });
@@ -1485,7 +1491,7 @@ async function freehandFallbacks(env: NodeJS.ProcessEnv): Promise<string[]> {
  */
 export async function writeFreehandContext(repoDir: string, text: string, env: NodeJS.ProcessEnv = process.env): Promise<FreehandContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for Freehand (never committed)';
   const names = await readdir(repo).catch(() => [] as string[]);
@@ -1544,7 +1550,7 @@ export interface ForgeContextResult {
  */
 export async function writeForgeContext(repoDir: string, text: string): Promise<ForgeContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for Forge (never committed)';
   for (const [rel, via] of [[FORGE_CONTEXT, 'agents'], [FORGE_FALLBACK, 'file']] as const) {
@@ -1586,7 +1592,7 @@ export interface OpenHandsContextResult {
  */
 export async function writeOpenHandsContext(repoDir: string, text: string): Promise<OpenHandsContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for OpenHands (never committed)';
   const names = await readdir(repo).catch(() => [] as string[]);
@@ -1654,7 +1660,7 @@ export interface VibeContextResult {
  */
 export async function writeVibeContext(repoDir: string, text: string): Promise<VibeContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for Mistral Vibe (never committed)';
   const names = await readdir(repo).catch(() => [] as string[]);
@@ -1703,7 +1709,7 @@ export interface DeepCodeContextResult {
  */
 export async function writeDeepCodeContext(repoDir: string, text: string): Promise<DeepCodeContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for Deep Code CLI (never committed)';
   const names = await readdir(repo).catch(() => [] as string[]);
@@ -1763,7 +1769,7 @@ export interface OmpContextResult {
  */
 export async function writeOmpContext(repoDir: string, text: string): Promise<OmpContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for oh-my-pi (never committed)';
   const names = await readdir(repo).catch(() => [] as string[]);
@@ -1823,7 +1829,7 @@ export interface DroidContextResult {
  */
 export async function writeDroidContext(repoDir: string, text: string): Promise<DroidContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for Factory Droid CLI (never committed)';
   const names = await readdir(repo).catch(() => [] as string[]);
@@ -1898,7 +1904,7 @@ export interface JcodeContextResult {
  */
 export async function writeJcodeContext(repoDir: string, text: string): Promise<JcodeContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for jcode (never committed)';
   const names = await readdir(repo).catch(() => [] as string[]);
@@ -1951,7 +1957,7 @@ export interface PiContextResult {
  */
 export async function writePiContext(repoDir: string, text: string): Promise<PiContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for pi (never committed)';
   const names = await readdir(repo).catch(() => [] as string[]);
@@ -2004,7 +2010,7 @@ export interface JanusContextResult {
  */
 export async function writeJanusContext(repoDir: string, text: string): Promise<JanusContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for Janus (never committed)';
   const names = await readdir(repo).catch(() => [] as string[]);
@@ -2058,7 +2064,7 @@ export interface ReasonixContextResult {
  */
 export async function writeReasonixContext(repoDir: string, text: string): Promise<ReasonixContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for Reasonix (never committed)';
   const names = await readdir(repo).catch(() => [] as string[]);
@@ -2128,7 +2134,7 @@ export async function writeQoderCNContext(repoDir: string, text: string): Promis
 /** The brief file of Qoder CLI and Qoder CLI CN (both read `.qoder/rules/`), for the agent named by `label`. */
 async function writeQoderRules(repoDir: string, text: string, label: string, rules: string, fallbackPath: string): Promise<QoderContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = `The handoff brief \`baton resume\` writes for ${label} (never committed)`;
   const names = await readdir(repo).catch(() => [] as string[]);
@@ -2194,7 +2200,7 @@ export interface DevinContextResult {
  */
 export async function writeDevinContext(repoDir: string, text: string): Promise<DevinContextResult> {
   const repo = await topOf(repoDir);
-  const ours = (t: string): boolean => t.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(HANDOFF_MARK);
+  const ours = (t: string): boolean => carriesMark(t, HANDOFF_MARK);
   const body = text.endsWith('\n') ? text : `${text}\n`;
   const why = 'The handoff brief `baton resume` writes for Devin CLI (never committed)';
   const names = await readdir(repo).catch(() => [] as string[]);
@@ -2275,7 +2281,7 @@ export async function writeAiderHandoff(repoDir: string, text: string, env: Node
   const file = path.join(repo, ...AIDER_HANDOFF.split('/'));
   if (await tracked(repo, AIDER_HANDOFF)) throw new Error(`${AIDER_HANDOFF} is tracked by git in this repository; Baton does not overwrite it. The brief is printed below instead.`);
   const existing = await readFile(file, 'utf8').catch(() => undefined);
-  if (existing !== undefined && !existing.split('\n').slice(0, 8).includes(HANDOFF_MARK)) {
+  if (existing !== undefined && !carriesMark(existing, HANDOFF_MARK)) {
     throw new Error(`${AIDER_HANDOFF} is already here and Baton did not write it; Baton does not overwrite it. The brief is printed below instead.`);
   }
   await mkdir(path.dirname(file), { recursive: true });

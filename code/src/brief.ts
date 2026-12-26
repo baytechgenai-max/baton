@@ -304,9 +304,11 @@ const n = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) &
 
 /**
  * Read the brief out of a handoff artifact; null if it has none. The artifact came from someone
- * else, so every field is checked and capped again rather than trusted.
+ * else, so every field is checked and capped again rather than trusted. A handoff saved with
+ * CRLF line endings (a Windows editor) reads the same as one with LF.
  */
 export function parseBrief(md: string): SessionBrief | null {
+  md = md.replace(/\r\n?/g, '\n');
   const m = new RegExp(`<!-- ${MARK} (\\{.*?\\}) -->`).exec(md);
   if (!m) return null;
   let raw: Record<string, unknown>;
@@ -467,6 +469,15 @@ export function knownAgent(agent: string | undefined): boolean {
  * OpenCode, BATON-HANDOFF.md): how Baton knows such a file is its own to replace.
  */
 export const HANDOFF_MARK = '<!-- baton-handoff: written by `baton resume`; delete this file once the work is picked up -->';
+
+/**
+ * Whether a file Baton wrote for an agent still carries its marker on one of its first eight lines.
+ * CRLF line endings (a Windows editor, git's autocrlf) count as line breaks, so a brief Baton
+ * wrote is still recognised as its own after being saved again.
+ */
+export function carriesMark(text: string, mark: string = HANDOFF_MARK): boolean {
+  return text.replace(/\r\n/g, '\n').split('\n').slice(0, 8).includes(mark);
+}
 
 /** The brief's own file, beside a repository's own context file (GEMINI.md, AGENTS.md, CLAUDE.md). */
 export const HANDOFF_FILE = 'BATON-HANDOFF.md';
