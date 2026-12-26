@@ -39,6 +39,7 @@ import { renderLint, runLint } from './lint.js';
 import { renderBoard, runBoard } from './board.js';
 import { renderActivity, runActivity } from './activity.js';
 import { renderTodo, runTodo } from './todo.js';
+import { renderSpaceStats, runHubSpaceStats, runLocalSpaceStats } from './space-stats.js';
 import { renderDoctor, runDoctor } from './doctor.js';
 import { joinSnippets, up } from './up.js';
 import { onShutdown } from './shutdown.js';
@@ -409,10 +410,21 @@ const HELP = [
   '                         archive over the hub\'s limits, is refused before anything is written.',
   '                         [--json: { space, hub, by, artifacts, totals }]',
   '',
-  'Artifacts (with no hub set up, ls and pull read the handoffs kept in this repository) [--repo DIR]',
+  'Artifacts (with no hub set up, ls, space-stats and pull read the handoffs kept in this repository) [--repo DIR]',
   '  push <file>            publish a file          [--name N] [--to WHO] [-m MSG] [-t TAG]...',
   '  pull <name|id>         print an artifact, or save it with -o FILE [--version N] [-f]',
   '  ls [search]            list artifacts          [--prefix P] [-t TAG] [--to WHO] [--all-versions]',
+  '  space-stats            the space\'s stats: bundle (artifact) count, total bytes, publishers, agents,',
+  '                         first and last activity, top file types, top publishers and top agents;',
+  '                         read-only. Through a hub (the space overview and the artifact listing) or,',
+  '                         with no hub or --local, this repository\'s handoffs (as `ls` reads them);',
+  '                         breakdowns cover the newest 500 versions and say so when there are more;',
+  '                         masked as in the brief. --space names the space ("local" with no hub; on a',
+  '                         hub it must match the token\'s space name or id)',
+  '                         [--space S] [--local] [--repo DIR] [--json]',
+  '                         [--json: { source, space, hub, artifacts, versions, bytes, publishers, users,',
+  '                         agents, machines, first_activity, last_activity, top_publishers, top_agents,',
+  '                         top_file_types, truncated, listed }]',
   '  history <name>         list the versions of an artifact',
   '  activity               the space\'s stored event log as a chronological timeline, oldest first:',
   '                         who published, acknowledged or deleted an artifact and who joined (the',
@@ -2561,6 +2573,20 @@ async function main(): Promise<void> {
       }
       const res = await (await client()).list(query);
       show(res, lines(res.artifacts, 'No artifacts match.'));
+      return;
+    }
+
+    case 'space-stats': {
+      // Read-only: the space's stats (bundles, bytes, publishers, agents, first/last activity, top
+      // file types). Through a hub: the space overview and the artifact listing. With no hub set up
+      // (or --local): this repository's handoffs, the same listing `baton ls` reads.
+      if (await localMode()) {
+        const report = await runLocalSpaceStats(await localRepo(), { space: values.space });
+        show(report, renderSpaceStats(report));
+        return;
+      }
+      const report = await runHubSpaceStats(await client(), { space: values.space });
+      show(report, renderSpaceStats(report));
       return;
     }
 
