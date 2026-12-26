@@ -121,7 +121,11 @@ function maskNamedValues(text: string): { text: string; count: number } {
   return { text: out + text.slice(last), count };
 }
 
-/** Home directories: this user's, and any other /Users/<name>, /home/<name>, C:\Users\<name>. */
+/**
+ * Home directories: this user's, and any other /Users/<name>, /home/<name> or C:\Users\<name>.
+ * A Windows path is matched whatever the case of "Users" (Windows ignores it) and with either
+ * separator; the separator after the name stays as it was, so `C:\Users\me\app` masks to `~\app`.
+ */
 function homeRules(): Rule[] {
   const rules: Rule[] = [];
   let home = '';
@@ -131,8 +135,9 @@ function homeRules(): Rule[] {
     // No home: the generic rules below still apply.
   }
   if (home && home.length > 1) rules.push([new RegExp(home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), '~']);
+  // Before the POSIX rule, so `C:/Users/me/app` is `~/app` rather than `C:~/app`.
+  rules.push([/\b[A-Za-z]:[\\/]Users[\\/][^\\/\s]+/gi, '~']);
   rules.push([/\/(Users|home)\/[A-Za-z0-9._-]+(?=\/|\b)/g, '~']);
-  rules.push([/\b[A-Za-z]:\\Users\\[^\\\s]+/g, '~']);
   return rules;
 }
 

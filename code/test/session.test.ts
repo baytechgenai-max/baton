@@ -252,6 +252,12 @@ test('masking: key formats, URL credentials, Baton tokens and invites, NAME=valu
     ['{"password": "hunter22", "user": "a"}', '{"password": ***, "user": "a"}'],
     ['psql --password=hunter22 db', 'psql --password=*** db'],
     [`cat ${home}/notes.txt /Users/someone/x /home/other/y`, 'cat ~/notes.txt ~/x ~/y'],
+    // Windows homes, any letter case (Windows paths ignore it) and either separator; backslash paths stay as they were.
+    ['open C:\\Users\\bob\\app\\.env', 'open ~\\app\\.env'],
+    ['open c:\\users\\bob\\app', 'open ~\\app'],
+    ['open C:\\USERS\\Bob', 'open ~'],
+    ['open C:/Users/bob/app/.env', 'open ~/app/.env'],
+    ['open \\\\?\\C:\\Users\\bob\\app', 'open \\\\?\\~\\app'],
     ['-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----', '[private key masked]'],
     ['token: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U', 'token: [jwt ***]'],
     ['no secrets: run the tests and check the token count', 'no secrets: run the tests and check the token count'],
