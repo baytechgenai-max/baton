@@ -33,6 +33,7 @@ import { compareBundles, readCompareFile, renderCompareBundles } from './compare
 import { HANDOFF_EXPORT_FORMAT, importHandoffExport, parseHandoffExport, renderExportHandoff, runExportHandoff, serializeHandoffExport } from './export-handoff.js';
 import { inspectBundles, renderBundles } from './bundles.js';
 import { importSpaceArchive, readSpaceArchiveFile, renderArchiveExport, renderArchiveImport, runSpaceArchive, serializeSpaceArchive } from './archive.js';
+import { collectBundleTags, readBundleTags, renderBundleTag, renderBundleTags, renderBundleTagsOne, renderBundleUntag, tagBundle, untagBundle } from './bundle-tags.js';
 import { GC_DEFAULT_DAYS, renderGc, runGc } from './gc.js';
 import { renderLint, runLint } from './lint.js';
 import { renderBoard, runBoard } from './board.js';
@@ -345,12 +346,33 @@ const HELP = [
   '                         commits — as only in A, only in B or changed fields; "identical content"',
   '                         when the records match (export metadata is not compared). Masked as in',
   '                         verify; [--json]: { a, b, same, differences: [{ field, a, b }] }',
-  '  bundles [--repo DIR] [--json]',
+  '  bundles [--repo DIR] [--json] [--tag TAG]...',
   '                         list the handoff bundles in this folder (*.baton.json at the top and one',
   '                         level down, skipping node_modules and .git), newest first, with their',
-  '                         verify state: file, short session id, agent, exported at, title, ok or',
-  '                         broken with the checksum error; never imports or writes.',
-  '                         [--json: array of { file, ok, error?, session, agent, exportedAt, title }]',
+  '                         verify state: file, short session id, agent, exported at, title, tags (a',
+  '                         Tags column appears when any listed bundle has tags), ok or broken with',
+  '                         the checksum error; --tag (or -t) keeps only bundles that have every',
+  '                         named tag; never imports or writes.',
+  '                         [--json: array of { file, ok, error?, session, agent, exportedAt, title } (tags when a bundle has tags)]',
+  '  tag <bundle> <tag>... [--repo DIR] [--json]',
+  '                         put one or more tags on a handoff bundle (*.baton.json): local labels kept',
+  '                         in the bundle\'s own JSON (a top-level tags array next to truncated,',
+  '                         outside the checksum, so the bundle still verifies and imports). A tag is',
+  '                         lowercase, 1-40 chars of a-z, 0-9 and ._:- (the hub\'s tag rule; e.g.',
+  '                         "plan", "pr:142"), at most 20 per bundle; tags already there are kept and',
+  '                         nothing is rewritten when the bundle has them all. <bundle> is the file',
+  '                         path, relative to --repo (default: this folder). The bundle must verify.',
+  '                         [--json: { file, tags, added }]',
+  '  untag <bundle> <tag>... [--repo DIR] [--json]',
+  '                         take one or more tags off a handoff bundle; a tag the bundle does not',
+  '                         have is an error and nothing is changed; the last tag removed drops the',
+  '                         tags field. [--json: { file, tags, removed }]',
+  '  tags [<bundle>] [--repo DIR] [--json]',
+  '                         without a bundle: every tag across the bundles in this folder (the same',
+  '                         *.baton.json scan as `baton bundles`), count first, with the bundles that',
+  '                         carry each (up to 8 shown); with a bundle: that bundle\'s own tags (read',
+  '                         even when its record no longer verifies); read-only.',
+  '                         [--json: { tags: [{ tag, count, bundles }], total, bundles, tagged }] or { file, tags }',
   '  brief --from-bundle <FILE.baton.json> --agent <target>',
   '                         build the brief from a bundle and print it the way <target> reads it',
   '                         (AGENTS.md block for codex, CLAUDE.md for claude-code, ...); [--prompts]',
@@ -1943,10 +1965,44 @@ async function main(): Promise<void> {
     case 'bundles': {
       // Read-only: the *.baton.json files at the top of the folder and one level down (skipping
       // node_modules and .git), each checked the way `baton verify` checks one, newest first.
-      // Never imports a bundle or writes a file.
+      // With --tag, only bundles carrying every named tag. Never imports a bundle or writes a file.
       const repo = path.resolve(values.repo ?? '.');
-      const report = await inspectBundles(repo);
+      const report = await inspectBundles(repo, { tags: values.tag });
       show(report.bundles, renderBundles(report));
+      return;
+    }
+
+    case 'tag': {
+      // Put local tags on one bundle's own JSON (outside its checksum); the bundle must verify.
+      const ref = rest[0];
+      const tags = rest.slice(1);
+      if (!ref || tags.length === 0) throw new Error('Tag bundles: baton tag <bundle> <tag> [<tag>...] [--repo DIR] [--json]');
+      const res = await tagBundle(path.resolve(values.repo ?? '.'), ref, tags);
+      show(res, renderBundleTag(res));
+      return;
+    }
+
+    case 'untag': {
+      // Take tags off one bundle; every named tag must be on it, or nothing is changed.
+      const ref = rest[0];
+      const tags = rest.slice(1);
+      if (!ref || tags.length === 0) throw new Error('Untag bundles: baton untag <bundle> <tag> [<tag>...] [--repo DIR] [--json]');
+      const res = await untagBundle(path.resolve(values.repo ?? '.'), ref, tags);
+      show(res, renderBundleUntag(res));
+      return;
+    }
+
+    case 'tags': {
+      // Read-only: one bundle's tags, or every tag across the folder's bundles (the bundles scan).
+      const repo = path.resolve(values.repo ?? '.');
+      if (rest.length > 1) throw new Error('List bundle tags: baton tags [<bundle>] [--repo DIR] [--json]');
+      if (rest[0] !== undefined) {
+        const res = await readBundleTags(repo, rest[0]);
+        show(res, renderBundleTagsOne(res));
+      } else {
+        const res = await collectBundleTags(repo);
+        show(res, renderBundleTags(res));
+      }
       return;
     }
 
