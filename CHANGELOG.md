@@ -16,6 +16,7 @@ First public release. Not on npm yet: publishing waits on the GitHub organizatio
 - Opt-in durable mode (`BATON_FSYNC=1`): flushed writes with group commit, durable reads; off by default.
 - `GET /v1/activity`: the token's space and its stored event log (`log.jsonl`) as a chronological timeline, oldest first: `{"space", "events": [{action, at, actor, name?, version?, to?, note?}], "total"}`. `action` is `published`, `acked`, `deleted` or `joined` — the first time an identity appears in the log, since the log keeps no join record; shares and unshares carry no actor or time and are not listed; content and message bodies never appear. Works with a read-only token too; an empty log returns `events: []`, `total: 0`.
 - Limits: 25 MB per artifact by default, request and connection guards against slow or greedy clients.
+- Web UI and in-chat gallery: the artifact list is one Tab stop (arrow keys, Home and End move between rows; `/` focuses search; Escape is Back on one-pane layouts); focus stays on the same control across live refreshes, version switches, leaving compare or preview, the Display menu and the rename form; an in-place pickup keeps the detail pane's scroll position; long names, addressees, notes and markdown tokens wrap instead of widening the page; huge diffs are drawn in bounded time.
 
 ### baton-agent
 
