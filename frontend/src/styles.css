@@ -72,6 +72,8 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
   margin: 0;
   font-size: 15px;
   font-weight: inherit;
@@ -89,7 +91,9 @@ button:disabled {
 }
 
 .space {
+  min-width: 0;
   color: var(--baton-color-fg-muted);
+  overflow-wrap: anywhere;
 }
 
 .stats {
@@ -99,9 +103,11 @@ button:disabled {
   gap: 6px 10px;
 }
 
+/* Long names and addresses wrap instead of widening the page (row meta, stats, provenance). */
 .meta {
   color: var(--baton-color-fg-muted);
   font-size: var(--baton-text-meta);
+  overflow-wrap: anywhere;
 }
 
 .who {
@@ -111,13 +117,15 @@ button:disabled {
   vertical-align: middle;
 }
 
+/* A very long user, agent or machine name wraps inside its chip rather than overflowing. */
 .chip {
+  max-width: 100%;
   padding: 0 7px;
   border: 1px solid currentColor;
   border-radius: var(--baton-radius-pill);
   font-size: var(--baton-text-xs);
   line-height: 18px;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .chip.user {
@@ -441,11 +449,15 @@ button:disabled {
   white-space: nowrap;
 }
 
+/* A long addressee list is cut with an ellipsis; the raw value stays in the title. */
 .badge {
+  max-width: 100%;
   padding: 0 7px;
+  overflow: hidden;
   border-radius: var(--baton-radius-pill);
   font-size: var(--baton-text-xs);
   line-height: 18px;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -553,11 +565,13 @@ button:disabled {
 .ack {
   color: var(--baton-color-ok);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
 .tag {
   color: var(--baton-color-fg-muted);
   font-size: var(--baton-text-sm);
+  overflow-wrap: anywhere;
 }
 
 .back {
@@ -625,6 +639,12 @@ code {
 
 .md > :first-child {
   margin-top: 0;
+}
+
+/* Long unbroken tokens (URLs, hashes, base64) wrap in prose instead of scrolling the
+   pane sideways. Fenced code and tables keep their own horizontal scroll. */
+.md :where(p, li, blockquote, h1, h2, h3, h4, h5, h6, a, code) {
+  overflow-wrap: anywhere;
 }
 
 .md p,
