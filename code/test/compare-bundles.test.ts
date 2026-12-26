@@ -472,6 +472,12 @@ let missingFile = '';
 let badJsonFile = '';
 let tamperedFile = '';
 
+/** A scratch file path as the CLI writes it: the home folder masked as ~ (on Windows the temp dir sits under the profile). */
+const shown = (p: string): string => {
+  const home = os.homedir().replace(/[\\/]+$/, '');
+  return p === home ? '~' : p.startsWith(home + path.sep) ? '~' + p.slice(home.length) : p;
+};
+
 function env(extra: Record<string, string> = {}): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
@@ -542,8 +548,8 @@ test('CLI: compare-bundles prints the differences, identical content, and --json
   assert.equal(sameJson.code, 0, sameJson.stderr);
   const sj = JSON.parse(sameJson.stdout);
   assert.deepEqual(Object.keys(sj), ['a', 'b', 'same', 'differences']);
-  assert.equal(sj.a, sameFile);
-  assert.equal(sj.b, sameLaterFile);
+  assert.equal(sj.a, shown(sameFile));
+  assert.equal(sj.b, shown(sameLaterFile));
   assert.equal(sj.same, true);
   assert.deepEqual(sj.differences, []);
 
@@ -563,8 +569,8 @@ test('CLI: compare-bundles prints the differences, identical content, and --json
   assert.equal(diffJson.code, 0, diffJson.stderr);
   const dj = JSON.parse(diffJson.stdout);
   assert.deepEqual(Object.keys(dj), ['a', 'b', 'same', 'differences']);
-  assert.equal(dj.a, sameFile);
-  assert.equal(dj.b, changedFile);
+  assert.equal(dj.a, shown(sameFile));
+  assert.equal(dj.b, shown(changedFile));
   assert.equal(dj.same, false);
   assert.deepEqual(dj.differences, [
     { field: 'prompts.only_a', a: 'Now add tests', b: null },
