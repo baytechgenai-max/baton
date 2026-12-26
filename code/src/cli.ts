@@ -49,6 +49,7 @@ import { gooseEntryLines } from './goose-yaml.js';
 import type { ClaudeCli, ClineEditor } from './connect.js';
 import { spawnSync } from 'node:child_process';
 import { parsePin } from './tls.js';
+import { cliArgError, withSessionDefault } from './args.js';
 import { VERSION } from './version.js';
 
 const HELP = [
@@ -57,6 +58,7 @@ const HELP = [
   'Usage: baton <command> [options]',
   '',
   'Setup',
+  '  version                print the version of Baton (also: baton --version)',
   '  up [name]              start a hub and MCP gateway on this machine, reachable over the LAN, and print',
   '                         links others can use at once [--for NAME[,NAME...]] [--port 8787]',
   '                         [--mcp-port 8788] [--host 0.0.0.0] [--public-host ADDR] [--data DIR]',
@@ -398,14 +400,15 @@ const HELP = [
   '                         [--limit N] [--json]',
   '                         [--json: { space: { id, name }, events: [{ action, at, actor, name?,',
   '                         version?, to?, note? }], total }]',
-  '  inbox                  open handoffs addressed to you [--wait SECONDS]',
+  '  inbox                  open handoffs addressed to you [--wait SECONDS] (whole seconds, 0 to 30)',
   '  ack <id> [note]        acknowledge a handoff',
   '  share <id>             create a public read-only link [--revoke]',
   '  rm <id>                delete one artifact version',
   '  watch                  follow the space live: publishes, pickups and deletes [--json]',
   '',
   'Global options',
-  '  --hub URL  --token T  --user U  --agent A  --machine M  --pin FINGERPRINT  --json  -h, --help',
+  '  --hub URL  --token T  --user U  --agent A  --machine M  --pin FINGERPRINT  --json  --version  -h, --help',
+  '  (--version alone prints the version; pull, resume, send and export-handoff take --version N)',
   '',
   `Config file: ${configPath()} (override with BATON_CONFIG).`,
   'Environment: BATON_HUB, BATON_TOKEN, BATON_USER, BATON_AGENT, BATON_MACHINE, BATON_PIN.',
@@ -994,74 +997,96 @@ async function askYesNo(question: string): Promise<boolean> {
   }
 }
 
-/** `--from-session` may be given without a value (it means `latest`). */
-function withSessionDefault(argv: string[]): string[] {
-  const out: string[] = [];
-  argv.forEach((a, i) => {
-    out.push(a);
-    if (a === '--from-session' && (i === argv.length - 1 || argv[i + 1]!.startsWith('-'))) out.push('latest');
-  });
-  return out;
+// `baton --version` (alone) is what most people type to ask a tool its version; with a
+// command, `--version N` picks an artifact version and is validated by that command.
+const rawArgs = process.argv.slice(2);
+const versionOnly = rawArgs.length === 1 && (rawArgs[0] === '--version' || rawArgs[0] === '-V');
+
+const { values, positionals } = (() => {
+  if (versionOnly) return { values: {} as never, positionals: ['version'] };
+  try {
+    return parseArgs({
+      args: withSessionDefault(rawArgs),
+      allowPositionals: true,
+      options: {
+        hub: { type: 'string' },
+        token: { type: 'string' },
+        user: { type: 'string' },
+        agent: { type: 'string' },
+        machine: { type: 'string' },
+        name: { type: 'string', short: 'n' },
+        to: { type: 'string' },
+        message: { type: 'string', short: 'm' },
+        tag: { type: 'string', short: 't', multiple: true },
+        out: { type: 'string', short: 'o' },
+        version: { type: 'string' },
+        prefix: { type: 'string' },
+        wait: { type: 'string' },
+        'all-versions': { type: 'boolean' },
+        all: { type: 'boolean' },
+        revoke: { type: 'boolean' },
+        remote: { type: 'string' },
+        client: { type: 'string' },
+        write: { type: 'boolean' },
+        remove: { type: 'boolean' },
+        global: { type: 'boolean' },
+        'vscode-file': { type: 'string' },
+        editor: { type: 'string' },
+        force: { type: 'boolean', short: 'f' },
+        for: { type: 'string' },
+        port: { type: 'string' },
+        'mcp-port': { type: 'string' },
+        host: { type: 'string' },
+        'public-host': { type: 'string' },
+        data: { type: 'string' },
+        tls: { type: 'boolean' },
+        local: { type: 'boolean' },
+        pin: { type: 'string' },
+        repo: { type: 'string' },
+        branch: { type: 'string' },
+        'from-session': { type: 'string' },
+        'from-bundle': { type: 'string' },
+        html: { type: 'string' },
+        md: { type: 'string' },
+        'to-user': { type: 'string' },
+        prompts: { type: 'boolean' },
+        // The old opt-out, kept so scripts that pass it still work: prompts are now left out by default.
+        'no-prompt': { type: 'boolean' },
+        yes: { type: 'boolean', short: 'y' },
+        list: { type: 'boolean' },
+        limit: { type: 'string' },
+        days: { type: 'string' },
+        space: { type: 'string' },
+        apply: { type: 'boolean' },
+        format: { type: 'string' },
+        json: { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    });
+  } catch (err) {
+    // parseArgs runs before main(): its own errors (a Node stack trace, and Node's wording)
+    // are said here in one line, exit 1, like every other bad argument. main() does nothing
+    // after this (process.exitCode is set), so stdout stays empty and the streams flush.
+    console.error(`baton: ${cliArgError(err)}`);
+    process.exitCode = 1;
+    return { values: {} as never, positionals: [] as string[] };
+  }
+})();
+
+/** `--version N` as a positive whole number (artifact versions start at 1), or undefined. */
+function versionFlag(): number | undefined {
+  const v = values.version;
+  if (v === undefined) return undefined;
+  if (!/^\d+$/.test(v) || Number(v) < 1) throw new Error('--version must be a positive whole number.');
+  return Number(v);
 }
 
-const { values, positionals } = parseArgs({
-  args: withSessionDefault(process.argv.slice(2)),
-  allowPositionals: true,
-  options: {
-    hub: { type: 'string' },
-    token: { type: 'string' },
-    user: { type: 'string' },
-    agent: { type: 'string' },
-    machine: { type: 'string' },
-    name: { type: 'string', short: 'n' },
-    to: { type: 'string' },
-    message: { type: 'string', short: 'm' },
-    tag: { type: 'string', short: 't', multiple: true },
-    out: { type: 'string', short: 'o' },
-    version: { type: 'string' },
-    prefix: { type: 'string' },
-    wait: { type: 'string' },
-    'all-versions': { type: 'boolean' },
-    all: { type: 'boolean' },
-    revoke: { type: 'boolean' },
-    remote: { type: 'string' },
-    client: { type: 'string' },
-    write: { type: 'boolean' },
-    remove: { type: 'boolean' },
-    global: { type: 'boolean' },
-    'vscode-file': { type: 'string' },
-    editor: { type: 'string' },
-    force: { type: 'boolean', short: 'f' },
-    for: { type: 'string' },
-    port: { type: 'string' },
-    'mcp-port': { type: 'string' },
-    host: { type: 'string' },
-    'public-host': { type: 'string' },
-    data: { type: 'string' },
-    tls: { type: 'boolean' },
-    local: { type: 'boolean' },
-    pin: { type: 'string' },
-    repo: { type: 'string' },
-    branch: { type: 'string' },
-    'from-session': { type: 'string' },
-    'from-bundle': { type: 'string' },
-    html: { type: 'string' },
-    md: { type: 'string' },
-    'to-user': { type: 'string' },
-    prompts: { type: 'boolean' },
-    // The old opt-out, kept so scripts that pass it still work: prompts are now left out by default.
-    'no-prompt': { type: 'boolean' },
-    yes: { type: 'boolean', short: 'y' },
-    list: { type: 'boolean' },
-    limit: { type: 'string' },
-    days: { type: 'string' },
-    space: { type: 'string' },
-    apply: { type: 'boolean' },
-    format: { type: 'string' },
-    json: { type: 'boolean' },
-    help: { type: 'boolean', short: 'h' },
-  },
-});
+/** `--wait SECONDS`: a whole number of seconds (0 to 30; a longer wait is capped at 30), or 0. */
+function waitFlag(): number {
+  if (values.wait === undefined) return 0;
+  if (!/^\d+$/.test(values.wait)) throw new Error('--wait must be a whole number of seconds (0 to 30).');
+  return Math.min(Number(values.wait), 30);
+}
 
 function need(value: string | undefined, what: string): string {
   if (!value) throw new Error(`Missing ${what}. Run \`baton --help\` for usage.`);
@@ -1100,10 +1125,11 @@ function lines(artifacts: ArtifactMeta[], empty: string): string {
   return artifacts.length === 0 ? empty : artifacts.map(artifactLine).join('\n');
 }
 
-/** `--for alice,bob` as names (at least one; `teammate` when none is given). */
+/** `--for alice,bob` as names: at least one when --for is given (`teammate` when it is not). */
 export function forPeople(flag: string | undefined): string[] {
   const names = [...new Set((flag ?? '').split(',').map((n) => n.trim().replace(/[^\w.@-]/g, '')).filter(Boolean))];
   if (names.length > 20) throw new Error('--for takes at most 20 names.');
+  if (flag !== undefined && names.length === 0) throw new Error('--for needs at least one name, comma-separated, e.g. --for alice,bob.');
   return names.length > 0 ? names : ['teammate'];
 }
 
@@ -1315,6 +1341,8 @@ function daysFlag(): number | undefined {
 }
 
 async function main(): Promise<void> {
+  // A bad argument was already reported on stderr, with exit 1: print nothing else.
+  if (process.exitCode) return;
   const [cmd, ...rest] = positionals;
   if (!cmd || cmd === 'help' || values.help) {
     console.log(HELP);
@@ -1331,12 +1359,15 @@ async function main(): Promise<void> {
       const port = (flag: string | undefined, fallback: number): number => {
         if (flag === undefined) return fallback;
         const n = Number(flag);
-        if (!Number.isInteger(n) || n < 0 || n > 65535) throw new Error(`Not a port: ${flag}`);
+        if (!/^\d+$/.test(flag) || !Number.isInteger(n) || n < 0 || n > 65535) throw new Error(`Not a port: ${flag} (a whole number from 0 to 65535).`);
         return n;
       };
       if (values.local && (values.host || values['public-host'] || values.for || values.tls)) {
         throw new Error('--local keeps the hub on this machine (127.0.0.1); --host, --public-host, --for and --tls are for other machines. Drop --local to use them.');
       }
+      // --for alice,bob: one line per person, so nobody forwards a line that makes them someone else.
+      // Checked before the hub starts, so a bad --for exits 1 without leaving a server running.
+      const people = forPeople(values.for);
       const state = await up({
         dataDir: path.resolve(values.data ?? process.env.BATON_DATA_DIR ?? path.join(os.homedir(), '.baton', 'hub')),
         port: port(values.port, 8787),
@@ -1348,8 +1379,6 @@ async function main(): Promise<void> {
       });
       // This machine's own agents and CLI talk to the hub directly (pinned too, with --tls).
       const file = await writeConfigFile({ hub: state.localHub, token: state.token, pin: state.tls ? parsePin(state.tls.pin)! : undefined, ...givenIdentity() });
-      // --for alice,bob: one line per person, so nobody forwards a line that makes them someone else.
-      const people = forPeople(values.for);
       const who = people[0]!;
       const join = joinSnippets(state, who);
       const joins = Object.fromEntries(people.map((p) => [p, joinSnippets(state, p)]));
@@ -1479,7 +1508,15 @@ async function main(): Promise<void> {
         const chunks: Buffer[] = [];
         for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
         note = Buffer.concat(chunks).toString('utf8');
-      } else if (rest[0]) note = await readFile(path.resolve(rest[0]), 'utf8');
+      } else if (rest[0]) {
+        const noteFile = path.resolve(rest[0]);
+        try {
+          note = await readFile(noteFile, 'utf8');
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`Note file not found: ${noteFile}`);
+          throw err;
+        }
+      }
       const fromSession = values['from-session'];
       if (!fromSession && (values['to-user'] || values.prompts || values['no-prompt'])) throw new Error('--to-user, --prompts and --no-prompt go with --from-session.');
       if (values.prompts && values['no-prompt']) throw new Error('--prompts and --no-prompt contradict each other: prompts are left out unless you pass --prompts.');
@@ -1681,6 +1718,7 @@ async function main(): Promise<void> {
 
     case 'resume': {
           if (values.format !== undefined && !(BRIEF_FORMATS as readonly string[]).includes(values.format)) throw new Error('--format must be codex, open-interpreter, claude-code, cursor, gemini, opencode, copilot, cline, aider, roo, kilo, zed, vscode, goose, continue, qwen, crush, kimi, codebuff, codewhale, freehand, forge, openhands, vibe, amazon-q, deepcode, mimocode, omp, pi, jcode, janus, reasonix, qoder, qodercn, droid or devin.');
+      const version = versionFlag();
       const repoDir = path.resolve(values.repo ?? '.');
       if (values.list) {
         const all = await listLocal(repoDir);
@@ -1689,11 +1727,13 @@ async function main(): Promise<void> {
       }
       // A hub needs a name; with none (or no hub set up, or --local) the handoff is this repository's.
       if (!rest[0] && values.hub && !values.local) need(rest[0], 'handoff name or id');
-      if (!rest[0] || (await localMode())) {
+      // Always ask localMode(): `--hub X --local` is a contradiction whether or not a name is given.
+      const local = await localMode();
+      if (!rest[0] || local) {
         const me = await localIdentity();
         const r = await resumeLocal(repoDir, {
           ref: rest[0],
-          version: values.version === undefined ? undefined : Number(values.version),
+          version,
           branch: values.branch,
           format: values.format as BriefFormat | undefined,
           me,
@@ -1718,7 +1758,7 @@ async function main(): Promise<void> {
       }
       const ref = rest[0]!;
       const c = await client();
-      const a = await c.fetchRef(ref, values.version === undefined ? undefined : Number(values.version), { content: true, max_bytes: 16 * 1024 * 1024 });
+      const a = await c.fetchRef(ref, version, { content: true, max_bytes: 16 * 1024 * 1024 });
       const captured = a.text && a.content ? parseHandoff(a.content) : null;
       if (!captured) throw new Error(`${a.name} v${a.version} carries no code state (it was not made with \`baton handoff\`). Use \`baton pull\` to read it.`);
       const brief = parseBrief(a.content!);
@@ -1778,12 +1818,8 @@ async function main(): Promise<void> {
       // One local handoff from this repository's store as one portable JSON file to send over chat:
       // the record, the markdown content (masked as in the brief and the report) and a sha256
       // checksum. Read-only; --out writes the file, otherwise stdout is the file JSON itself.
+      const version = versionFlag();
       const repoDir = path.resolve(values.repo ?? '.');
-      let version: number | undefined;
-      if (values.version !== undefined) {
-        if (!/^\d+$/.test(values.version) || Number(values.version) < 1) throw new Error('--version must be a positive whole number.');
-        version = Number(values.version);
-      }
       const exp = await runExportHandoff(repoDir, { ...(rest[0] !== undefined ? { ref: rest[0] } : {}), ...(version !== undefined ? { version } : {}) });
       const text = serializeHandoffExport(exp);
       if (values.out === undefined) {
@@ -2181,6 +2217,15 @@ async function main(): Promise<void> {
       }
       if (values.global) throw new Error('--global goes with --write or --remove.');
       if (values.remote) {
+        let remote: URL | undefined;
+        try {
+          remote = new URL(values.remote);
+        } catch {
+          remote = undefined;
+        }
+        if (!remote || (remote.protocol !== 'http:' && remote.protocol !== 'https:')) {
+          throw new Error(`--remote needs the gateway's URL, like https://hub.example/mcp (got "${values.remote}").`);
+        }
         const cfg = await loadConfig({ user: values.user, machine: values.machine });
         // The token is referenced as an environment variable, never written into the snippet.
         const headers = {
@@ -2419,9 +2464,8 @@ async function main(): Promise<void> {
     }
 
     case 'pull': {
+      const version = versionFlag();
       const ref = need(rest[0], 'artifact name or id');
-      const version = values.version === undefined ? undefined : Number(values.version);
-      if (version !== undefined && !Number.isInteger(version)) throw new Error('--version must be an integer.');
       if (await localMode()) {
         const a = await fetchLocal(await localRepo(), ref, version);
         if (values.out) {
@@ -2467,12 +2511,12 @@ async function main(): Promise<void> {
     case 'send': {
       // A handoff kept in this repository goes to the hub as it is: the sender's identity, the
       // addressee (unless --to changes it), the same markdown with the brief and code state.
+      const version = versionFlag();
       if (values.local) throw new Error('--local keeps a handoff in this repository; `baton send` sends one to the hub. Drop --local.');
       if (!(await hubConfigured({ hub: values.hub, token: values.token }))) {
         throw new Error('No hub set up to send to. Start one (`baton up`) or join one (`baton join <invite-url>`), then run `baton send` again.');
       }
       const repoDir = path.resolve(values.repo ?? '.');
-      const version = values.version === undefined ? undefined : Number(values.version);
       const { handoff: h, content } = await findLocal(repoDir, rest[0], version);
       if (h.sent) throw new Error(`${h.name} v${h.version} was already sent to ${h.sent.hub} as ${h.sent.name} v${h.sent.version} (${h.sent.id}) at ${h.sent.at}.`);
       const me = await client();
@@ -2513,7 +2557,7 @@ async function main(): Promise<void> {
     }
 
     case 'inbox': {
-      const wait = Math.min(Math.max(Number(values.wait ?? 0) || 0, 0), 30);
+      const wait = waitFlag();
       const c = await client();
       const res = await c.inbox(wait);
       // A person's CLI is <user>/cli; handoffs addressed to their agents (bob/codex) are theirs too.
