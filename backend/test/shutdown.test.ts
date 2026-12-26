@@ -100,6 +100,35 @@ test('a second signal exits at once; a failed or stuck close exits 1; handlers c
   for (const s of shutdownSignals('win32')) assert.equal(removed.listenerCount(s), 0);
 });
 
+test('a close that throws synchronously exits 1, and a late close does not exit a second time (round 39)', async () => {
+  const throwing = new FakeProcess();
+  onShutdown(
+    (() => {
+      throw new Error('synchronous failure');
+    }) as unknown as () => Promise<void>,
+    { platform: 'linux', source: throwing, log: quiet },
+  );
+  throwing.send('SIGTERM');
+  await flush();
+  assert.deepEqual(throwing.exits, [1]);
+
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const late = new FakeProcess();
+    let finish!: () => void;
+    onShutdown(() => new Promise<void>((resolve) => (finish = resolve)), { platform: 'linux', source: late, log: quiet, timeoutMs: 1000 });
+    late.send('SIGINT');
+    await flush(); // close() has been called and is pending
+    mock.timers.tick(1000);
+    assert.deepEqual(late.exits, [1], 'the deadline exits 1');
+    finish();
+    await flush();
+    assert.deepEqual(late.exits, [1], 'the close finishing after the deadline does not also exit 0');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'cli.ts');
 
 // The hub's own stop deadline (8 s, tested with a mock clock above) is lifted here with

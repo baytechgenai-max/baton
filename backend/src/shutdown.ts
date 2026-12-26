@@ -39,31 +39,41 @@ export function onShutdown(close: () => Promise<void>, opts: ShutdownOptions = {
   const log = opts.log ?? ((line: string) => console.error(line));
   const signals = shutdownSignals(opts.platform);
   let started = false;
+  let finished = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  /** Exit once: a late close after the deadline or a second signal must not change the code. */
+  const finish = (code: number): void => {
+    if (finished) return;
+    finished = true;
+    if (timer) clearTimeout(timer);
+    source.exit(code);
+  };
   const handler = (signal: ShutdownSignal): void => {
     if (started) {
       log(`${signal} again: exiting without waiting`);
-      source.exit(1);
+      finish(1);
       return;
     }
     started = true;
     log(`${signal} received: finishing in-flight requests and writes`);
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       log('did not stop in time: exiting');
-      source.exit(1);
+      finish(1);
     }, opts.timeoutMs ?? 8000);
     timer.unref?.();
-    close().then(
-      () => {
-        clearTimeout(timer);
-        log('stopped');
-        source.exit(0);
-      },
-      (err: unknown) => {
-        clearTimeout(timer);
-        log(`shutdown failed: ${err instanceof Error ? err.message : String(err)}`);
-        source.exit(1);
-      },
-    );
+    // Wrapped so a `close` that throws synchronously is reported and exits 1 like a rejection.
+    Promise.resolve()
+      .then(close)
+      .then(
+        () => {
+          if (!finished) log('stopped');
+          finish(0);
+        },
+        (err: unknown) => {
+          if (!finished) log(`shutdown failed: ${err instanceof Error ? err.message : String(err)}`);
+          finish(1);
+        },
+      );
   };
   const bound = signals.map((signal) => [signal, () => handler(signal)] as const);
   for (const [signal, fn] of bound) source.on(signal, fn);
