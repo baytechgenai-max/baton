@@ -29,9 +29,14 @@ import type { ArtifactMeta, DiskIO, Limits, StoreEvent } from '../src/store.js';
  * checks the path exists): the test is about the store's logic, not power loss, and real
  * F_FULLFSYNCs would make it 100× slower.
  *
- * Deterministic: the plan and every fault decision are a function of the seed. A fault
- * decision is keyed by (seed, operation, call number within that operation), so concurrent
- * operations draw the same faults whatever order their I/O completes in.
+ * Seeded: the plan is a function of the seed, and each operation's own I/O draws its faults
+ * from (seed, operation, call number). Work shared between operations — a group flush, a
+ * failed flush's recovery, a read barrier — runs in the async context of whichever operation
+ * (or, at restart, the startup step) started it, so the same seed can draw a somewhat
+ * different fault schedule on a machine of another speed: seed 5 with fsync on failed on
+ * macos-15-intel with a record replayed after restart, passed here on arm64, and reproduced
+ * as soon as small random delays were added to the I/O. The invariants must hold for every
+ * schedule; the round-40 overlapping-cuts bug has a deterministic test in durability.test.ts.
  *
  *   BATON_FUZZ_SEEDS=500            seeds 1..500 (default: the CI list below)
  *   BATON_FUZZ_SEEDS=17,42          just those

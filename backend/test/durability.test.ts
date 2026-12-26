@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -40,6 +40,8 @@ class Recorder implements DiskIO {
   failTruncate = false;
   /** Path flushes (relative) that fail with EIO. */
   readonly failPaths = new Set<string>();
+  /** Whole-file writes (relative, `.TMP` temps as {@link rel} names them) that fail with ENOSPC. */
+  readonly failWrites = new Set<string>();
   logSyncs = 0;
   /** Every log flush waits for this first (then may fail with `failSync`). */
   logGate: Promise<void> = Promise.resolve();
@@ -61,8 +63,19 @@ class Recorder implements DiskIO {
   private rel(file: string): string {
     return path.relative(this.root, file).split(path.sep).join('/').replace(/\.[a-z0-9]{6}\.tmp$/, '.TMP');
   }
+  /**
+   * Test hook run before each append: return how many bytes to write (a short write), throw
+   * code 'ENOSPC' for a failed write, or null to append normally.
+   */
+  appendFault: ((data: Buffer, offset: number) => number | 'ENOSPC' | null) | null = null;
   async append(handle: FileHandle, data: Buffer, offset: number): Promise<number> {
-    const rec = JSON.parse(data.toString('utf8', offset).trim());
+    if (this.appendFault) {
+      const r = this.appendFault(data, offset);
+      if (r === 'ENOSPC') throw Object.assign(new Error('ENOSPC: injected fault, append'), { code: 'ENOSPC' });
+      if (r !== null) return (await handle.write(data, offset, r)).bytesWritten;
+    }
+    // A record appended after a torn tail is preceded by the store's TORN_BREAK ("#\n").
+    const rec = JSON.parse(data.toString('utf8', offset).replace(/^#\n/, '').trim());
     const gate = rec.t === 'put' ? this.appendGates.get(rec.a.name) : undefined;
     if (gate) {
       this.note(`appending ${rec.a.name}`);
@@ -82,7 +95,9 @@ class Recorder implements DiskIO {
     return NODE_IO.truncate(handle, size);
   }
   write(file: string, data: string | Buffer): Promise<void> {
-    this.note(`write ${this.rel(file)}`);
+    const rel = this.rel(file);
+    this.note(`write ${rel}`);
+    if (this.failWrites.has(rel)) return Promise.reject(Object.assign(new Error('ENOSPC: injected fault, write'), { code: 'ENOSPC' }));
     return NODE_IO.write(file, data);
   }
   async sync(handle: FileHandle): Promise<void> {
@@ -101,6 +116,30 @@ class Recorder implements DiskIO {
     if (this.failPaths.has(rel)) throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' });
     await NODE_IO.syncPath!(file);
     if (gate) this.note(`synced ${rel}`, this.timeline);
+  }
+  /**
+   * A delayed write error on a handle's close (after the handle really closed), as NFS and
+   * similar filesystems report it; null for none. `flags` is the handle's open flags.
+   */
+  closeFault: (flags: string, n: number) => NodeJS.ErrnoException | null = () => null;
+  private readonly closes = new Map<string, number>();
+  async open(file: string, flags: string, mode?: number): Promise<FileHandle> {
+    const handle = await open(file, flags, mode);
+    return new Proxy(handle, {
+      get: (target, prop, receiver) => {
+        if (prop === 'close') {
+          return async (): Promise<void> => {
+            await target.close();
+            const n = (this.closes.get(flags) ?? 0) + 1;
+            this.closes.set(flags, n);
+            const err = this.closeFault(flags, n);
+            if (err) throw err;
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    }) as FileHandle;
   }
 }
 
@@ -470,6 +509,172 @@ test('fsync on: when the cut-back after a failed flush fails, memory still holds
       console.error = error;
       await rm(dir, { recursive: true, force: true });
     }
+  }
+});
+
+test('fsync on: overlapping log cuts are all skipped on replay, so a failed write behind an earlier cut never comes back (round 40)', async () => {
+  // Found by test/store-faults.test.ts (seed 5, fsync on): "space … seq 1 before restart, 2
+  // after". A publish's record landed whole but its close failed (delayed ENOSPC → 507
+  // disk_full) and the cut-back failed too, leaving the record in the log and a cut from the
+  // last durable byte (P) to the end of that record (Q) in log.cut.json. An ack appended after
+  // it, behind a TORN_BREAK, and its flush failed (503 storage_failed); the cut-back failed
+  // again (ftruncate and the rewrite), so the sidecar got a second cut from the same P to the
+  // end of the ack (R), covering the first cut. Replay took the first cut and skipped the
+  // wider one as "overlapping", leaving [Q, R) — the ack — to be replayed: a write reported
+  // 503 was applied after the restart. The union of every matching cut is now removed.
+  const dir = await tempDir('cuts-overlap');
+  const { error } = console;
+  console.error = () => {};
+  try {
+    const io = new Recorder(dir);
+    const store = new Store(dir, undefined, io, { fsync: true });
+    await store.init();
+    const space = (await store.createSpace('s')).space.id;
+    const a = await store.put(space, { name: 'a.md', data: Buffer.from('# a\n') }, alice);
+    const log = path.join(dir, 'spaces', space, 'log.jsonl');
+    const cutFile = path.join(dir, 'spaces', space, 'log.cut.json');
+    const p = (await readFile(log)).length;
+    assert.equal(store.seq(space), 1);
+
+    // A record written whole whose close fails, with its cut-back failing too: it stays in the
+    // log, named by the sidecar, and is not applied in memory.
+    let failAppendClose = false;
+    io.closeFault = (flags) => {
+      if (flags !== 'a' || !failAppendClose) return null;
+      failAppendClose = false;
+      return Object.assign(new Error('ENOSPC: injected delayed write error'), { code: 'ENOSPC' });
+    };
+    io.failTruncate = true;
+    failAppendClose = true;
+    await assert.rejects(
+      store.put(space, { name: 'b.md', data: Buffer.from('# b\n') }, alice),
+      (err: unknown) => (err as { status?: number; code?: string }).status === 507 && (err as { code?: string }).code === 'disk_full',
+    );
+    assert.equal(store.seq(space), 1);
+    assert.deepEqual(store.list(space).map((x) => x.name), ['a.md']);
+    const q = (await readFile(log)).length;
+    assert.ok(q > p, 'the record whose close failed is still in the log');
+    const first = JSON.parse(await readFile(cutFile, 'utf8')) as { cuts: { from: number; to: number }[] };
+    assert.deepEqual(first.cuts.map((c) => [c.from, c.to]), [[p, q]], 'the sidecar names it');
+
+    // The ack after it lands behind a TORN_BREAK. Its flush fails and the cut-back fails again
+    // (ftruncate and the rewrite), so the sidecar gets a wider cut starting at the same P.
+    io.failSync = true;
+    io.failPaths.add(`spaces/${space}/log.jsonl.TMP`);
+    await assert.rejects(store.ack(space, a.artifact.id, bob), { code: 'storage_failed' });
+    const r = (await readFile(log)).length;
+    assert.ok(r > q + 2, 'the ack landed behind the TORN_BREAK');
+    assert.equal(store.seq(space), 1, 'in memory the ack was not applied');
+    assert.equal(store.get(space, a.artifact.id).acks?.length, 0);
+    const cuts = JSON.parse(await readFile(cutFile, 'utf8')) as { cuts: { from: number; to: number }[] };
+    assert.deepEqual(cuts.cuts.map((c) => [c.from, c.to]), [[p, q], [p, r]], 'an overlapping, wider cut');
+    await store.close();
+
+    // A restart removes both ranges: the ack that answered 503 stays gone and seq is unchanged.
+    const again = new Store(dir, undefined, new Recorder(dir), { fsync: true });
+    await again.init();
+    assert.equal(again.seq(space), 1, 'a restart does not apply the ack that answered 503');
+    assert.deepEqual(again.list(space).map((x) => x.name), ['a.md']);
+    assert.equal(again.get(space, a.artifact.id).acks?.length, 0);
+    assert.equal(existsSync(cutFile), false, 'the startup compaction dropped the cut bytes and the sidecar');
+    await again.put(space, { name: 'c.md', data: Buffer.from('# c\n') }, alice);
+    await again.close();
+
+    const third = new Store(dir);
+    await third.init();
+    assert.deepEqual(third.list(space).map((x) => x.name).sort(), ['a.md', 'c.md']);
+    assert.deepEqual(third.list(space).map((x) => x.seq).sort(), [1, 2]);
+    await third.close();
+  } finally {
+    console.error = error;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a log cut that starts at a TORN_BREAK does not glue the unterminated line to the next record on replay (round 40)', async () => {
+  // Found by test/store-faults.test.ts (seed 5, fsync on, with timing jitter). A publish
+  // short-wrote its record without its newline and was reported failed; the cut-back failed,
+  // so the unterminated line stayed. The next append (an ack) landed behind a TORN_BREAK
+  // ("#\n"), its close failed and its cut-back failed too, so log.cut.json named the range
+  // starting at that TORN_BREAK — mid-line, right after the unterminated record. A publish
+  // after the cut succeeded. On restart, deleting the cut range joined the unterminated line
+  // to that publish's record: both parsed as one broken line, so the acknowledged publish
+  // was silently dropped. Each cut range is now replaced by a line no record parses.
+  const dir = await tempDir('cut-break');
+  const { warn, error } = console;
+  console.warn = () => {};
+  console.error = () => {};
+  try {
+    const io = new Recorder(dir);
+    const store = new Store(dir, undefined, io); // fsync off: the append failures alone write the sidecar
+    await store.init();
+    const space = (await store.createSpace('s')).space.id;
+    const a = await store.put(space, { name: 'a.md', data: Buffer.from('# a\n') }, alice);
+    const log = path.join(dir, 'spaces', space, 'log.jsonl');
+    const cutFile = path.join(dir, 'spaces', space, 'log.cut.json');
+
+    // b.md: a short write lands the record without its trailing newline; the next write fails
+    // ENOSPC and the cut-back fails, so the unterminated line stays and tornTail is set.
+    io.failTruncate = true;
+    io.appendFault = (data, offset) => (offset === 0 ? data.length - 1 : 'ENOSPC');
+    await assert.rejects(
+      store.put(space, { name: 'b.md', data: Buffer.from('# b\n') }, alice),
+      (err: unknown) => (err as { status?: number; code?: string }).status === 507,
+    );
+    io.appendFault = null;
+    const tornEnd = (await readFile(log)).length;
+    assert.equal((await readFile(log))[tornEnd - 1], '}'.charCodeAt(0), 'the failed record stopped before its newline');
+
+    // The ack lands behind a TORN_BREAK; its close fails and its cut-back fails, so the
+    // sidecar names [#\n + the ack record], starting mid-line right after the torn one.
+    let failClose = false;
+    io.closeFault = (flags) => {
+      if (flags !== 'a' || !failClose) return null;
+      failClose = false;
+      return Object.assign(new Error('ENOSPC: injected delayed write error'), { code: 'ENOSPC' });
+    };
+    failClose = true;
+    await assert.rejects(
+      store.ack(space, a.artifact.id, bob),
+      (err: unknown) => (err as { status?: number; code?: string }).status === 507,
+    );
+    const cutEnd = (await readFile(log)).length;
+    const bytes = await readFile(log);
+    assert.equal(bytes.subarray(tornEnd, tornEnd + 2).toString(), '#\n', 'the cut starts at the TORN_BREAK');
+    const cuts = JSON.parse(await readFile(cutFile, 'utf8')) as { cuts: { from: number; to: number }[] };
+    assert.deepEqual(cuts.cuts.map((c) => [c.from, c.to]), [[tornEnd, cutEnd]]);
+
+    await store.close();
+
+    // The next start replays with the cut (covering the ack) and cannot compact, so the cut
+    // and its bytes stay; it sees the log ending in a newline, so the publish that follows
+    // lands right after the cut with no TORN_BREAK of its own.
+    const next = new Recorder(dir);
+    next.failWrites.add(`spaces/${space}/log.jsonl.TMP`);
+    const restarted = new Store(dir, undefined, next);
+    await restarted.init();
+    assert.ok(existsSync(cutFile), 'compaction failed, so the cut sidecar is still needed');
+    assert.equal(restarted.seq(space), 1);
+    const c = await restarted.put(space, { name: 'c.md', data: Buffer.from('# c\n') }, alice);
+    await restarted.close();
+    assert.equal(c.artifact.seq, 2);
+    assert.equal((await readFile(log))[cutEnd], '{'.charCodeAt(0), 'the publish lands directly after the cut');
+
+    const again = new Store(dir);
+    await again.init();
+    assert.deepEqual(
+      again.list(space).map((x) => x.name).sort(),
+      ['a.md', 'c.md'],
+      'the unterminated line neither comes back nor swallows the publish after the cut',
+    );
+    assert.equal(again.seq(space), 2);
+    assert.equal(again.get(space, a.artifact.id).acks?.length, 0, 'the ack that answered 507 was not applied');
+    assert.equal(existsSync(cutFile), false, 'the compaction dropped the cut bytes and the sidecar');
+    await again.close();
+  } finally {
+    console.warn = warn;
+    console.error = error;
+    await rm(dir, { recursive: true, force: true });
   }
 });
 

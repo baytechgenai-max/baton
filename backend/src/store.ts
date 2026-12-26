@@ -91,6 +91,7 @@ export const DURABLE_MARKER = 'durable.json';
  * so a write that was reported as failed never comes back on replay.
  */
 const TORN_BREAK = '#\n';
+const TORN_BREAK_BUFFER = Buffer.from(TORN_BREAK);
 
 /** Bound on {@link Store.view}'s barrier rounds; one round is enough unless the scheduler is hostile. */
 const VIEW_ROUNDS = 4;
@@ -420,17 +421,35 @@ async function readLogCuts(dir: string): Promise<LogCut[]> {
   }
 }
 
-/** The log's text without the cuts whose bytes it still holds; `applied` counts those. */
+/**
+ * The log's text without the cuts whose bytes it still holds; `applied` counts the cuts that
+ * matched. Cuts can overlap: a failed flush's cut starts at the last durable byte, which can
+ * be before a record an earlier failed append left behind and named in a cut of its own. The
+ * bytes removed are therefore the union of every matching range, never just the first cut
+ * that covers each byte (round 40: skipping the wider cut left its tail — a failed record
+ * behind a TORN_BREAK — to be replayed after a restart).
+ *
+ * A cut can also start mid-line: a short-written record that was reported failed stays in
+ * the log without its newline, and the next append's TORN_BREAK is where a failed append's
+ * (or a failed flush's) cut begins. Deleting the range outright would glue that unterminated
+ * line to the next record, and replay would drop both as one unparseable line (round 40: an
+ * acknowledged publish vanished after restart). Each range is therefore replaced by a
+ * {@link TORN_BREAK} — a line no record parses, as the `#` break itself did before.
+ */
 function withoutCuts(log: Buffer, cuts: LogCut[]): { text: string; applied: number } {
   const valid = cuts
     .filter((c) => c.from >= 0 && c.from < c.to && c.to <= log.length && sha256(log.subarray(c.from, c.to)) === c.sha256)
-    .sort((x, y) => x.from - y.from);
+    // Same start: the wider cut first, so its range is taken whole.
+    .sort((x, y) => x.from - y.from || y.to - x.to);
   const parts: Buffer[] = [];
   let at = 0;
   let applied = 0;
   for (const c of valid) {
-    if (c.from < at) continue;
-    parts.push(log.subarray(at, c.from));
+    if (c.to <= at) continue; // already inside a range an earlier cut took out
+    if (c.from > at) parts.push(log.subarray(at, c.from));
+    // The removed range becomes a line no record parses: the bytes before it may be a
+    // short-written record that never got its newline (see the doc comment).
+    parts.push(TORN_BREAK_BUFFER);
     at = c.to;
     applied++;
   }
