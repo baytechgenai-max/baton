@@ -3,6 +3,7 @@ import type { SessionAgent } from './session.js';
 import { listLocal } from './local.js';
 import type { LocalHandoff } from './local.js';
 import { capForMasking, maskSecrets } from './mask.js';
+import { escapeHtml, htmlPage } from './report.js';
 import { readFolderSessions } from './timeline.js';
 import type { HandoffState, TimelineInput } from './timeline.js';
 
@@ -337,4 +338,114 @@ export function renderDigest(report: DigestReport): string {
     if (open.count > open.items.length) out.push(`- ... and ${open.count - open.items.length} more`);
   }
   return out.join('\n');
+}
+
+// ---------------------------------------------------------------------------------------------
+// HTML
+
+export interface DigestHtmlOptions {
+  /** The folder the digest is for, shown (masked) in the title and header. */
+  folder?: string;
+}
+
+const DIGEST_HTML_FOOTER =
+  'Built from this repository\'s local handoffs and this folder\'s sessions. Read-only; secrets and home folders are masked.';
+
+/**
+ * The digest as one self-contained, print-friendly HTML page (inline CSS, no scripts, no external
+ * requests, every text field escaped), using the same shell as `baton report --html`. Every string
+ * comes from the report, which already masked and capped it; `folder` is masked here too.
+ */
+export function renderDigestHtml(report: DigestReport, opts: DigestHtmlOptions = {}): string {
+  const esc = escapeHtml;
+  const { days, handoffs: h, sessions, agents, pickedUp, open } = report;
+  const heading = `Baton digest: last ${plural(days, 'day')}`;
+  const folder = opts.folder ? clean(opts.folder, D.who) : '';
+  const title = folder ? `${heading} — ${folder}` : heading;
+  const period = `${when(report.from)} to ${when(report.to)}`;
+  const quiet = h.total === 0 && sessions.started === 0 && pickedUp === 0;
+  const empty = (text: string): string => `<p class="empty">${esc(text)}</p>`;
+  const section = (name: string, body: string): string => `<section>\n  <h2>${esc(name)}</h2>\n  ${body}\n</section>`;
+
+  const meta = [
+    ...(folder ? [`    <dt>Folder</dt><dd>${esc(folder)}</dd>`] : []),
+    `    <dt>Period</dt><dd>${esc(period)}</dd>`,
+  ];
+  const header = ['<header>', `  <h1>${esc(heading)}</h1>`, '  <dl class="meta">', ...meta, '  </dl>', '</header>'].join('\n');
+
+  const summary = [
+    '<ul>',
+    `      <li>Handoffs published: ${esc(`${h.total} (${h.waiting} waiting, ${h.picked_up} picked up, ${h.sent} sent)`)}</li>`,
+    `      <li>Sessions started: ${esc(String(sessions.started))}</li>`,
+    `      <li>Picked up: ${esc(String(pickedUp))}</li>`,
+    `      <li>Open now: ${esc(`${open.count} waiting`)}</li>`,
+    '    </ul>',
+    ...(quiet ? [empty(`Nothing happened in the last ${plural(days, 'day')}.`)] : []),
+  ].join('\n');
+
+  const publishedBody: string[] = [];
+  if (h.total === 0) publishedBody.push(empty('No handoffs published.'));
+  else {
+    const rows = h.items.slice(0, D.publishedShown).map(
+      (item) =>
+        `      <tr><td>${esc(item.name)} v${esc(String(item.version))}<br><code>${esc(item.id)}</code></td>` +
+        `<td><span class="status">${esc(STATE_TEXT[item.state])}</span></td>` +
+        `<td>${esc(item.from)}</td>` +
+        `<td>${item.to ? esc(item.to) : '—'}</td>` +
+        `<td>${esc(when(item.created_at))}</td></tr>`,
+    );
+    publishedBody.push(
+      '<table>',
+      '      <thead><tr><th>Handoff</th><th>State</th><th>From</th><th>To</th><th>Published</th></tr></thead>',
+      '      <tbody>',
+      ...rows,
+      '      </tbody>',
+      '    </table>',
+    );
+    if (h.total > D.publishedShown) publishedBody.push(empty(`... and ${h.total - D.publishedShown} more`));
+  }
+
+  const agentsBody: string[] = [];
+  if (!agents.length) agentsBody.push(empty('No agents active.'));
+  else {
+    const rows = agents.map(
+      (a) =>
+        `      <tr><td>${esc(a.label)}</td>` +
+        `<td class="num">${esc(String(a.published))}</td>` +
+        `<td class="num">${esc(String(a.picked_up))}</td>` +
+        `<td class="num">${esc(String(a.sessions))}</td>` +
+        `<td>${a.latest ? `${esc(a.latest.name)} v${esc(String(a.latest.version))} (${esc(STATE_TEXT[a.latest.state])}), ${esc(when(a.latest.created_at))}` : 'no handoff published'}</td></tr>`,
+    );
+    agentsBody.push(
+      '<table>',
+      '      <thead><tr><th>Agent</th><th class="num">Published</th><th class="num">Picked up</th><th class="num">Sessions started</th><th>Latest handoff</th></tr></thead>',
+      '      <tbody>',
+      ...rows,
+      '      </tbody>',
+      '    </table>',
+    );
+  }
+
+  const openBody: string[] = [];
+  if (open.count === 0) openBody.push(empty('No handoffs waiting.'));
+  else {
+    const items = open.items.map(
+      (o) =>
+        `${esc(o.name)} v${esc(String(o.version))} — from ${esc(o.from)}${o.to ? ` to ${esc(o.to)}` : ''} — ${esc(when(o.created_at))} (<code>${esc(o.id)}</code>)`,
+    );
+    if (open.count > open.items.length) items.push(`... and ${open.count - open.items.length} more`);
+    openBody.push(`<ul>\n${items.map((i) => `      <li>${i}</li>`).join('\n')}\n    </ul>`);
+  }
+
+  const content = [
+    header,
+    section('Summary', summary),
+    section('Handoffs published', publishedBody.join('\n  ')),
+    section('Agents active', agentsBody.join('\n  ')),
+    section('Open now', openBody.join('\n  ')),
+    '<footer>',
+    `  <p>${esc(DIGEST_HTML_FOOTER)}</p>`,
+    '</footer>',
+  ].join('\n');
+  return htmlPage(title, content);
 }

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { importBundle, makeBundle } from '../src/bundle.js';
-import { DIGEST_DEFAULT_DAYS, DIGEST_LIMITS, buildDigest, renderDigest } from '../src/digest.js';
+import { DIGEST_DEFAULT_DAYS, DIGEST_LIMITS, buildDigest, renderDigest, renderDigestHtml } from '../src/digest.js';
 import type { DigestReport } from '../src/digest.js';
 import { localDir } from '../src/local.js';
 import type { LocalHandoff } from '../src/local.js';
@@ -28,6 +28,11 @@ const SECRET = 'ghp_LEAKLEAKLEAKLEAKLEAKLEAK1234';
 
 function noLeaks(text: string): void {
   for (const leak of LEAKS) assert.ok(!text.includes(leak), `"${leak}" leaked into:\n${text}`);
+}
+
+/** Compare two CLI outputs without the window's UTC minute, which can tick between two runs. */
+function withoutWindow(text: string): string {
+  return text.replace(/\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/g, '<time>');
 }
 
 const ago = (days: number, from = NOW): string => new Date(from - days * DAY).toISOString();
@@ -314,6 +319,132 @@ test('buildDigest handles a handoff without a to and an unknown agent id', () =>
 });
 
 // ---------------------------------------------------------------------------------------------
+// HTML
+
+const HTML_BANNED = ['<script', '<link', '<img', '<iframe', '<object', '<embed', ' src=', ' href=', '@import', 'url(', 'http://', 'https://', '//cdn', 'javascript:'];
+
+function assertSelfContainedHtml(html: string): void {
+  assert.ok(html.startsWith('<!doctype html>\n<html lang="en">'));
+  assert.ok(html.includes('<meta charset="utf-8">'));
+  assert.ok(html.includes('<style>'));
+  assert.ok(html.includes('@media print'));
+  assert.ok(html.includes('break-inside: avoid'));
+  for (const banned of HTML_BANNED) assert.ok(!html.includes(banned), `the HTML must not contain ${banned}`);
+  assert.ok(!/https?:\/\//i.test(html));
+}
+
+test('renderDigestHtml is one self-contained print-friendly page with the counts, agents, handoffs and open now', () => {
+  const report = buildDigest(fixtureInputs(), fixtureHandoffs(), { now: NOW });
+  const html = renderDigestHtml(report, { folder: 'app' });
+
+  assertSelfContainedHtml(html);
+  // Title and header: folder and period.
+  assert.match(html, /<title>Baton digest: last 7 days — app<\/title>/);
+  assert.match(html, /<h1>Baton digest: last 7 days<\/h1>/);
+  assert.match(html, /<dt>Folder<\/dt><dd>app<\/dd>/);
+  assert.match(html, /<dt>Period<\/dt><dd>2026-12-17 12:00 UTC to 2026-12-24 12:00 UTC<\/dd>/);
+  // Totals and handoffs by state.
+  assert.ok(html.includes('<li>Handoffs published: 3 (1 waiting, 1 picked up, 1 sent)</li>'));
+  assert.ok(html.includes('<li>Sessions started: 2</li>'));
+  assert.ok(html.includes('<li>Picked up: 1</li>'));
+  assert.ok(html.includes('<li>Open now: 2 waiting</li>'));
+  // Handoffs published, newest first, with state and sender.
+  for (const name of ['handoff/for-bob', 'handoff/for-carol', 'handoff/for-dave']) assert.ok(html.includes(name), name);
+  assert.ok(html.includes(`<code>${H1}</code></td><td><span class="status">waiting</span></td><td>alice/claude-code@a1</td><td>codex</td>`));
+  assert.ok(html.includes(`<span class="status">picked up</span>`));
+  assert.ok(html.includes(`<span class="status">sent</span>`));
+  // Agents table.
+  assert.ok(html.includes('<th>Agent</th><th class="num">Published</th><th class="num">Picked up</th><th class="num">Sessions started</th><th>Latest handoff</th>'));
+  assert.ok(html.includes('<tr><td>Claude Code</td><td class="num">2</td><td class="num">0</td><td class="num">1</td><td>handoff/for-bob v1 (waiting), 2026-12-23 12:00 UTC</td></tr>'));
+  assert.ok(html.includes('<tr><td>Codex</td><td class="num">1</td><td class="num">1</td><td class="num">1</td><td>handoff/for-dave v1 (sent), 2026-12-21 12:00 UTC</td></tr>'));
+  // Open now list (any age, newest first).
+  assert.ok(html.includes('<li>handoff/for-bob v1 — from alice/claude-code@a1 to codex — 2026-12-23 12:00 UTC (<code>'));
+  assert.ok(html.includes('<li>handoff/old-waiting v1 — from alice/claude-code@a1 — 2026-12-14 12:00 UTC (<code>'));
+  // Out-of-window and future handoffs are not on the page.
+  assert.ok(!html.includes(H5) && !html.includes(H6));
+  assert.ok(!html.includes('old-pickup') && !html.includes('from-the-future'));
+
+  // Without a folder the title and header have none.
+  const bare = renderDigestHtml(report);
+  assert.match(bare, /<title>Baton digest: last 7 days<\/title>/);
+  assert.ok(!bare.includes('<dt>Folder</dt>'));
+  noLeaks(html);
+  noLeaks(JSON.stringify(report));
+});
+
+test('renderDigestHtml escapes markup in handoff names, agents and senders; no raw script or external URL', () => {
+  const hostile = handoff('lh_m1a2b60_00f060', ago(1), {
+    name: `handoff/<script>alert("x")</script> & <img src=x onerror=alert(1)>`,
+    from: { user: 'alice', agent: 'claude-code', machine: '<b>m</b>' },
+    to: `bob'"><script>`,
+  });
+  const report = buildDigest([], [hostile], { now: NOW, days: 1 });
+  const html = renderDigestHtml(report, { folder: 'a<script>folder' });
+
+  // The escaped name itself contains " src=" text, so only the template-level bans are checked here.
+  assert.ok(html.startsWith('<!doctype html>\n<html lang="en">'));
+  assert.ok(html.includes('<style>') && html.includes('@media print'));
+  for (const banned of HTML_BANNED.filter((b) => b !== ' src=')) {
+    assert.ok(!html.includes(banned), `the HTML must not contain ${banned}`);
+  }
+  assert.ok(!/https?:\/\//i.test(html));
+  assert.ok(!html.includes('<script'), 'no raw <script tag');
+  assert.ok(!html.includes('<img'), 'no raw <img tag');
+  assert.ok(!html.includes('<b>m</b>'), 'no raw markup from a machine name');
+  assert.ok(html.includes('handoff/&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &lt;img src=x onerror=alert(1)&gt; v1'), 'the handoff name is escaped');
+  assert.ok(html.includes('alice/claude-code@&lt;b&gt;m&lt;/b&gt;'), 'the sender is escaped');
+  assert.ok(html.includes('bob&#39;&quot;&gt;&lt;script&gt;'), 'the addressee is escaped');
+  assert.ok(html.includes('<dt>Folder</dt><dd>a&lt;script&gt;folder</dd>'), 'the folder is escaped');
+  assert.ok(html.includes('<title>Baton digest: last 1 day — a&lt;script&gt;folder</title>'));
+});
+
+test('renderDigestHtml masks secrets and home folders, and caps the lists it prints', () => {
+  const masked = handoff('lh_m1a2b20_00b020', ago(1), {
+    name: `handoff/for-bob ${SECRET} /Users/me/notes.txt`,
+    from: { user: 'alice', agent: 'claude-code', machine: '/Users/me/laptop' },
+    to: `/Users/me/for-bob`,
+  });
+  const html = renderDigestHtml(buildDigest([], [masked], { now: NOW }), { folder: '/Users/me/app' });
+  assert.ok(!html.includes(SECRET), 'secret leaked');
+  assert.ok(!html.includes('/Users/me'), 'home path leaked');
+  assert.ok(html.includes('handoff/for-bob gh_*** ~/notes.txt'), 'secret masked as the text digest masks it');
+  assert.ok(html.includes('alice/claude-code@~/laptop'));
+  assert.ok(html.includes('<dt>Folder</dt><dd>~/app</dd>'), 'the folder home path is shown as ~');
+
+  // More than 20 published: the page lists the newest 20 and counts the rest.
+  const many = Array.from({ length: 22 }, (_, i) => handoff(`lh_m1a2b3${String(i).padStart(2, '0')}_00c0${String(i).padStart(2, '0')}`, ago(0.1 + i * 0.1)));
+  const long = renderDigestHtml(buildDigest([], many, { now: NOW }));
+  assert.ok(long.includes('<p class="empty">... and 2 more</p>'));
+  assert.equal(long.split('<tr><td>handoff/').length - 1, 20, '20 rows in the published table');
+
+  // More than 5 waiting: "Open now" lists the newest 5 and counts the rest.
+  const waiting = Array.from({ length: 7 }, (_, i) => handoff(`lh_m1a2b4${String(i).padStart(2, '0')}_00d0${String(i).padStart(2, '0')}`, ago(0.2 + i * 0.2)));
+  const open = renderDigestHtml(buildDigest([], waiting, { now: NOW }));
+  const openSection = open.split('<h2>Open now</h2>')[1]!;
+  assert.equal(openSection.split('<li>').length - 1, 6, '5 items + ... and 2 more');
+  assert.ok(openSection.includes('<li>... and 2 more</li>'));
+});
+
+test('renderDigestHtml shows an empty period and empty sections with zeros', () => {
+  const quiet = renderDigestHtml(buildDigest([], [], { now: NOW, days: 3 }), { folder: 'elsewhere' });
+  assertSelfContainedHtml(quiet);
+  assert.ok(quiet.includes('<li>Handoffs published: 0 (0 waiting, 0 picked up, 0 sent)</li>'));
+  assert.ok(quiet.includes('<li>Sessions started: 0</li>'));
+  assert.ok(quiet.includes('<li>Picked up: 0</li>'));
+  assert.ok(quiet.includes('<li>Open now: 0 waiting</li>'));
+  assert.ok(quiet.includes('<p class="empty">Nothing happened in the last 3 days.</p>'));
+  assert.ok(quiet.includes('<p class="empty">No handoffs published.</p>'));
+  assert.ok(quiet.includes('<p class="empty">No agents active.</p>'));
+  assert.ok(quiet.includes('<p class="empty">No handoffs waiting.</p>'));
+
+  // An old waiting handoff still shows under Open now, even in a quiet period.
+  const old = buildDigest([], [handoff(H4, ago(10), { name: 'handoff/old-waiting' })], { now: NOW });
+  const oldHtml = renderDigestHtml(old);
+  assert.ok(oldHtml.includes('Nothing happened in the last 7 days.'));
+  assert.ok(oldHtml.includes('<li>handoff/old-waiting v1 — from alice/claude-code@a1 — 2026-12-14 12:00 UTC (<code>'));
+});
+
+// ---------------------------------------------------------------------------------------------
 // The CLI
 
 let dir = '';
@@ -489,13 +620,13 @@ test('CLI: digest --md FILE writes the same text as stdout, and --days narrows t
   const md = path.join(dir, 'out', 'digest.md');
   const r = await baton(['digest', '--md', md]);
   assert.equal(r.code, 0, r.stderr);
-  assert.equal(await readFile(md, 'utf8'), r.stdout);
+  assert.equal(withoutWindow(await readFile(md, 'utf8')), withoutWindow(r.stdout));
 
   // With --json the file still holds the Markdown text and stdout is the JSON report.
   const md2 = path.join(dir, 'out', 'digest2.md');
   const rj = await baton(['digest', '--md', md2, '--json']);
   assert.equal(rj.code, 0, rj.stderr);
-  assert.equal(await readFile(md2, 'utf8'), r.stdout);
+  assert.equal(withoutWindow(await readFile(md2, 'utf8')), withoutWindow(r.stdout));
   assert.equal((JSON.parse(rj.stdout) as DigestReport).handoffs.total, 3);
 
   // --days 2: H1 and H2 are in the window, H3 (3 days) is out.
@@ -524,7 +655,7 @@ test('CLI: digest --md FILE writes the same text as stdout, and --days narrows t
   // --repo points at this folder from elsewhere.
   const elsewhere = await baton(['digest', '--repo', repo], other);
   assert.equal(elsewhere.code, 0, elsewhere.stderr);
-  assert.equal(elsewhere.stdout, r.stdout);
+  assert.equal(withoutWindow(elsewhere.stdout), withoutWindow(r.stdout));
 });
 
 test('CLI: an empty period prints one sentence (exit 0), in text, JSON and --md; bad flags are refused', async () => {
@@ -581,7 +712,7 @@ test('CLI: digest masks secrets and home folders in text, JSON and the Markdown 
   const written = await baton(['digest', '--md', md], maskRepo);
   assert.equal(written.code, 0, written.stderr);
   const fileText = await readFile(md, 'utf8');
-  assert.equal(fileText, r.stdout);
+  assert.equal(withoutWindow(fileText), withoutWindow(r.stdout));
   for (const out of [r.stdout, json.stdout, fileText]) {
     assert.ok(!out.includes(SECRET), `secret leaked into:\n${out}`);
     assert.ok(!out.includes('/Users/me'), `home path leaked into:\n${out}`);
@@ -591,9 +722,81 @@ test('CLI: digest masks secrets and home folders in text, JSON and the Markdown 
   }
 });
 
+test('CLI: --html FILE writes the digest as one self-contained page; with --json, stdout is still JSON', async () => {
+  const htmlFile = path.join(dir, 'out', 'digest.html');
+  const r = await baton(['digest', '--html', htmlFile]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stderr, '');
+  // The page is written to the file; stdout is still the text digest.
+  const html = await readFile(htmlFile, 'utf8');
+  assertSelfContainedHtml(html);
+  assert.match(html, /<title>Baton digest: last 7 days — app<\/title>/);
+  assert.ok(html.includes('<li>Handoffs published: 3 (1 waiting, 1 picked up, 1 sent)</li>'));
+  assert.ok(html.includes('<li>Sessions started: 2</li>'));
+  assert.ok(html.includes('<li>Picked up: 1</li>'));
+  assert.ok(html.includes('<li>Open now: 2 waiting</li>'));
+  assert.ok(html.includes('Claude Code'));
+  assert.ok(html.includes('Codex'));
+  assert.ok(html.includes('handoff/for-bob'));
+  assert.ok(html.includes('handoff/for-carol'));
+  assert.ok(html.includes('handoff/for-dave'));
+  assert.ok(html.includes('handoff/old-waiting'));
+  assert.ok(!html.includes('old-pickup') && !html.includes(H5));
+  assert.equal(r.stdout.split('\n')[0], '# Baton digest: last 7 days');
+
+  // With --json, stdout is the JSON report and the file still gets the HTML page.
+  const html2 = path.join(dir, 'out', 'digest2.html');
+  const rj = await baton(['digest', '--html', html2, '--json']);
+  assert.equal(rj.code, 0, rj.stderr);
+  const parsed = JSON.parse(rj.stdout) as DigestReport;
+  assert.equal(parsed.handoffs.total, 3);
+  assert.equal(withoutWindow(await readFile(html2, 'utf8')), withoutWindow(html));
+
+  // --days narrows the window in the page too; --repo points at the folder from elsewhere.
+  const htmlDays = path.join(dir, 'out', 'days2.html');
+  const d2 = await baton(['digest', '--days', '2', '--html', htmlDays]);
+  assert.equal(d2.code, 0, d2.stderr);
+  const dayHtml = await readFile(htmlDays, 'utf8');
+  assert.ok(dayHtml.includes('<li>Handoffs published: 2 (1 waiting, 1 picked up, 0 sent)</li>'));
+  assert.ok(dayHtml.includes('<title>Baton digest: last 2 days — app</title>'));
+
+  const elsewhereHtml = path.join(dir, 'out', 'elsewhere.html');
+  const elsewhere = await baton(['digest', '--repo', repo, '--html', elsewhereHtml], other);
+  assert.equal(elsewhere.code, 0, elsewhere.stderr);
+  const fromElsewhere = await readFile(elsewhereHtml, 'utf8');
+  assert.match(fromElsewhere, /<title>Baton digest: last 7 days — app<\/title>/);
+  assert.ok(fromElsewhere.includes('<li>Handoffs published: 3 (1 waiting, 1 picked up, 1 sent)</li>'));
+  assert.ok(fromElsewhere.includes('handoff/for-bob'));
+
+  // An empty period still writes a page, with zeros and the one-sentence note.
+  const emptyHtml = path.join(dir, 'out', 'empty.html');
+  const empty = await baton(['digest', '--repo', other, '--html', emptyHtml], other);
+  assert.equal(empty.code, 0, empty.stderr);
+  assert.equal(empty.stdout, 'Nothing happened in the last 7 days.\n');
+  const quiet = await readFile(emptyHtml, 'utf8');
+  assertSelfContainedHtml(quiet);
+  assert.match(quiet, /<title>Baton digest: last 7 days — elsewhere<\/title>/);
+  assert.ok(quiet.includes('Nothing happened in the last 7 days.'));
+  assert.ok(quiet.includes('<li>Handoffs published: 0 (0 waiting, 0 picked up, 0 sent)</li>'));
+});
+
+test('CLI: digest --html masks secrets and home folders in the page', async () => {
+  const htmlFile = path.join(dir, 'out', 'masked.html');
+  const written = await baton(['digest', '--html', htmlFile], maskRepo);
+  assert.equal(written.code, 0, written.stderr);
+  const html = await readFile(htmlFile, 'utf8');
+  assertSelfContainedHtml(html);
+  assert.ok(!html.includes(SECRET), `secret leaked into:\n${html}`);
+  assert.ok(!html.includes('/Users/me'), `home path leaked into:\n${html}`);
+  assert.ok(html.includes('gh_***'));
+  assert.ok(html.includes('~/notes.txt'));
+  assert.ok(html.includes('alice/claude-code@~/laptop'));
+});
+
 test('CLI: --help lists digest and its flags', async () => {
   const help = await baton(['--help'], other);
   assert.equal(help.code, 0, help.stderr);
   assert.match(help.stdout, /^  digest\s+a digest of what happened in this folder over the last N days/m);
-  assert.ok(help.stdout.includes('[--days N] [--space S] [--repo DIR] [--json] [--md FILE]'));
+  assert.ok(help.stdout.includes('[--days N] [--space S] [--repo DIR] [--json] [--md FILE] [--html FILE]'));
+  assert.ok(help.stdout.includes('--html FILE writes one self-contained print-friendly HTML'));
 });

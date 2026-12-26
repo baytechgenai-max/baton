@@ -23,13 +23,13 @@ export { TIMELINE_LIMITS, buildTimeline, readFolderSessions, readRepoMarks, rend
 export type { HandoffState, TimelineBundleMark, TimelineEntry, TimelineHandoff, TimelineHandoffMark, TimelineInput, TimelineOptions } from './timeline.js';
 export { buildStats, formatDuration, renderStats } from './stats.js';
 export type { AgentStats, FolderStats, StatsInput, StatsOptions, StatsTotals } from './stats.js';
-export { DIGEST_DEFAULT_DAYS, DIGEST_DAY_MS, DIGEST_LIMITS, buildDigest, renderDigest, runDigest } from './digest.js';
-export type { DigestAgent, DigestHandoff, DigestLatest, DigestOpenItem, DigestOptions, DigestReport } from './digest.js';
+export { DIGEST_DEFAULT_DAYS, DIGEST_DAY_MS, DIGEST_LIMITS, buildDigest, renderDigest, renderDigestHtml, runDigest } from './digest.js';
+export type { DigestAgent, DigestHandoff, DigestHtmlOptions, DigestLatest, DigestOpenItem, DigestOptions, DigestReport } from './digest.js';
 export { BOARD_DAY_MS, BOARD_DEFAULT_WIDTH, BOARD_LIMITS, BOARD_STATES, buildBoard, renderBoard, runBoard, shortBoardId } from './board.js';
 export type { BoardCard, BoardColumn, BoardOptions, BoardReport, RenderBoardOptions } from './board.js';
 export { STATUS_LIMITS, buildStatus, countExportedBundles, hasBatonConfig, hubStatus, localStatus, newestSession, renderStatus } from './status.js';
 export type { ConfigFlags, HubStatus, LocalStatus, RenderStatusOptions, StatusHub, StatusInbox, StatusInboxItem, StatusParts, StatusReport, StatusSession, StatusWhoami } from './status.js';
-export { buildReport, escapeHtml, renderReportHtml, renderReportMarkdown } from './report.js';
+export { buildReport, escapeHtml, htmlPage, renderReportHtml, renderReportMarkdown } from './report.js';
 export type { ReportCounts, SessionReport } from './report.js';
 export { VERIFY_LIMITS, renderVerify, verifyBundleFile, verifyBundleText } from './verify.js';
 export type { VerifyResult, VerifySummary } from './verify.js';

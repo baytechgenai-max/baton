@@ -216,19 +216,49 @@ blockquote { margin: 0.5rem 0 1rem; padding: 0.35rem 0 0.35rem 0.9rem; border-le
 code { font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: #f2f2f2; padding: 0.05em 0.3em; border-radius: 3px; overflow-wrap: anywhere; }
 .status { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .empty { color: #5a5a5a; font-style: italic; }
+table { width: 100%; border-collapse: collapse; margin: 0.35rem 0 0.85rem; font-size: 0.92rem; }
+th, td { text-align: left; vertical-align: top; padding: 0.3rem 0.5rem; border-bottom: 1px solid #e2e2e2; overflow-wrap: anywhere; }
+th { font-weight: 600; border-bottom: 2px solid #bdbdbd; }
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 footer { margin-top: 2rem; padding-top: 0.75rem; border-top: 1px solid #d4d4d4; color: #5a5a5a; font-size: 0.85rem; }
 @media print {
   body { padding: 0; font-size: 11pt; }
   main { max-width: none; }
   h2, h3 { break-after: avoid; }
-  li, blockquote { break-inside: avoid; }
+  li, blockquote, tr { break-inside: avoid; }
   code { background: none; padding: 0; }
+  table { font-size: 10pt; }
   footer { break-inside: avoid; }
 }
 `.trim();
 
 function htmlList(items: string[]): string {
   return `<ul>\n${items.map((i) => `      <li>${i}</li>`).join('\n')}\n    </ul>`;
+}
+
+/**
+ * Wrap page content in Baton's shared HTML shell: doctype, head with inline CSS, main. One
+ * self-contained, print-friendly file with no scripts and no external requests. The title is
+ * escaped here; the caller escapes its content.
+ */
+export function htmlPage(title: string, content: string): string {
+  return [
+    '<!doctype html>',
+    '<html lang="en">',
+    '<head>',
+    '<meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    `<title>${escapeHtml(title)}</title>`,
+    `<style>\n${HTML_STYLE}\n</style>`,
+    '</head>',
+    '<body>',
+    '<main>',
+    content,
+    '</main>',
+    '</body>',
+    '</html>',
+    '',
+  ].join('\n');
 }
 
 /** One self-contained HTML file: inline CSS, no scripts, no external requests, escaped text, print-friendly. */
@@ -281,17 +311,7 @@ export function renderReportHtml(r: SessionReport): string {
   }
   if (!nextBody.length) nextBody.push(empty('None recorded.'));
 
-  return [
-    '<!doctype html>',
-    '<html lang="en">',
-    '<head>',
-    '<meta charset="utf-8">',
-    '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    `<title>${esc(r.title)}</title>`,
-    `<style>\n${HTML_STYLE}\n</style>`,
-    '</head>',
-    '<body>',
-    '<main>',
+  const content = [
     '<header>',
     `  <h1>${esc(r.title)}</h1>`,
     '  <dl class="meta">',
@@ -309,9 +329,6 @@ export function renderReportHtml(r: SessionReport): string {
     '<footer>',
     `  <p>${esc(FOOTER)}${r.truncated ? ' Shortened to fit.' : ''}</p>`,
     '</footer>',
-    '</main>',
-    '</body>',
-    '</html>',
-    '',
   ].join('\n');
+  return htmlPage(r.title, content);
 }

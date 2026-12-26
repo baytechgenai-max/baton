@@ -18,7 +18,7 @@ import { renderSearch, searchAgent, searchSessions } from './search.js';
 import type { SearchSession } from './search.js';
 import { buildTimeline, readFolderSessions, renderTimeline } from './timeline.js';
 import { buildStats, renderStats } from './stats.js';
-import { DIGEST_DEFAULT_DAYS, renderDigest, runDigest } from './digest.js';
+import { DIGEST_DEFAULT_DAYS, renderDigest, renderDigestHtml, runDigest } from './digest.js';
 import { STATUS_LIMITS, buildStatus, hasBatonConfig, hubStatus, localStatus, renderStatus } from './status.js';
 import type { StatusInbox } from './status.js';
 import { buildReport, renderReportHtml, renderReportMarkdown } from './report.js';
@@ -280,7 +280,9 @@ const HELP = [
   '                         agents active (handoffs each published or picked up, sessions started, its',
   '                         most recent handoff), the picked up count and the handoffs still waiting;',
   '                         read-only, masked as in the brief; --md FILE writes the same text as a',
-  '                         Markdown file  [--days N] [--space S] [--repo DIR] [--json] [--md FILE]',
+  '                         Markdown file; --html FILE writes one self-contained print-friendly HTML',
+  '                         page (inline CSS, no scripts, no external requests, escaped text)',
+  '                         [--days N] [--space S] [--repo DIR] [--json] [--md FILE] [--html FILE]',
   '                         [--json: { days, from, to, handoffs, sessions, agents, pickedUp, open }]',
   '  board                  the handoffs in this repository\'s local store (.git/baton/handoffs) as a',
   '                         board by state: waiting, picked up, sent, newest first in each column; each',
@@ -1582,7 +1584,7 @@ async function main(): Promise<void> {
     case 'digest': {
       // What happened in this folder over the last N days (default 7), read from the same local
       // store and sessions `baton timeline` and `baton stats` read. Read-only; --md FILE writes the
-      // same text as a Markdown file.
+      // same text as a Markdown file and --html FILE writes one self-contained HTML page.
       const repo = path.resolve(values.repo ?? '.');
       const days = daysFlag() ?? DIGEST_DEFAULT_DAYS;
       const report = await runDigest(repo, { days, space: values.space });
@@ -1591,6 +1593,11 @@ async function main(): Promise<void> {
         const file = path.resolve(values.md);
         await mkdir(path.dirname(file), { recursive: true });
         await writeFile(file, `${text}\n`);
+      }
+      if (values.html !== undefined) {
+        const file = path.resolve(values.html);
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, renderDigestHtml(report, { folder: path.basename(repo) }));
       }
       show(report, text);
       return;
