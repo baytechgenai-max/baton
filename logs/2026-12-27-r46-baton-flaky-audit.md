@@ -12,17 +12,33 @@ Date: 2026-12-27. Branch `r46/flaky-audit` (worktree `.claude/worktrees/r46-bato
   e2e scripts under `frontend/e2e` and `infra/two-machine` were read for the same patterns.
 - The round-4 policy (`logs/2026-12-19-r4-flaky.md`: elapsed time is a hang guard or a lower bound, never a
   speed budget) was used as the yardstick; that log's `code/test/errors.test.ts` note ("under load the 300 ms
-  deadline fired before the request reached the silent server") is the same failure shape as the first two
-  hazards below.
+  deadline fired before the request reached the silent server") is the same failure shape as the server
+  deadlines below.
 - Source date handling was read where tests compare days or formatted times: `code/src/todo.ts`
   (`ageDays` floor), `code/src/board.ts`, `code/src/gc.ts`, `code/src/digest.ts`, `code/src/space-stats.ts`,
   `code/src/aider-session.ts` (local-time header parsed with `new Date(y, mo-1, ...)`, matched by the test's
   local constructor), `code/src/connect.ts` (`stamp`, local time, matched by `new Date(2026, 11, 21, 3, 4, 5)`),
   `frontend/src/render.ts` (`timeAgo`; the date fallback is only asserted not to end in "ago").
+- Time zones: the whole suite was run under `TZ=Pacific/Kiritimati` (UTC+14). Backend 133/133 and frontend
+  92/92 passed; code was **903 pass, 1 fail** — the one failure is the real timezone bug below. After the fix
+  the affected test passes under `UTC`, `Pacific/Kiritimati`, `Pacific/Auckland`, `Pacific/Honolulu` and
+  `America/Los_Angeles`.
 
-## Hazards found and fixed
+## Real bug found and fixed: the Aider brief's UTC start assumed a UTC machine
 
-### Wall-clock ceilings on loaded / slow runners
+`code/test/session-handoff.test.ts:691` (now 691-696) asserted the Aider brief's session span with a literal
+date: `/Brief from your Aider session 20261220 \(2026-12-20 \d\d:\d\d to [^)]+ UTC\), for codex:/`. The Aider
+chat-history header `# aider chat started at 2026-12-20 10:00:00` is local time with no zone and is read as
+this machine's local time (`code/src/aider-session.ts:87`), while the brief prints UTC
+(`code/src/brief.ts:255-260`). On a UTC machine 10:00 local is `2026-12-20 10:00`; at UTC+11 and east it is the
+previous UTC day. Reproduced: `TZ=Pacific/Kiritimati npm test -w code` failed this test with input
+`Brief from your Aider session 20261220 (2026-12-19 20:00 to 2026-12-27 07:32 UTC), for codex:`. The test now
+computes the expected UTC start from `new Date(2026, 11, 20, 10, 0, 0).toISOString()` (the same local reading
+the parser uses) and matches the rest as before. The Aider session id (`20261220-100000`) is the header text and
+does not change. Verified in five time zones (above).
+
+
+## Hazards found and fixed: wall-clock ceilings on loaded / slow runners
 
 All of these were upper bounds on how long an operation may take, on a machine that may give the process no CPU
 for a second or more. Lower bounds that prove a timeout was waited out were kept.
@@ -42,7 +58,6 @@ for a second or more. Lower bounds that prove a timeout was waited out were kept
   `elapsed < 10000`; multi-spawn CLI tests elsewhere in this repo use 30 s hang guards. Ceiling now 30 s.
 
 ### Short server deadlines raced by the client's own write
-
 `backend/test/connections.test.ts:71-91` set the hub's `headersMs` / `requestMs` to 200–600 ms. The client
 has to connect and deliver its request headers inside `headersMs`; if the test process is descheduled for
 that long (a loaded runner), the hub times out an *intended* request first:
@@ -101,17 +116,29 @@ backend test time (verified: the three tests took 2.56 s, 3.02 s, 3.01 s).
 
 ## Gates (cache copy `~/.cache/vibe-r13/r46-baton-flaky-audit`, Node 24.22.0, `nice -n 19`)
 
-The build ran in the cache copy (the worktree has no node_modules; same as rounds 44/45). Load average rose
-from 82 to 186 during the gates; the 1-minute load was under 100 at the start of each gate.
+The build ran in the cache copy (the worktree has no node_modules; same as rounds 44/45). The 1-minute load
+was 82–99 at the start of each gate (it rose to 138 mid-run on one, below).
 
-- `npm run build`: exit 0 (`frontend/dist/index.html -> backend/dist/ui/index.html` 61,976 bytes;
-  `frontend/dist/mcp-app.html -> code/dist/ui/mcp-app.html` 287,592 bytes).
-- `npm run typecheck`: exit 0 (`import boundaries: ok`, `design tokens: ok`, `check-scripts: 42 scripts parse`).
+- `npm run build`: exit 0, run twice (before the first gates, and again after the final re-sync because
+  `rsync --delete` had removed the cache copy's `dist/`): `frontend/dist/index.html -> backend/dist/ui/index.html`
+  61,976 bytes; `frontend/dist/mcp-app.html -> code/dist/ui/mcp-app.html` 287,592 bytes.
+- `npm run typecheck`: exit 0, both before and after the Aider test edit (`import boundaries: ok`,
+  `design tokens: ok`, `check-scripts: 42 scripts parse`).
 - `npm test -w backend`: **133 pass, 0 fail** (9.4 s; the three `connections.test.ts` tests now 2.56 s /
-  3.02 s / 3.01 s).
-- `npm test -w frontend`: **92 pass, 0 fail**.
-- `npm test -w code`: **904 pass, 0 fail** (175 s under load 110–186; includes `status.test.ts` 2.44 s for
-  the silent hub and `doctor.test.ts` 0.29 s for the unreachable-hub test).
+  3.02 s / 3.01 s; repeated under `TZ=Pacific/Kiritimati`: 133/133).
+- `npm test -w frontend`: **92 pass, 0 fail** (repeated under `TZ=Pacific/Kiritimati`: 92/92).
+- `npm test -w code`: **904 pass, 0 fail** (175 s before the Aider edit; 98.7 s final run after it, load 84).
+  Includes `status.test.ts` 2.44 s for the silent hub and `doctor.test.ts` 0.29 s for the unreachable-hub
+  test.
+- Time-zone runs of `npm test -w code` under `TZ=Pacific/Kiritimati`: before the Aider fix **903 pass, 1 fail**
+  (the test above, at `session-handoff.test.ts`); after the fix the Aider test passes under `UTC`,
+  `Pacific/Kiritimati`, `Pacific/Auckland`, `Pacific/Honolulu` and `America/Los_Angeles` (run alone with
+  `--test-name-pattern`), and the rest of the suite was unchanged by the fix. The full code suite was not
+  rerun under a non-UTC zone after that one-line test change.
+- One intermediate code run failed 7 tests in `connect.test.ts` and `entry.test.ts` ("Cannot find package
+  'tsx'", "backend/dist is older than backend/src"): the cache copy's `dist/` had been deleted by a
+  `rsync --delete` re-sync and not rebuilt. After `npm run build -w ...` / `npm run build` the run above is the
+  result; not a test or product failure.
 
 ## Left open
 
