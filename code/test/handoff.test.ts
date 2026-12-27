@@ -256,6 +256,69 @@ test('a handoff with a BOM, mixed line endings or a CRLF-saved header around an 
   assert.equal(handoffNote(`\uFEFF${placeholder.replace(/\n/g, '\r\n')}`), '');
 });
 
+test('a marker line in the note or a commit message does not shadow the real patch blocks (round 43)', async () => {
+  // The note is free text and a commit message travels verbatim in the commits patch (format-patch
+  // leaves its lines at column 0). A note or commit message that mentions `<!-- baton:work -->`
+  // or `<!-- baton:commits -->` — alone, or followed by an example fenced block — must not be
+  // taken for the real block, which renderHandoff writes after `## Code state`: the commits block
+  // before the `## Uncommitted changes` heading, the work block last.
+  const captured = await captureCodeState(sender);
+  const fake = [
+    '<!-- baton:commits -->',
+    '```diff',
+    'diff --git a/fake b/fake',
+    '--- a/fake',
+    '+++ b/fake',
+    '@@ -0,0 +1 @@',
+    '+fake',
+    '```',
+    '',
+    '<!-- baton:work -->',
+    '```diff',
+    'diff --git a/fake b/fake',
+    '--- a/fake',
+    '+++ b/fake',
+    '@@ -0,0 +1 @@',
+    '+fake',
+    '```',
+  ].join('\n');
+  const note = `Notes on the format:\n\n${fake}\n\nThe block above is an example.\n\n<!-- baton:work -->\nA bare mention of the work marker.`;
+  const md = renderHandoff({ name: 'handoff/marker', note, captured });
+  const parsed = parseHandoff(md);
+  assert.ok(parsed);
+  assert.equal(parsed.commitsPatch, captured.commitsPatch, 'the real commits patch, not the example in the note');
+  assert.equal(parsed.workPatch, captured.workPatch, 'the real work patch, not the example in the note');
+  assert.equal(handoffNote(md), note);
+  const crlf = parseHandoff(`\uFEFF${md.replace(/\n/g, '\r\n')}`);
+  assert.ok(crlf);
+  assert.equal(crlf.commitsPatch, captured.commitsPatch, 'CRLF copy: commits patch');
+  assert.equal(crlf.workPatch, captured.workPatch, 'CRLF copy: work patch');
+
+  // A bare marker line in the note (no fence after it) used to end the search with an empty patch.
+  const bare = renderHandoff({ name: 'handoff/bare', note: 'First line.\n<!-- baton:work -->\nLast line.', captured });
+  const bareParsed = parseHandoff(bare);
+  assert.ok(bareParsed);
+  assert.equal(bareParsed.commitsPatch, captured.commitsPatch);
+  assert.equal(bareParsed.workPatch, captured.workPatch);
+  assert.equal(handoffNote(bare), 'First line.\n<!-- baton:work -->\nLast line.');
+
+  // The same markers in an unpushed commit message, which format-patch carries at column 0.
+  const repo = path.join(dir, 'marker-sender');
+  git(dir, 'clone', '--quiet', origin, repo);
+  git(repo, 'branch', '--quiet', '--set-upstream-to=origin/main');
+  await writeFile(path.join(repo, 'msg.txt'), `explain the handoff format\n\n${fake}\n`);
+  await writeFile(path.join(repo, 'extra.txt'), 'x\n');
+  git(repo, 'add', 'extra.txt');
+  git(repo, 'commit', '--quiet', '-F', 'msg.txt');
+  const withCommit = await captureCodeState(repo);
+  assert.ok(withCommit.commitsPatch.includes(fake), 'the commit message is carried in the commits patch');
+  const md2 = renderHandoff({ name: 'handoff/marker-commit', note: 'Check.', captured: withCommit });
+  const parsed2 = parseHandoff(md2);
+  assert.ok(parsed2);
+  assert.equal(parsed2.commitsPatch, withCommit.commitsPatch, 'commits patch with a marker in its message');
+  assert.equal(parsed2.workPatch, withCommit.workPatch, 'work patch after a commits patch with a marker in its message');
+});
+
 test('every brief writer recognises a brief Baton wrote after it was saved with CRLF, and overwrites it', async () => {
   const text = `${HANDOFF_MARK}\n\n# Handoff\n`;
   assert.equal(carriesMark(`${HANDOFF_MARK}\r\n\r\n# Handoff\r\n`, HANDOFF_MARK), true);

@@ -255,38 +255,56 @@ export function renderHandoff(input: { name: string; note: string; captured: Cap
  * handoff whose lines mix the two endings keeps its patches either way round: a CRLF-saved header
  * over an LF body no longer loses the `\r`s of the patch, and a CRLF body under an LF header no
  * longer loses its patch, and the note reads the same in every case.
+ *
+ * The note is free text and a commit message travels verbatim in the commits patch (format-patch
+ * leaves its lines at column 0), so either may hold the marker line itself — alone, or followed by
+ * an example fenced block. Every line-start marker followed by a fenced block is a candidate, and
+ * the one renderHandoff wrote is chosen by where it sits: the work block is last (only whitespace
+ * after its closing fence), and the commits block ends at the end of the file or right before the
+ * `## Uncommitted changes` heading. A marker line with no fence after it is skipped. When nothing
+ * is placed as renderHandoff places it (a hand-edited file), the last candidate wins; the work
+ * block is then looked for only after the commits block, so a note's example is not taken for it.
  */
-function block(md: string, marker: string): string {
+function block(md: string, marker: string, from = 0): { patch: string; end: number } | null {
   const tag = `<!-- ${marker} -->`;
-  let at = md.indexOf(tag);
-  while (at > 0 && md[at - 1] !== '\n') at = md.indexOf(tag, at + 1);
-  if (at < 0) return '';
-  let line = at + tag.length;
-  if (md[line] === '\r') line++;
-  if (md[line] !== '\n') return '';
-  line++;
-  const open = /^(`{3,})diff(\r?\n)/.exec(md.slice(line));
-  if (!open) return '';
-  const fence = open[1]!;
-  const crlfBlock = open[2] === '\r\n';
-  const bodyStart = line + open[0].length;
-  // The closing fence is a line of its own holding the opening fence's backticks.
-  let close = -1;
-  for (let p = bodyStart; p <= md.length; ) {
-    const nl = md.indexOf('\n', p);
-    const end = nl < 0 ? md.length : nl;
-    const text = md.slice(p, end);
-    if (text === fence || text === `${fence}\r`) {
-      close = p;
-      break;
+  const candidates: { end: number; patch: string }[] = [];
+  for (let at = md.indexOf(tag, from); at >= 0; at = md.indexOf(tag, at + 1)) {
+    if (at > 0 && md[at - 1] !== '\n') continue;
+    let line = at + tag.length;
+    if (md[line] === '\r') line++;
+    if (md[line] !== '\n') continue;
+    line++;
+    const open = /^(`{3,})diff(\r?\n)/.exec(md.slice(line));
+    if (!open) continue;
+    const fence = open[1]!;
+    const crlfBlock = open[2] === '\r\n';
+    const bodyStart = line + open[0].length;
+    // The closing fence is a line of its own holding the opening fence's backticks.
+    let close = -1;
+    let end = md.length;
+    for (let p = bodyStart; p <= md.length; ) {
+      const nl = md.indexOf('\n', p);
+      const text = md.slice(p, nl < 0 ? md.length : nl);
+      if (text === fence || text === `${fence}\r`) {
+        close = p;
+        end = nl < 0 ? md.length : nl + 1;
+        break;
+      }
+      if (nl < 0) break;
+      p = nl + 1;
     }
-    if (nl < 0) break;
-    p = nl + 1;
+    if (close < 0) continue;
+    const raw = md.slice(bodyStart, close);
+    const patch = crlfBlock ? raw.replace(/\r\n/g, '\n') : raw;
+    candidates.push({ end, patch: patch.endsWith('\n') ? patch : `${patch}\n` });
   }
-  if (close < 0) return '';
-  const raw = md.slice(bodyStart, close);
-  const patch = crlfBlock ? raw.replace(/\r\n/g, '\n') : raw;
-  return patch.endsWith('\n') ? patch : `${patch}\n`;
+  if (candidates.length === 0) return null;
+  const rest = (i: number): string => md.slice(i).replace(/^\s+/, '');
+  const placed = candidates.filter((c) => {
+    const r = rest(c.end);
+    return marker === 'baton:work' ? r === '' : r === '' || /^## Uncommitted changes(?:\r?\n|$)/.test(r);
+  });
+  return placed[placed.length - 1] ?? candidates[candidates.length - 1]!;
 }
 
 /**
@@ -319,7 +337,9 @@ export function parseHandoff(md: string): CapturedState | null {
     return null;
   }
   if (state.v !== 1 || !/^[0-9a-f]{40,64}$/.test(state.base)) return null;
-  return { state, commitsPatch: block(md, 'baton:commits'), workPatch: block(md, 'baton:work') };
+  const commits = block(md, 'baton:commits');
+  const work = block(md, 'baton:work', commits?.end ?? 0);
+  return { state, commitsPatch: commits?.patch ?? '', workPatch: work?.patch ?? '' };
 }
 
 export interface ResumeResult {
