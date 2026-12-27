@@ -264,6 +264,12 @@ export function renderHandoff(input: { name: string; note: string; captured: Cap
  * `## Uncommitted changes` heading. A marker line with no fence after it is skipped. When nothing
  * is placed as renderHandoff places it (a hand-edited file), the last candidate wins; the work
  * block is then looked for only after the commits block, so a note's example is not taken for it.
+ *
+ * Both blocks lie in the generated tail after the `## Code state` heading; everything before it is
+ * the note (and brief), where a marker line is never a patch block (`handoffNote` cuts the note at
+ * the same heading). `parseHandoff` starts the search there, so a handoff that carries no block
+ * of its own does not take an example from its note — even one followed by `## Commits` or
+ * `## Uncommitted changes` headings, which the placement rules above would otherwise accept.
  */
 function block(md: string, marker: string, from = 0): { patch: string; end: number } | null {
   const tag = `<!-- ${marker} -->`;
@@ -337,8 +343,13 @@ export function parseHandoff(md: string): CapturedState | null {
     return null;
   }
   if (state.v !== 1 || !/^[0-9a-f]{40,64}$/.test(state.base)) return null;
-  const commits = block(md, 'baton:commits');
-  const work = block(md, 'baton:work', commits?.end ?? 0);
+  // The patch blocks come after the `## Code state` heading; before it is the note (and brief),
+  // where a marker line is an example, never a block. A hand-edited handoff without the heading
+  // is searched from the start, as before.
+  const tail = md.indexOf('\n## Code state');
+  const from = tail < 0 ? 0 : tail + 1;
+  const commits = block(md, 'baton:commits', from);
+  const work = block(md, 'baton:work', commits?.end ?? from);
   return { state, commitsPatch: commits?.patch ?? '', workPatch: work?.patch ?? '' };
 }
 

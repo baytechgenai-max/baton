@@ -319,6 +319,103 @@ test('a marker line in the note or a commit message does not shadow the real pat
   assert.equal(parsed2.workPatch, withCommit.workPatch, 'work patch after a commits patch with a marker in its message');
 });
 
+test('a handoff with no commits block does not take a commits example from the note, and one with no work block does not take a work example (round 44)', async () => {
+  // The round-43 placement rules could still be met by an example in the note when the handoff
+  // carries no block of its own: a note holding `<!-- baton:commits -->`, a ```diff example and
+  // then a `## Uncommitted changes` heading was taken for the commits block of a work-only
+  // handoff (resume ran `git am` on the example); a note holding `<!-- baton:work -->` and a
+  // ```diff example was taken for the work block of a handoff with nothing to carry (resume ran
+  // `git apply` on the example). Examples in the note sit before `## Code state`, where the real
+  // blocks never are.
+  const fresh = path.join(dir, 'origin-note-example.git');
+  git(dir, 'init', '--quiet', '--bare', '-b', 'main', fresh);
+  const clean = path.join(dir, 'note-clean-sender');
+  git(dir, 'clone', '--quiet', fresh, clean);
+  await writeFile(path.join(clean, 'app.js'), 'console.log(1);\n');
+  git(clean, 'add', '-A');
+  git(clean, 'commit', '--quiet', '-m', 'base');
+  git(clean, 'push', '--quiet', 'origin', 'HEAD:main');
+  git(clean, 'branch', '--quiet', '--set-upstream-to=origin/main');
+  const fakeWork = [
+    '<!-- baton:work -->',
+    '```diff',
+    'diff --git a/app.js b/app.js',
+    '--- a/app.js',
+    '+++ b/app.js',
+    '@@ -1 +1 @@',
+    '-console.log(1);',
+    '+console.log(99);',
+    '```',
+  ].join('\n');
+
+  // 1. Nothing to carry: the note's work example is not a work patch.
+  const cleanCaptured = await captureCodeState(clean);
+  assert.equal(cleanCaptured.commitsPatch, '');
+  assert.equal(cleanCaptured.workPatch, '');
+  const cleanNote = `Nothing to carry; the format looks like this:\n\n${fakeWork}\n\nThat was an example.`;
+  const cleanMd = renderHandoff({ name: 'handoff/clean', note: cleanNote, captured: cleanCaptured });
+  const cleanParsed = parseHandoff(cleanMd);
+  assert.ok(cleanParsed);
+  assert.equal(cleanParsed.workPatch, '', 'no work patch from the note example');
+  assert.equal(cleanParsed.commitsPatch, '');
+  assert.equal(renderHandoff({ name: 'handoff/clean', note: handoffNote(cleanMd), captured: cleanParsed }), cleanMd, 'round trip is stable');
+  // Origin moves on before the receiver clones, so resume does not take its in-place path.
+  const mover = path.join(dir, 'note-example-mover');
+  git(dir, 'clone', '--quiet', fresh, mover);
+  await writeFile(path.join(mover, 'newer.txt'), 'newer\n');
+  git(mover, 'add', '-A');
+  git(mover, 'commit', '--quiet', '-m', 'newer');
+  git(mover, 'push', '--quiet', 'origin', 'HEAD:main');
+  const cleanReceiver = path.join(dir, 'note-clean-receiver');
+  git(dir, 'clone', '--quiet', fresh, cleanReceiver);
+  const cleanRes = await resumeHandoff(cleanReceiver, cleanParsed, 'baton/clean');
+  assert.equal(cleanRes.matches, true, cleanRes.warnings.join('; '));
+  assert.deepEqual(cleanRes.warnings, []);
+  assert.equal(await readFile(path.join(cleanReceiver, 'app.js'), 'utf8'), 'console.log(1);\n', 'the note example was not applied');
+  assert.equal(git(cleanReceiver, 'log', '-1', '--format=%s'), 'base');
+
+  // 2. Work only (no unpushed commits): a note's commits example followed by `## Uncommitted changes`
+  // is not the commits block; the real work patch still applies and the example commit does not.
+  const maker = path.join(dir, 'note-example-maker');
+  git(dir, 'clone', '--quiet', fresh, maker);
+  await writeFile(path.join(maker, 'injected.txt'), 'from the note\n');
+  git(maker, 'add', 'injected.txt');
+  git(maker, 'commit', '--quiet', '-m', 'injected commit');
+  const injected = `${git(maker, 'format-patch', '--stdout', '--no-signature', 'HEAD~1..HEAD')}\n`;
+  const workOnly = path.join(dir, 'note-workonly-sender');
+  git(dir, 'clone', '--quiet', fresh, workOnly);
+  git(workOnly, 'branch', '--quiet', '--set-upstream-to=origin/main');
+  await writeFile(path.join(workOnly, 'app.js'), 'console.log(2);\n');
+  const workCaptured = await captureCodeState(workOnly);
+  assert.equal(workCaptured.commitsPatch, '');
+  assert.ok(workCaptured.workPatch.length > 0);
+  const exampleNote = `Format notes:\n\n<!-- baton:commits -->\n\`\`\`diff\n${injected.trimEnd()}\n\`\`\`\n\n## Uncommitted changes\n\n${fakeWork}\n`;
+  const workMd = renderHandoff({ name: 'handoff/workonly', note: exampleNote, captured: workCaptured });
+  for (const [label, text] of [['LF', workMd], ['BOM + CRLF', `\uFEFF${workMd.replace(/\n/g, '\r\n')}`]] as const) {
+    const parsed = parseHandoff(text);
+    assert.ok(parsed, `${label}: parses`);
+    assert.equal(parsed.commitsPatch, '', `${label}: no commits patch from the note example`);
+    assert.equal(parsed.workPatch, workCaptured.workPatch, `${label}: the real work patch`);
+    assert.equal(renderHandoff({ name: 'handoff/workonly', note: exampleNote, captured: parsed }), workMd, `${label}: round trip is stable`);
+  }
+  const workReceiver = path.join(dir, 'note-workonly-receiver');
+  git(dir, 'clone', '--quiet', fresh, workReceiver);
+  const workRes = await resumeHandoff(workReceiver, parseHandoff(workMd)!, 'baton/workonly');
+  assert.equal(workRes.matches, true, workRes.warnings.join('; '));
+  assert.deepEqual(workRes.warnings, []);
+  assert.equal(git(workReceiver, 'log', '-1', '--format=%s'), 'newer', 'no commit from the note was applied');
+  assert.equal(existsSync(path.join(workReceiver, 'injected.txt')), false, 'the example commit was not applied');
+  assert.equal(await readFile(path.join(workReceiver, 'app.js'), 'utf8'), 'console.log(2);\n', 'the real work patch was applied');
+
+  // 3. Nothing to carry, with both examples and the `## Uncommitted changes` heading in the note.
+  const bothNote = `Format notes:\n\n<!-- baton:commits -->\n\`\`\`diff\n${injected.trimEnd()}\n\`\`\`\n\n## Uncommitted changes\n\n${fakeWork}\n`;
+  const bothMd = renderHandoff({ name: 'handoff/none', note: bothNote, captured: cleanCaptured });
+  const bothParsed = parseHandoff(bothMd);
+  assert.ok(bothParsed);
+  assert.equal(bothParsed.commitsPatch, '', 'no commits patch from the note');
+  assert.equal(bothParsed.workPatch, '', 'no work patch from the note');
+});
+
 test('every brief writer recognises a brief Baton wrote after it was saved with CRLF, and overwrites it', async () => {
   const text = `${HANDOFF_MARK}\n\n# Handoff\n`;
   assert.equal(carriesMark(`${HANDOFF_MARK}\r\n\r\n# Handoff\r\n`, HANDOFF_MARK), true);
