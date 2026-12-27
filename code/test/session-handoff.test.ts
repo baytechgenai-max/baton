@@ -688,7 +688,11 @@ test('Aider on one machine, no hub: its history handed to Codex as ada/aider wit
 
   const sent = await baton(ada, 'ada', ['--user', 'ada', '--machine', 'a1', 'handoff', '--from-session', '--yes', '-m', 'Over to Codex.'], repo);
   assert.equal(sent.code, 0, sent.stderr);
-  assert.match(sent.stderr, /Brief from your Aider session 20261220 \(2026-12-20 \d\d:\d\d to [^)]+ UTC\), for codex:/);
+  // Aider's header is local time with no zone and the brief prints UTC, so the expected UTC start depends on this
+  // machine's time zone (a 10:00 header is the previous UTC day at UTC+11 and east; round 46).
+  const aiderStartIso = new Date(2026, 11, 20, 10, 0, 0).toISOString();
+  const aiderStart = `${aiderStartIso.slice(0, 10)} ${aiderStartIso.slice(11, 16)}`;
+  assert.match(sent.stderr, new RegExp(`Brief from your Aider session 20261220 \\(${aiderStart.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} to [^)]+ UTC\\), for codex:`));
   assert.match(sent.stderr, /\*\*Commands whose last run failed:\*\*\n\n- `npm test`\n- `aider's auto-lint`\n/);
   assert.match(sent.stderr, /\*\*Commands run \(outcome not recorded by Aider\):\*\*\n\n- `npm run build`\n- `npm run e2e`/);
   assert.match(sent.stdout, /Handed off, in this repository \(no hub\): handoff\/main v1 .* by ada\/aider@a1 .*\| to: codex/);

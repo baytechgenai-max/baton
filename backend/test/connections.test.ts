@@ -70,20 +70,25 @@ function trickledBody(token: string): string {
 }
 
 test('slow-loris: a client that never finishes its headers is cut off with 408', LIMIT, async () => {
-  await withHub({ timeouts: { headersMs: 300 } }, async (hub) => {
+  // 2 s, not 200 ms (round 46): the client has to connect and write its first bytes inside the headers deadline.
+  // At 200-300 ms a stalled event loop on a loaded runner could let the server time out and close before the write,
+  // so the test saw an empty reply instead of the 408.
+  await withHub({ timeouts: { headersMs: 2000 } }, async (hub) => {
     const reply = await rawUntilClosed(hub.port, 'GET /healthz HTTP/1.1\r\nHost: x\r\nX-Slow: 1\r\n');
     assert.match(reply, /^HTTP\/1\.1 408/);
   });
 });
 
 test('a body trickled slower than the request timeout is cut off with 408', LIMIT, async () => {
-  await withHub({ timeouts: { headersMs: 300, requestMs: 600 } }, async (hub, token) => {
+  await withHub({ timeouts: { headersMs: 2000, requestMs: 2500 } }, async (hub, token) => {
     assert.match(await rawUntilClosed(hub.port, trickledBody(token)), /^HTTP\/1\.1 408/);
   });
 });
 
 test('event streams and long-polls outlive the request timeout', LIMIT, async () => {
-  await withHub({ timeouts: { headersMs: 200, requestMs: 300 } }, async (hub, token, space) => {
+  // 2 s / 2.5 s, not 200 / 300 ms (round 46): the leaner the deadline, the more a stalled client (whose fetch must
+  // deliver its headers inside headersMs) looks like a slow-loris. The long-poll's wait (30 s) still exceeds 2.5 s.
+  await withHub({ timeouts: { headersMs: 2000, requestMs: 2500 } }, async (hub, token, space) => {
     const controller = new AbortController();
     const res = await fetch(hub.url + '/v1/events', { headers: { authorization: `Bearer ${token}` }, signal: controller.signal });
     const reader = res.body!.getReader();
