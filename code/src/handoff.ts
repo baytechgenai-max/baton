@@ -266,13 +266,44 @@ function hasTable(state: CodeState): boolean {
 }
 
 /**
- * Offset of the `#` on the generated `## Code state` heading: the first heading line whose next
- * lines are exactly the code-state table `renderHandoff` writes for `state` (each line may end
- * CRLF). A note that holds a `## Code state` line of its own — even a pasted table of another
- * handoff — does not match. -1 when there is none.
+ * True when the generated `## Resume` steps follow the table ending just before `p`, and the
+ * handoff ends there or goes on with its generated patch sections. That tells the generated table
+ * apart from a copy of the same table pasted in the note (a handoff of the same code written
+ * again, before notes escaped the heading line) or quoted in a commit message's body.
+ */
+function generatedTailAt(md: string, p: number): boolean {
+  const line = (): string | null => {
+    if (p >= md.length) return null;
+    const nl = md.indexOf('\n', p);
+    const s = md.slice(p, nl < 0 ? md.length : nl).replace(/\r$/, '');
+    p = nl < 0 ? md.length : nl + 1;
+    return s;
+  };
+  const sh = 'By hand: save the two patch blocks below as `commits.patch` and `work.patch`, then:';
+  if (line() !== '' || line() !== '## Resume' || line() !== '') return false;
+  if (!line()?.startsWith('With Baton, from a clean checkout of the same repository:')) return false;
+  if (line() !== '' || line() !== sh || line() !== '' || line() !== '```sh') return false;
+  for (let l = line(); l !== '```'; l = line()) if (l === null) return false;
+  const after = line();
+  if (after === null) return true;
+  if (after !== '') return false;
+  const section = line();
+  return section === null || section === '## Commits' || section === '## Uncommitted changes';
+}
+
+/**
+ * Offset of the `#` on the generated `## Code state` heading: a heading line whose next lines are
+ * exactly the code-state table `renderHandoff` writes for `state` (each line may end CRLF). A note
+ * that holds a `## Code state` line of its own — even a pasted table of another handoff — does not
+ * match. A handoff written before notes escaped that heading line may still hold a copy of this
+ * handoff's own table in its note (the same code handed off again): the generated table is the one
+ * the generated `## Resume` steps follow (`generatedTailAt`), and when several do, the last (the
+ * note comes first, the tail last). -1 when there is none.
  */
 function generatedCodeStateAt(md: string, state: CodeState): number {
   const want = codeStateLines(state);
+  let first = -1;
+  let lastWithTail = -1;
   for (let at = md.indexOf(STATE_HEADING); at >= 0; at = md.indexOf(STATE_HEADING, at + 1)) {
     if (at > 0 && md[at - 1] !== '\n') continue;
     let p = at;
@@ -288,9 +319,11 @@ function generatedCodeStateAt(md: string, state: CodeState): number {
       }
       p = nl < 0 ? md.length : nl + 1;
     }
-    if (ok) return at;
+    if (!ok) continue;
+    if (first < 0) first = at;
+    if (generatedTailAt(md, p)) lastWithTail = at;
   }
-  return -1;
+  return lastWithTail >= 0 ? lastWithTail : first;
 }
 
 /** Offset of the `#` on the first plain `## Code state` heading line (hand-edited table), or -1. */

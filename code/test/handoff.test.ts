@@ -549,6 +549,75 @@ test('a note that holds a `## Code state` heading neither ends the note nor star
   assert.equal(editedParsed.workPatch, both.workPatch);
 });
 
+test('a pre-round-45 handoff whose note pastes its own code-state table keeps the whole note and its real blocks (round 46)', async () => {
+  // A handoff written before round 45 escaped a note's `## Code state` line carries the note as the
+  // sender wrote it. When the same code is handed off again (same repository, branch, base, commit
+  // count, files and working-tree hash), a note that pastes that handoff's table — or a whole
+  // handoff block — holds a byte-identical copy of the generated table, which comes before the real
+  // tail. Round 45 matched the first such table, so the note ended at the pasted table and an
+  // example patch after it could be parsed as the handoff's own block. The generated table is the
+  // one the generated `## Resume` steps follow.
+  const both = await captureCodeState(sender);
+  const clean = { state: both.state, commitsPatch: '', workPatch: '' };
+  const base = renderHandoff({ name: 'handoff/own', note: 'Base.', captured: clean });
+  const tableStart = base.indexOf('## Code state');
+  const ownTable = base.slice(tableStart, base.indexOf('\n\n## Resume', tableStart));
+  assert.ok(ownTable.startsWith('## Code state\n\n| | |') && ownTable.includes('| Working tree |'));
+  const fakeWork = [
+    'diff --git a/app.js b/app.js',
+    '--- a/app.js',
+    '+++ b/app.js',
+    '@@ -1 +1 @@',
+    '-console.log(1);',
+    '+console.log(99);',
+  ].join('\n');
+  const unescapeOld = (md: string): string => md.replace(/^\\(## Code state[ \t]*)$/gm, '$1');
+
+  // 1. Nothing to carry: the pasted table is not the boundary, and the example after it is not a work patch.
+  const cleanNote = `The code state of this handoff:\n\n${ownTable}\n\nHow a work block looks:\n\n<!-- baton:work -->\n\`\`\`diff\n${fakeWork}\n\`\`\`\n\nThat was an example.`;
+  const cleanMd = unescapeOld(renderHandoff({ name: 'handoff/own', note: cleanNote, captured: clean }));
+  for (const [label, text] of [['LF', cleanMd], ['CRLF', cleanMd.replace(/\n/g, '\r\n')], ['BOM + CRLF', `\uFEFF${cleanMd.replace(/\n/g, '\r\n')}`]] as const) {
+    assert.equal(handoffNote(text), cleanNote, `${label}: the whole note`);
+    const parsed = parseHandoff(text);
+    assert.ok(parsed, `${label}: parses`);
+    assert.equal(parsed.commitsPatch, '', `${label}: no commits patch`);
+    assert.equal(parsed.workPatch, '', `${label}: the note's example is not the work patch`);
+  }
+
+  // 2. Both patches: the note's pasted table and example do not hide the real blocks.
+  const dupNote = `Earlier handoff of the same code:\n\n${ownTable}\n\nA work example:\n\n<!-- baton:work -->\n\`\`\`diff\n${fakeWork}\n\`\`\`\n\nend.`;
+  const dupMd = unescapeOld(renderHandoff({ name: 'handoff/own', note: dupNote, captured: both }));
+  assert.equal(handoffNote(dupMd), dupNote, 'whole note with a pasted table and example');
+  const dupParsed = parseHandoff(dupMd);
+  assert.ok(dupParsed);
+  assert.equal(dupParsed.commitsPatch, both.commitsPatch, 'real commits patch');
+  assert.equal(dupParsed.workPatch, both.workPatch, 'real work patch');
+  assert.equal(renderHandoff({ name: 'handoff/own', note: handoffNote(dupMd), captured: dupParsed }), renderHandoff({ name: 'handoff/own', note: dupNote, captured: both }), 're-rendered with the escapes');
+
+  // 3. A note quoting a whole handoff block of the same code (a nested tail with its own Resume steps).
+  const inner = unescapeOld(renderHandoff({ name: 'handoff/inner', note: 'Inner note.', captured: clean }));
+  assert.ok(inner.includes('\n## Code state\n\n| | |'), 'the quoted block carries an unescaped table');
+  const nestedNote = `Previous handoff:\n\n${inner}\n\nThat was the previous one.`;
+  const nestedMd = unescapeOld(renderHandoff({ name: 'handoff/outer', note: nestedNote, captured: both }));
+  assert.equal(handoffNote(nestedMd), nestedNote, 'whole note with a quoted handoff block');
+  const nestedParsed = parseHandoff(nestedMd);
+  assert.ok(nestedParsed);
+  assert.equal(nestedParsed.commitsPatch, both.commitsPatch, 'real commits patch, not the quoted block');
+  assert.equal(nestedParsed.workPatch, both.workPatch, 'real work patch');
+
+  // 4. A commit message whose body quotes the whole generated tail (the same table and Resume steps):
+  // the generated table before the commits block is still the boundary, not the copy inside the patch.
+  const tail = base.slice(tableStart).trimEnd();
+  const cmPatch = `From ${'0'.repeat(40)} Mon Sep 17 00:00:00 2001\nFrom: Test <test@example.invalid>\nDate: Mon, 1 Jan 2024 00:00:00 +0000\nSubject: [PATCH] subject\n\n${tail}\n---\n a.js | 1 +\n 1 file changed, 1 insertion(+)\n\n${fakeWork}\n-- \n2.40.0\n\n`;
+  const cmCaptured = { state: both.state, commitsPatch: cmPatch, workPatch: `${fakeWork}\n` };
+  const cmMd = renderHandoff({ name: 'handoff/cm', note: 'A commit quotes the tail.', captured: cmCaptured });
+  const cmParsed = parseHandoff(cmMd);
+  assert.ok(cmParsed);
+  assert.equal(cmParsed.commitsPatch, cmPatch, 'commits patch with the tail quoted in its message');
+  assert.equal(cmParsed.workPatch, cmCaptured.workPatch, 'work patch after that commits patch');
+  assert.equal(handoffNote(cmMd), 'A commit quotes the tail.');
+});
+
 test('every brief writer recognises a brief Baton wrote after it was saved with CRLF, and overwrites it', async () => {
   const text = `${HANDOFF_MARK}\n\n# Handoff\n`;
   assert.equal(carriesMark(`${HANDOFF_MARK}\r\n\r\n# Handoff\r\n`, HANDOFF_MARK), true);
