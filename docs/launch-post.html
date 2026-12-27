@@ -1,5 +1,5 @@
 <title>Baton 0.1</title>
-<!-- OWNER, before publishing this page: the repository is public (https://github.com/baytechgenai-max/baton) and nothing is on npm; the name is still open (decision O4, docs/naming-2026-12-20.md); re-check the test counts and CI run id against the commit you link. Facts as of 2026-12-20 (commit e6e1490, CI run 50581191012). -->
+<!-- OWNER, before publishing this page: the repository is public (https://github.com/baytechgenai-max/baton) and nothing is on npm; the name is still open (decision O4, docs/naming-2026-12-20.md); re-check the test counts and CI run id against the commit you link. Facts as of 2026-12-20 (commit e6e1490); the test counts, gallery DOM tests and CI run as of 2026-12-27 (commit 6d44794, CI run 52065784618). -->
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -613,12 +613,13 @@
       <div class="prose">
         <h2>Tested until it broke, then fixed.</h2>
         <p>
-          The suite has 276 automated tests (hub 110, gallery 72, MCP server and CLI 94; CI run
-          50581191012, 2026-12-20): the hub API, limits, inbox semantics, long polling, event
+          The suite has 1,129 automated tests (hub 133, gallery 92, MCP server and CLI 904; CI run
+          52065784618, 2026-12-27): the hub API, limits, inbox semantics, long polling, event
           streams, compaction, concurrency, fuzzing, the session handoff and resume, and the MCP server and
           CLI end to end over stdio and HTTP with real processes. CI runs them and <code>npm run try</code> on
-          Linux (Node 20 and 22), macOS and Windows; one hub test is skipped on Windows. Browser suites
-          (7 gallery DOM tests plus two end-to-end runs, in CI on Linux) drive the web UI and mount the in-chat
+          Linux (Node 20 and 22), macOS and Windows; a few platform-specific tests are skipped on Windows and
+          Linux. Browser suites
+          (13 gallery DOM tests plus two end-to-end runs, in CI on Linux) drive the web UI and mount the in-chat
           MCP App in a sandboxed iframe through the official App Bridge; a robot has also run it in MCP Inspector
           and Open WebUI, but not yet inside Claude, ChatGPT or VS Code. A soak run (last run 2026-12-13) mixes
           publishers, live streams and three hub restarts, then checks integrity; in CI, <code>docker compose up</code>
