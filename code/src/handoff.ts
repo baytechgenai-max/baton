@@ -205,25 +205,125 @@ function fence(body: string): string {
 }
 
 const MARK = 'baton-handoff:v1';
+const STATE_HEADING = '## Code state';
+const shortSha = (sha: string): string => sha.slice(0, 12);
+
+/** The generated `## Code state` heading and the table `renderHandoff` writes under it. */
+function codeStateLines(state: CodeState): string[] {
+  const lines = [STATE_HEADING, '', '| | |', '| --- | --- |'];
+  lines.push(`| Repository | ${state.remote ? `\`${state.remote}\`` : '(no remote)'} |`);
+  lines.push(`| Branch | \`${state.branch}\` |`);
+  lines.push(`| Starts from | \`${shortSha(state.base)}\`${state.base_ref ? ` (on \`${state.base_ref}\`)` : ' (not known to be on a remote)'} |`);
+  lines.push(`| Unpushed commits | ${state.commits} |`);
+  lines.push(`| Uncommitted files | ${state.files.length}${state.files.length ? `: ${state.files.slice(0, 20).map((f) => `\`${f}\``).join(', ')}${state.files.length > 20 ? ', ...' : ''}` : ''} |`);
+  if (state.skipped.length) lines.push(`| Left out (may hold secrets) | ${state.skipped.map((f) => `\`${f}\``).join(', ')} |`);
+  lines.push(`| Working tree | \`${shortSha(state.tree)}\` |`);
+  return lines;
+}
+
+/**
+ * A note line that would read as the generated `## Code state` heading is written with a backslash
+ * in front (`\## Code state`: markdown still shows `## Code state`, not a heading), so the note can
+ * never be mistaken for the generated tail, and `handoffNote` takes the backslash back off.
+ */
+function escapeNote(note: string): string {
+  return note
+    .split('\n')
+    .map((l) => (/^\\*## Code state[ \t]*$/.test(l) ? `\\${l}` : l))
+    .join('\n');
+}
+
+function unescapeNote(note: string): string {
+  return note
+    .split('\n')
+    .map((l) => (/^\\+## Code state[ \t]*$/.test(l) ? l.slice(1) : l))
+    .join('\n');
+}
+
+/** The handoff's code state from its header comment, or null when there is none or it is not v1. */
+function headerState(md: string): CodeState | null {
+  const m = new RegExp(`<!-- ${MARK} (\\{.*?\\}) -->`).exec(md);
+  if (!m) return null;
+  let state: CodeState;
+  try {
+    state = JSON.parse(m[1]!) as CodeState;
+  } catch {
+    return null;
+  }
+  return state && typeof state === 'object' && state.v === 1 && /^[0-9a-f]{40,64}$/.test(state.base) ? state : null;
+}
+
+function hasTable(state: CodeState): boolean {
+  return (
+    typeof state.remote === 'string' &&
+    typeof state.branch === 'string' &&
+    typeof state.base_ref === 'string' &&
+    typeof state.commits === 'number' &&
+    typeof state.tree === 'string' &&
+    Array.isArray(state.files) &&
+    Array.isArray(state.skipped)
+  );
+}
+
+/**
+ * Offset of the `#` on the generated `## Code state` heading: the first heading line whose next
+ * lines are exactly the code-state table `renderHandoff` writes for `state` (each line may end
+ * CRLF). A note that holds a `## Code state` line of its own — even a pasted table of another
+ * handoff — does not match. -1 when there is none.
+ */
+function generatedCodeStateAt(md: string, state: CodeState): number {
+  const want = codeStateLines(state);
+  for (let at = md.indexOf(STATE_HEADING); at >= 0; at = md.indexOf(STATE_HEADING, at + 1)) {
+    if (at > 0 && md[at - 1] !== '\n') continue;
+    let p = at;
+    let ok = true;
+    for (const expected of want) {
+      const nl = md.indexOf('\n', p);
+      const end = nl < 0 ? md.length : nl;
+      let line = md.slice(p, end);
+      if (line.endsWith('\r')) line = line.slice(0, -1);
+      if (line !== expected) {
+        ok = false;
+        break;
+      }
+      p = nl < 0 ? md.length : nl + 1;
+    }
+    if (ok) return at;
+  }
+  return -1;
+}
+
+/** Offset of the `#` on the first plain `## Code state` heading line (hand-edited table), or -1. */
+function codeStateHeadingAt(md: string): number {
+  for (let at = md.indexOf(STATE_HEADING); at >= 0; at = md.indexOf(STATE_HEADING, at + 1)) {
+    if (at > 0 && md[at - 1] !== '\n') continue;
+    const nl = md.indexOf('\n', at);
+    const line = md.slice(at, nl < 0 ? md.length : nl).replace(/\r$/, '').trimEnd();
+    if (line === STATE_HEADING) return at;
+  }
+  return -1;
+}
+
+/**
+ * Where the generated tail of a handoff begins (the `#` of its `## Code state` heading): the
+ * heading with this handoff's own table when it is there, else the first plain heading (a
+ * hand-edited handoff), else -1 (no heading: searched from the start). Everything before it is
+ * the note (and brief), where a heading line or a marker line is never the generated one.
+ */
+function codeStateBoundary(md: string, state: CodeState | null): number {
+  const generated = state && hasTable(state) ? generatedCodeStateAt(md, state) : -1;
+  return generated >= 0 ? generated : codeStateHeadingAt(md);
+}
 
 /** The handoff as markdown: the note first, then the session brief (if any), then resume steps, then the patches. */
 export function renderHandoff(input: { name: string; note: string; captured: CapturedState; brief?: SessionBrief }): string {
   const { state, commitsPatch, workPatch } = input.captured;
-  const note = input.note.replace(/\r\n?/g, '\n').trim(); // a note file from Windows: the handoff stays LF
+  const note = escapeNote(input.note.replace(/\r\n?/g, '\n').trim()); // a note file from Windows: the handoff stays LF
   const header = JSON.stringify(state).replace(/--/g, '-\\u002d');
-  const short = (sha: string): string => sha.slice(0, 12);
   const placeholder = input.brief ? '_No note was written for this handoff; the session brief below has the context._' : '_No note was written for this handoff._';
   const lines: string[] = [`<!-- ${MARK} ${header} -->`, '', note || placeholder, ''];
   if (input.brief) lines.push(renderBriefSection(input.brief));
-  lines.push('## Code state', '');
-  lines.push(`| | |`, `| --- | --- |`);
-  lines.push(`| Repository | ${state.remote ? `\`${state.remote}\`` : '(no remote)'} |`);
-  lines.push(`| Branch | \`${state.branch}\` |`);
-  lines.push(`| Starts from | \`${short(state.base)}\`${state.base_ref ? ` (on \`${state.base_ref}\`)` : ' (not known to be on a remote)'} |`);
-  lines.push(`| Unpushed commits | ${state.commits} |`);
-  lines.push(`| Uncommitted files | ${state.files.length}${state.files.length ? `: ${state.files.slice(0, 20).map((f) => `\`${f}\``).join(', ')}${state.files.length > 20 ? ', ...' : ''}` : ''} |`);
-  if (state.skipped.length) lines.push(`| Left out (may hold secrets) | ${state.skipped.map((f) => `\`${f}\``).join(', ')} |`);
-  lines.push(`| Working tree | \`${short(state.tree)}\` |`);
+  lines.push(...codeStateLines(state));
   lines.push('', '## Resume', '');
   lines.push(`With Baton, from a clean checkout of the same repository: \`baton resume ${input.name}\`.`, '');
   lines.push('By hand: save the two patch blocks below as `commits.patch` and `work.patch`, then:', '');
@@ -269,7 +369,9 @@ export function renderHandoff(input: { name: string; note: string; captured: Cap
  * the note (and brief), where a marker line is never a patch block (`handoffNote` cuts the note at
  * the same heading). `parseHandoff` starts the search there, so a handoff that carries no block
  * of its own does not take an example from its note — even one followed by `## Commits` or
- * `## Uncommitted changes` headings, which the placement rules above would otherwise accept.
+ * `## Uncommitted changes` headings, which the placement rules above would otherwise accept. The
+ * generated heading is told apart from a `## Code state` line in the note by the table under it
+ * (`codeStateBoundary`), and `renderHandoff` escapes a note's own heading line as well.
  */
 function block(md: string, marker: string, from = 0): { patch: string; end: number } | null {
   const tag = `<!-- ${marker} -->`;
@@ -317,14 +419,19 @@ function block(md: string, marker: string, from = 0): { patch: string; end: numb
  * The sender's note in a handoff written by `renderHandoff` (without the brief and the code state).
  * A handoff saved with CRLF line endings (a Windows editor) and a UTF-8 BOM reads the same as one
  * with LF, and so does one whose lines mix the two endings: a note is LF text as `renderHandoff`
- * writes it (it strips any CR from the note it is given).
+ * writes it (it strips any CR from the note it is given). The note ends at the generated
+ * `## Code state` section (the heading with this handoff's own table, not a heading line the note
+ * itself holds), or at the session brief when there is one; a heading line the note holds is
+ * written escaped (`\## Code state`) and read unescaped.
  */
 export function handoffNote(md: string): string {
   md = stripBom(md).replace(/\r\n?/g, '\n');
   const body = md.replace(/^<!--.*?-->\n*/, '');
-  const ends = ['\n<!-- baton-session:', '\n## Code state'].map((m) => body.indexOf(m)).filter((i) => i >= 0);
+  const ends = ['\n<!-- baton-session:'].map((m) => body.indexOf(m)).filter((i) => i >= 0);
+  const tail = codeStateBoundary(body, headerState(md));
+  if (tail >= 0) ends.push(tail);
   const note = (ends.length ? body.slice(0, Math.min(...ends)) : body).trim();
-  return note.startsWith('_No note was written for this handoff') ? '' : note;
+  return note.startsWith('_No note was written for this handoff') ? '' : unescapeNote(note);
 }
 
 /**
@@ -334,20 +441,12 @@ export function handoffNote(md: string): string {
  */
 export function parseHandoff(md: string): CapturedState | null {
   md = stripBom(md);
-  const m = new RegExp(`<!-- ${MARK} (\\{.*?\\}) -->`).exec(md);
-  if (!m) return null;
-  let state: CodeState;
-  try {
-    state = JSON.parse(m[1]) as CodeState;
-  } catch {
-    return null;
-  }
-  if (state.v !== 1 || !/^[0-9a-f]{40,64}$/.test(state.base)) return null;
+  const state = headerState(md);
+  if (!state) return null;
   // The patch blocks come after the `## Code state` heading; before it is the note (and brief),
   // where a marker line is an example, never a block. A hand-edited handoff without the heading
   // is searched from the start, as before.
-  const tail = md.indexOf('\n## Code state');
-  const from = tail < 0 ? 0 : tail + 1;
+  const from = Math.max(0, codeStateBoundary(md, state));
   const commits = block(md, 'baton:commits', from);
   const work = block(md, 'baton:work', commits?.end ?? from);
   return { state, commitsPatch: commits?.patch ?? '', workPatch: work?.patch ?? '' };

@@ -416,6 +416,139 @@ test('a handoff with no commits block does not take a commits example from the n
   assert.equal(bothParsed.workPatch, '', 'no work patch from the note');
 });
 
+test('a note that holds a `## Code state` heading neither ends the note nor starts the patch search there (round 45)', async () => {
+  // The note is free text: it may quote the generated `## Code state` heading in prose or inside a
+  // fenced example, and may paste a code-state table of its own. handoffNote used to end the note
+  // at that line (the receiver lost the rest of it) and parseHandoff to start its patch search
+  // there, so a note holding the heading followed by an example patch was taken for the handoff's
+  // own block again (resume ran `git am` or `git apply` on the example). The generated boundary is
+  // now the heading followed by this handoff's own table rows, and renderHandoff escapes a note's
+  // own heading line so it cannot be mistaken for it.
+  const fresh = path.join(dir, 'origin-state-note.git');
+  git(dir, 'init', '--quiet', '--bare', '-b', 'main', fresh);
+  const clean = path.join(dir, 'state-note-clean');
+  git(dir, 'clone', '--quiet', fresh, clean);
+  await writeFile(path.join(clean, 'app.js'), 'console.log(1);\n');
+  git(clean, 'add', '-A');
+  git(clean, 'commit', '--quiet', '-m', 'base');
+  git(clean, 'push', '--quiet', 'origin', 'HEAD:main');
+  git(clean, 'branch', '--quiet', '--set-upstream-to=origin/main');
+  // Origin moves on, so a receiver's tree differs from the sender's and resume does not take its in-place path.
+  const mover = path.join(dir, 'state-note-mover');
+  git(dir, 'clone', '--quiet', fresh, mover);
+  await writeFile(path.join(mover, 'newer.txt'), 'newer\n');
+  git(mover, 'add', '-A');
+  git(mover, 'commit', '--quiet', '-m', 'newer');
+  git(mover, 'push', '--quiet', 'origin', 'HEAD:main');
+
+  const fakeWork = [
+    'diff --git a/app.js b/app.js',
+    '--- a/app.js',
+    '+++ b/app.js',
+    '@@ -1 +1 @@',
+    '-console.log(1);',
+    '+console.log(99);',
+  ].join('\n');
+  const maker = path.join(dir, 'state-note-maker');
+  git(dir, 'clone', '--quiet', fresh, maker);
+  await writeFile(path.join(maker, 'injected.txt'), 'from the note\n');
+  git(maker, 'add', 'injected.txt');
+  git(maker, 'commit', '--quiet', '-m', 'injected commit');
+  const injected = `${git(maker, 'format-patch', '--stdout', '--no-signature', 'HEAD~1..HEAD')}\n`;
+
+  // 1. Nothing to carry: the heading line and the examples after it are neither the note's end
+  // nor the handoff's patches.
+  const cleanCaptured = await captureCodeState(clean);
+  const cleanNote = `Format notes:\n\n## Code state\n\n<!-- baton:commits -->\n\`\`\`diff\n${injected.trimEnd()}\n\`\`\`\n\n## Uncommitted changes\n\n${fakeWork}\n`;
+  const cleanMd = renderHandoff({ name: 'handoff/head', note: cleanNote, captured: cleanCaptured });
+  assert.ok(cleanMd.includes('\n\\## Code state\n'), 'the note\'s own heading line is escaped in the artifact');
+  assert.equal(handoffNote(cleanMd), cleanNote.trim(), 'the whole note, past the heading line');
+  const cleanParsed = parseHandoff(cleanMd);
+  assert.ok(cleanParsed);
+  assert.equal(cleanParsed.commitsPatch, '', 'no commits patch from the example after the note heading');
+  assert.equal(cleanParsed.workPatch, '', 'no work patch from the example after the note heading');
+  assert.equal(renderHandoff({ name: 'handoff/head', note: handoffNote(cleanMd), captured: cleanParsed }), cleanMd, 'round trip is stable');
+  for (const [label, text] of [['CRLF', cleanMd.replace(/\n/g, '\r\n')], ['BOM + CRLF', `\uFEFF${cleanMd.replace(/\n/g, '\r\n')}`]] as const) {
+    const p = parseHandoff(text);
+    assert.ok(p, `${label}: parses`);
+    assert.equal(p.commitsPatch, '', `${label}: commits`);
+    assert.equal(p.workPatch, '', `${label}: work`);
+    assert.equal(handoffNote(text), cleanNote.trim(), `${label}: note`);
+  }
+  // A handoff written before the escaping (its note's heading at column 0): still read past the heading.
+  const old = cleanMd.replace('\n\\## Code state\n', '\n## Code state\n');
+  assert.notEqual(old, cleanMd, 'the old form has the heading at column 0');
+  assert.equal(handoffNote(old), cleanNote.trim(), 'old handoff: the whole note');
+  assert.equal(parseHandoff(old)?.commitsPatch, '', 'old handoff: no commits patch from the note');
+  assert.equal(parseHandoff(old)?.workPatch, '', 'old handoff: no work patch from the note');
+  const cleanReceiver = path.join(dir, 'state-note-clean-receiver');
+  git(dir, 'clone', '--quiet', fresh, cleanReceiver);
+  const cleanRes = await resumeHandoff(cleanReceiver, cleanParsed, 'baton/head');
+  assert.equal(cleanRes.matches, true, cleanRes.warnings.join('; '));
+  assert.deepEqual(cleanRes.warnings, []);
+  assert.equal(await readFile(path.join(cleanReceiver, 'app.js'), 'utf8'), 'console.log(1);\n', 'the note example was not applied');
+  assert.equal(git(cleanReceiver, 'log', '-1', '--format=%s'), 'base', 'no commit from the note was applied');
+  assert.equal(existsSync(path.join(cleanReceiver, 'injected.txt')), false, 'the note example commit was not applied');
+
+  // 2. Work only: the note's heading + commits example before `## Uncommitted changes` is not a commits block.
+  const workOnly = path.join(dir, 'state-note-workonly');
+  git(dir, 'clone', '--quiet', fresh, workOnly);
+  git(workOnly, 'branch', '--quiet', '--set-upstream-to=origin/main');
+  await writeFile(path.join(workOnly, 'app.js'), 'console.log(2);\n');
+  const workCaptured = await captureCodeState(workOnly);
+  assert.equal(workCaptured.commitsPatch, '');
+  assert.ok(workCaptured.workPatch.length > 0);
+  const workNote = `Format notes:\n\n## Code state\n\n<!-- baton:commits -->\n\`\`\`diff\n${injected.trimEnd()}\n\`\`\`\n\n## Uncommitted changes\n\n${fakeWork}\n`;
+  const workMd = renderHandoff({ name: 'handoff/headwork', note: workNote, captured: workCaptured });
+  const workParsed = parseHandoff(workMd);
+  assert.ok(workParsed);
+  assert.equal(workParsed.commitsPatch, '', 'no commits patch from the note');
+  assert.equal(workParsed.workPatch, workCaptured.workPatch, 'the real work patch');
+  assert.equal(handoffNote(workMd), workNote.trim());
+  const workReceiver = path.join(dir, 'state-note-workonly-receiver');
+  git(dir, 'clone', '--quiet', fresh, workReceiver);
+  const workRes = await resumeHandoff(workReceiver, workParsed, 'baton/headwork');
+  assert.equal(workRes.matches, true, workRes.warnings.join('; '));
+  assert.deepEqual(workRes.warnings, []);
+  assert.equal(git(workReceiver, 'log', '-1', '--format=%s'), 'newer', 'no commit from the note was applied');
+  assert.equal(existsSync(path.join(workReceiver, 'injected.txt')), false);
+  assert.equal(await readFile(path.join(workReceiver, 'app.js'), 'utf8'), 'console.log(2);\n', 'the real work patch was applied');
+
+  // 3. Both blocks, with the heading inside a fenced example and a pasted table of another handoff
+  // in the note: the whole note reads back and both real patches are chosen.
+  const both = await captureCodeState(sender);
+  assert.ok(both.commitsPatch.length > 0 && both.workPatch.length > 0);
+  const otherTable = renderHandoff({
+    name: 'handoff/other',
+    note: 'Other handoff.',
+    captured: {
+      state: { ...both.state, remote: 'https://example.invalid/other.git', branch: 'other', base: 'f'.repeat(40), base_ref: 'origin/other', commits: 7, files: ['other.ts'], tree: '1'.repeat(40) },
+      commitsPatch: '',
+      workPatch: '',
+    },
+  }).split('\n').slice(0, 20).join('\n');
+  assert.ok(otherTable.includes('## Code state') && otherTable.includes('| Working tree |'));
+  const fencedNote = `The tail looks like this:\n\n\`\`\`md\n${otherTable}\n\`\`\`\n\nThe block format:\n\n<!-- baton:work -->\n\`\`\`diff\n${fakeWork}\n\`\`\`\n\nThat was an example.`;
+  const fencedMd = renderHandoff({ name: 'handoff/fenced', note: fencedNote, captured: both });
+  assert.equal(handoffNote(fencedMd), fencedNote, 'note with a fenced heading and pasted table');
+  const fencedParsed = parseHandoff(fencedMd);
+  assert.ok(fencedParsed);
+  assert.equal(fencedParsed.commitsPatch, both.commitsPatch, 'real commits patch');
+  assert.equal(fencedParsed.workPatch, both.workPatch, 'real work patch');
+  assert.equal(renderHandoff({ name: 'handoff/fenced', note: handoffNote(fencedMd), captured: fencedParsed }), fencedMd, 'round trip is stable');
+
+  // 4. A hand-edited handoff whose code-state table is gone still ends the note at its heading and
+  // reads the blocks after it.
+  const editBase = renderHandoff({ name: 'handoff/edit', note: 'Hand note.', captured: both });
+  const edited = editBase.replace(/## Code state\n\n\| \| \|[\s\S]*?\n## Resume/, '## Code state\n\n(hand-written summary)\n\n## Resume');
+  assert.notEqual(edited, editBase);
+  assert.equal(handoffNote(edited), 'Hand note.');
+  const editedParsed = parseHandoff(edited);
+  assert.ok(editedParsed);
+  assert.equal(editedParsed.commitsPatch, both.commitsPatch);
+  assert.equal(editedParsed.workPatch, both.workPatch);
+});
+
 test('every brief writer recognises a brief Baton wrote after it was saved with CRLF, and overwrites it', async () => {
   const text = `${HANDOFF_MARK}\n\n# Handoff\n`;
   assert.equal(carriesMark(`${HANDOFF_MARK}\r\n\r\n# Handoff\r\n`, HANDOFF_MARK), true);
