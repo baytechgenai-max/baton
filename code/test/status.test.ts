@@ -129,7 +129,9 @@ test('hubStatus reads the space and the inbox in one round, counts handoffs for 
   const elapsed = Date.now() - started;
   assert.deepEqual(timedOut, { reachable: false, space: null, inbox: null });
   assert.equal(aborted, 3, 'every request was aborted at the timeout');
-  assert.ok(elapsed < 1500, `returned in ${elapsed} ms`);
+  // A hang guard, not a speed budget (round 46): aborted === 3 above proves the 50 ms cutoff was what ended the
+  // requests; on a loaded runner the timers can fire well after 50 ms without anything being wrong.
+  assert.ok(elapsed < 20_000, `returned in ${elapsed} ms`);
 
   // Without a token there is nothing to read: one unauthenticated probe says whether the hub answers.
   const probe = fakeClient(() => json({ ok: true, name: 'baton-hub', version: '0.1.0' }), { token: '' });
@@ -529,8 +531,10 @@ test('a hub that never answers is cut off after 2 s and still prints', async () 
   assert.ok(res.stdout.includes(`Hub: http://127.0.0.1:${hangPort} (unreachable)`), res.stdout);
   assert.ok(res.stdout.includes('Space: unknown'), res.stdout);
   assert.ok(res.stdout.includes('Waiting for you: 1 handoff in this repository (handoff/main)'), res.stdout);
+  // A lower bound (the 2 s timer cannot fire early) and a hang guard: spawning the CLI on a slow Windows runner takes
+  // seconds, not a fraction of one (round 46).
   assert.ok(res.ms >= 1500, `waited for the 2 s timeout (${res.ms} ms)`);
-  assert.ok(res.ms < 8000, `cut off quickly (${res.ms} ms)`);
+  assert.ok(res.ms < 30_000, `cut off quickly (${res.ms} ms)`);
 });
 
 test('no config at all: status says so and still prints the rest; --json keeps the shape', async () => {

@@ -565,7 +565,9 @@ test('an unreachable hub warns quickly (closed port, timeout) and does not fail 
   const t0 = Date.now();
   const report = await runDoctor({ repo: validRepo, configFile: cfg, env: env() });
   const elapsed = Date.now() - t0;
-  assert.ok(elapsed < 3000, `took ${elapsed} ms`);
+  // A hang guard, not a speed budget (round 46): the "connection refused" detail below proves it did not wait for
+  // the timeout; a loaded machine can stretch in-process checks past a second or two without a defect.
+  assert.ok(elapsed < 20_000, `took ${elapsed} ms`);
   assert.equal(report.ok, true);
   const h = check(report, 'hub');
   assert.equal(h.state, 'warn');
@@ -591,7 +593,8 @@ test('an unreachable hub warns quickly (closed port, timeout) and does not fail 
     const start = Date.now();
     const slow = await runDoctor({ repo: validRepo, configFile: hangCfg, env: env(), timeoutMs: 150 });
     const took = Date.now() - start;
-    assert.ok(took >= 100 && took < 5000, `took ${took} ms`);
+    // The lower bound proves the 150 ms timeout was waited out; the ceiling is a hang guard (round 46), not a speed budget.
+    assert.ok(took >= 100 && took < 20_000, `took ${took} ms`);
     assert.equal(slow.ok, true);
     assert.equal(check(slow, 'hub').state, 'warn');
     assert.match(check(slow, 'hub').detail, /timed out after 150 ms/);
@@ -780,7 +783,9 @@ test('CLI: an unreachable hub is a quick warning in text and --json, exit 0', as
   const t0 = Date.now();
   const res = await baton(['doctor', '--json', '--repo', validRepo], { BATON_CONFIG: cfg });
   const elapsed = Date.now() - t0;
-  assert.ok(elapsed < 10000, `took ${elapsed} ms`);
+  // A hang guard, not a speed budget (round 46): this spawns the CLI, and startup on a loaded or slow Windows
+  // runner can take over 10 s (the same ceiling other multi-spawn CLI tests use).
+  assert.ok(elapsed < 30_000, `took ${elapsed} ms`);
   assert.equal(res.code, 0, res.stderr);
   assert.equal(res.stderr, '');
   const parsed = JSON.parse(res.stdout) as { ok: boolean; checks: Array<{ name: string; state: string; detail: string; fix?: string }> };

@@ -6,6 +6,13 @@ All notable changes to the published packages (`baton-protocol`, `baton-hub`, `b
 
 First public release. Not on npm yet: publishing waits on the GitHub organization name (see `reviews/2026-12-11-release-readiness.md`).
 
+- **Test robustness (round 46)** (test-only; no product change): five wall-clock ceilings in
+  `code/test/status.test.ts` and `code/test/doctor.test.ts` (1.5 s, 3 s, 5 s, 8 s, 10 s) became hang guards
+  (20–30 s), with the lower bounds that prove the timeouts unchanged; three hub connection tests in
+  `backend/test/connections.test.ts` (slow-loris headers, trickled body, streams outliving the request timeout)
+  now use 2–2.5 s server deadlines instead of 200–600 ms, so a stalled client on a loaded runner is not timed
+  out before it writes.
+
 ### baton-hub
 
 - Self-hosted hub: REST API, live events over SSE and long-poll, and the web UI, in one Node.js process.
