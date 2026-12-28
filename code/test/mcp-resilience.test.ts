@@ -1350,10 +1350,12 @@ test('all 12 tools over raw stdio and the HTTP gateway: wrong-typed arguments, o
       const GATEWAY_BODY_CAP = 4 * 1024 * 1024;
       for (const s of slices) {
         for (const raw of [s.optionalOnly ? undefined : s.wrong, ...(s.over !== undefined ? [s.over] : [])].filter((v) => v !== undefined)) {
-          // The gateway refuses anything over its 4 MB body cap before the tool sees it. A 25 MB over-limit value would make
-          // the client upload far more than that; on Windows the early 413 can then fail the upload with "fetch failed".
-          // Send just over the cap instead (the exact boundary is covered by the 4 MB cap test above).
-          const value = typeof raw === 'string' && raw.length > GATEWAY_BODY_CAP ? 'x'.repeat(GATEWAY_BODY_CAP + 1) : raw;
+          // The gateway refuses anything over its 4 MB body cap before the tool sees it (the exact boundary is covered by
+          // the 4 MB cap test above). An over-limit string far larger than the cap (the 25 MB content value) cannot reach
+          // the tool through the gateway at all, and uploading it only to be cut off by an early 413 failed with
+          // "fetch failed" on Windows, so the gateway matrix skips values over the cap.
+          if (typeof raw === 'string' && raw.length > GATEWAY_BODY_CAP) continue;
+          const value = raw;
           const body = { jsonrpc: '2.0', id, method: 'tools/call', params: { name: s.tool, arguments: { [s.key]: value } } };
           const res = await post(body);
           if (Buffer.byteLength(JSON.stringify(body)) > 4 * 1024 * 1024) {
