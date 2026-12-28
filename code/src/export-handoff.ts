@@ -24,6 +24,11 @@ import { humanSize } from './server.js';
  * it is written — secrets as `***`, home folders as `~` — and capped; the count is in `masked`.
  * The content is the stored handoff markdown (which already carries a masked brief if it has one),
  * masked again the same way; nothing else is added (no reasoning, tool output or file contents).
+ *
+ * Readable documents: `renderHandoffMarkdown` / `renderHandoffHtml` (in `export-readable.ts`) render
+ * the SAME export object as a document a person can read — the JSON stays the format and the source
+ * of truth — and append the export JSON itself, unchanged, between two marker comments so
+ * `parseHandoffExport` reads a `.md` or `.html` back exactly as it reads the `.json`.
  */
 
 /** Marks the file as a Baton handoff export. */
@@ -47,7 +52,21 @@ export const HANDOFF_EXPORT_LIMITS = {
   note: 2000,
   hub: 1000,
   tree: 200,
+  /** A readable document (.md or .html) on disk, bytes: the 2 MB export JSON plus its rendered text and escaping. */
+  readableBytes: 16 * 1024 * 1024,
 } as const;
+
+/**
+ * Readable documents (`baton export-handoff --md` / `--html`). A document names its kind near the
+ * top (`HANDOFF_DOC_MARKER` is an HTML comment in the Markdown, `HANDOFF_DOC_KIND` a meta tag in
+ * the HTML) and ends with the export JSON itself between two marker comment lines. The JSON is
+ * embedded with its `--` written as `-\u002d` (valid JSON that reads back as `--`, as the handoff
+ * header does), so the embedded text can never hold a `-->` that would end a comment early.
+ */
+export const HANDOFF_DOC_MARKER = 'baton-handoff-document:v1';
+export const HANDOFF_DOC_KIND = 'baton-handoff-document';
+export const HANDOFF_DOC_BEGIN = '<!-- baton-handoff-export:begin -->';
+export const HANDOFF_DOC_END = '<!-- baton-handoff-export:end -->';
 
 export interface HandoffExport {
   format: typeof HANDOFF_EXPORT_FORMAT;
@@ -177,6 +196,36 @@ function bad(message: string): never {
   throw new Error(`Invalid handoff export: ${message}`);
 }
 
+const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const DOC_BEGIN_LINE = new RegExp(`(?:^|\\r?\\n)${escapeRe(HANDOFF_DOC_BEGIN)}(?=\\r?\\n|$)`, 'g');
+const DOC_END_LINE = new RegExp(`\\r?\\n${escapeRe(HANDOFF_DOC_END)}(?=\\r?\\n|$)`);
+
+/**
+ * The export JSON embedded in a readable document, with where it sits: between a begin marker line
+ * and the end marker line that follows it (the last begin marker wins, so marker text quoted in the
+ * handoff content cannot hide the real block). Undefined when the text has no begin marker line.
+ * A begin marker with no end marker after it is a cut-off document: that throws.
+ */
+function embeddedBlock(text: string): { payload: string; start: number; end: number } | undefined {
+  let begin = -1;
+  for (const m of text.matchAll(DOC_BEGIN_LINE)) begin = m.index! + m[0].length - HANDOFF_DOC_BEGIN.length;
+  if (begin < 0) return undefined;
+  const start = begin + HANDOFF_DOC_BEGIN.length;
+  const rest = text.slice(start);
+  const endMatch = DOC_END_LINE.exec(rest);
+  if (!endMatch) {
+    throw new Error(
+      'Not a handoff export: the embedded handoff export block is not complete (its begin marker has no end marker after it; the document was cut off).',
+    );
+  }
+  return { payload: rest.slice(endMatch.index === 0 ? 0 : 0, endMatch.index).replace(/^\r?\n/, ''), start, end: start + endMatch.index };
+}
+
+/** The export JSON embedded in a readable document (see `HANDOFF_DOC_BEGIN`), or undefined. */
+export function extractHandoffExportPayload(text: string): string | undefined {
+  return embeddedBlock(text)?.payload;
+}
+
 function isObj(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 }
@@ -263,13 +312,28 @@ function checkRecord(v: unknown): LocalHandoff {
 
 /** Parse and validate a handoff export: size, format, version, checksum, then every field and cap. */
 export function parseHandoffExport(text: string): HandoffExport {
-  const bytes = Buffer.byteLength(text, 'utf8');
-  if (bytes > L.bytes) throw new Error(`The handoff export is too large (${bytes} bytes; the limit is ${L.bytes} bytes).`);
+  // A readable document (`.md` / `.html` from `baton export-handoff --md` / `--html`) carries the
+  // export JSON itself at its end: read that the same way as a `.json` file.
+  const block = embeddedBlock(text);
+  let json = text;
+  let payloadBytes = 0;
+  if (block) {
+    json = block.payload;
+    payloadBytes = Buffer.byteLength(json, 'utf8');
+    if (payloadBytes > L.bytes) throw new Error(`The handoff export is too large (${payloadBytes} bytes; the limit is ${L.bytes} bytes).`);
+  } else {
+    const bytes = Buffer.byteLength(text, 'utf8');
+    if (bytes > L.bytes) throw new Error(`The handoff export is too large (${bytes} bytes; the limit is ${L.bytes} bytes).`);
+  }
   let raw: unknown;
   try {
-    raw = JSON.parse(text);
+    raw = JSON.parse(json);
   } catch {
-    throw new Error('Not a handoff export: the file is not valid JSON.');
+    throw new Error(
+      block
+        ? 'Not a handoff export: the embedded handoff export block is not valid JSON (the document was changed or cut off).'
+        : 'Not a handoff export: the file is not valid JSON. It holds no embedded handoff export block (a readable export from `baton export-handoff --md` or `--html` carries one).',
+    );
   }
   if (!isObj(raw)) throw new Error('Not a handoff export: the file must hold a JSON object.');
   if (raw.format !== HANDOFF_EXPORT_FORMAT) {
@@ -312,8 +376,15 @@ export function parseHandoffExport(text: string): HandoffExport {
 export async function readHandoffExportFile(file: string): Promise<HandoffExport> {
   const info = await stat(file).catch(() => undefined);
   if (!info?.isFile()) throw new Error(`Handoff export not found: ${file}`);
-  if (info.size > L.bytes) throw new Error(`The handoff export is too large (${info.size} bytes; the limit is ${L.bytes} bytes): ${file}`);
-  return parseHandoffExport(await readFile(file, 'utf8'));
+  if (info.size > L.readableBytes) {
+    throw new Error(`The handoff export is too large (${info.size} bytes; the limit is ${L.bytes} bytes, or ${L.readableBytes} bytes for a readable document): ${file}`);
+  }
+  const text = await readFile(file, 'utf8');
+  // A plain JSON export holds to 2 MB; a readable document only holds its embedded payload to it.
+  if (info.size > L.bytes && !text.includes(`\n${HANDOFF_DOC_BEGIN}`)) {
+    throw new Error(`The handoff export is too large (${info.size} bytes; the limit is ${L.bytes} bytes): ${file}`);
+  }
+  return parseHandoffExport(text);
 }
 
 const newestFirst = (a: LocalHandoff, b: LocalHandoff): number => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id);
@@ -391,16 +462,27 @@ function resumeArg(name: string): string {
   return /\s/.test(name) ? JSON.stringify(name) : name;
 }
 
-/** The summary `baton export-handoff --out FILE` prints: what was written and how to import it. */
-export function renderExportHandoff(exp: HandoffExport, opts: { file: string; bytes: number }): string {
+/** The summary `baton export-handoff --out|--md|--html FILE` prints: what was written and how to import it. */
+export function renderExportHandoff(exp: HandoffExport, opts: { file: string; bytes: number; format?: 'json' | 'md' | 'html' }): string {
   const h = exp.record;
   const contentBytes = Buffer.byteLength(exp.content, 'utf8');
   const to = h.to ? `; to ${h.to}` : '';
+  const format = opts.format ?? 'json';
+  const what =
+    format === 'json'
+      ? `${HANDOFF_EXPORT_FORMAT} v${exp.version}`
+      : `${format === 'html' ? 'HTML' : 'Markdown'}, ${HANDOFF_EXPORT_FORMAT} v${exp.version} embedded`;
+  const next =
+    format === 'json'
+      ? 'send the file over chat; on the other machine, in the same repository:'
+      : format === 'html'
+        ? 'open it in a browser, or print it from there; it still imports:'
+        : 'read it as it is; it still imports:';
   return [
-    `Exported handoff ${h.name} v${h.version} (${h.id}) to ${opts.file} (${humanSize(opts.bytes)}, ${HANDOFF_EXPORT_FORMAT} v${exp.version}, checksum ${exp.checksum.slice(0, 12)}…):`,
+    `Exported handoff ${h.name} v${h.version} (${h.id}) to ${opts.file} (${humanSize(opts.bytes)}, ${what}, checksum ${exp.checksum.slice(0, 12)}…):`,
     `  state: ${stateOf(h)}${h.picked_up ? ` by ${h.picked_up.by.user}/${h.picked_up.by.agent}@${h.picked_up.by.machine}` : h.sent ? ` to ${h.sent.hub}` : ''}; from ${h.from.user}/${h.from.agent}@${h.from.machine}${to}; created ${when(h.created_at)}`,
     `  content: ${humanSize(contentBytes)} of markdown; ${exp.masked} secret(s) masked${exp.truncated ? '; shortened to fit' : ''} (secrets as ***, home folders as ~, as in baton brief and baton report)`,
-    `  send the file over chat; on the other machine, in the same repository:  baton import ${path.basename(opts.file)}   then   baton resume ${resumeArg(h.name)}`,
+    `  ${next}  baton import ${path.basename(opts.file)}   then   baton resume ${resumeArg(h.name)}`,
   ].join('\n');
 }
 

@@ -156,6 +156,7 @@ export const COMMAND_OPTIONS: Record<string, CommandOptionRule> = {
   tags: { allow: ['repo'], hint: { tag: 'to add or remove a tag on a bundle use `baton tag` / `baton untag`; `baton bundles --tag TAG` filters the bundle list' } },
   activity: { allow: ['limit'] },
   'archive export': { allow: ['out'] },
+  'export-handoff': { allow: ['out', 'md', 'html', 'version', 'repo'] },
   'archive import': { allow: [] },
   pin: { allow: ['repo', 'space'] },
   unpin: { allow: ['repo', 'space'] },

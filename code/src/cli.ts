@@ -31,7 +31,8 @@ import { bundleSummary, bundleToRecord, importBundle, listBundles, makeBundle, p
 import type { HandoffBundle } from './bundle.js';
 import { renderVerify, verifyBundleFile } from './verify.js';
 import { compareBundles, readCompareFile, renderCompareBundles } from './compare-bundles.js';
-import { HANDOFF_EXPORT_FORMAT, importHandoffExport, parseHandoffExport, renderExportHandoff, runExportHandoff, serializeHandoffExport } from './export-handoff.js';
+import { HANDOFF_DOC_KIND, HANDOFF_DOC_MARKER, HANDOFF_EXPORT_FORMAT, importHandoffExport, parseHandoffExport, renderExportHandoff, runExportHandoff, serializeHandoffExport } from './export-handoff.js';
+import { renderHandoffHtml, renderHandoffMarkdown } from './export-readable.js';
 import { inspectBundles, renderBundles } from './bundles.js';
 import { importSpaceArchive, readSpaceArchiveFile, renderArchiveExport, renderArchiveImport, runSpaceArchive, serializeSpaceArchive } from './archive.js';
 import { collectBundleTags, readBundleTags, renderBundleTag, renderBundleTags, renderBundleTagsOne, renderBundleUntag, tagBundle, untagBundle } from './bundle-tags.js';
@@ -340,8 +341,12 @@ const HELP = [
   '                         sha256 checksum (format "baton-handoff-export", version 1). Secrets and home',
   '                         folders are masked as in the brief and the report (*** and ~). No --out: the',
   '                         file JSON prints to stdout; --out FILE writes it and prints a summary with how',
-  '                         to import it; --json prints the file JSON to stdout either way.',
-  '                         [--out FILE] [--version N] [--repo DIR] [--json]',
+  '                         to import it; --json prints the file JSON to stdout either way. --md FILE or',
+  '                         --html FILE writes it as a readable document instead (Markdown, or one',
+  '                         self-contained print-friendly HTML page: no scripts, no external requests,',
+  '                         escaped text) carrying the same export JSON at its end, so `baton import`',
+  '                         reads the .md or .html back the same way as the JSON.',
+  '                         [--out FILE] [--md FILE] [--html FILE] [--version N] [--repo DIR] [--json]',
   '                         [--json: { format, version, created_at, masked, truncated, record, content, checksum }]',
   '',
   'Portable session bundles: move a session brief to a machine with no session store and no hub [--repo DIR]',
@@ -356,7 +361,9 @@ const HELP = [
   '                         `baton handoff --from-session <id>` finds it (then `baton resume` as usual).',
   '                         A handoff export (from `baton export-handoff`) is checked the same way and',
   '                         added to this repository\'s local handoffs (.git/baton/handoffs), so',
-  '                         `baton resume <name>` picks it up.',
+  '                         `baton resume <name>` picks it up. A Markdown or HTML handoff document',
+  '                         (`baton export-handoff --md` / `--html`) works too: its embedded export JSON is',
+  '                         read the same way.',
   '  verify <FILE.baton.json>',
   '                         check a bundle without importing or writing anything: format, version,',
   '                         checksum (recomputed as `baton export` writes it) and a masked summary of',
@@ -1281,7 +1288,14 @@ async function looksLikeHandoffExport(file: string): Promise<boolean> {
   try {
     const buf = Buffer.alloc(4096);
     const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
-    return new RegExp(`"format"\\s*:\\s*"${HANDOFF_EXPORT_FORMAT}"`).test(buf.subarray(0, bytesRead).toString('utf8'));
+    const head = buf.subarray(0, bytesRead).toString('utf8');
+    // A JSON export names its format near the top; a readable document (--md / --html) names its
+    // kind there (an HTML comment in Markdown; a meta tag in the HTML head).
+    return (
+      new RegExp(`"format"\\s*:\\s*"${HANDOFF_EXPORT_FORMAT}"`).test(head) ||
+      head.includes(HANDOFF_DOC_MARKER) ||
+      head.includes(`name="${HANDOFF_DOC_KIND}"`)
+    );
   } finally {
     await fh.close();
   }
@@ -1861,23 +1875,31 @@ async function main(): Promise<void> {
       // One local handoff from this repository's store as one portable JSON file to send over chat:
       // the record, the markdown content (masked as in the brief and the report) and a sha256
       // checksum. Read-only; --out writes the file, otherwise stdout is the file JSON itself.
+      // --md FILE or --html FILE writes the same export as a readable document instead (with the
+      // export JSON embedded, so `baton import` reads the document back the same way).
       const version = versionFlag();
       const repoDir = path.resolve(values.repo ?? '.');
+      const targets: ('out' | 'md' | 'html')[] = (['out', 'md', 'html'] as const).filter((k) => values[k] !== undefined);
+      if (targets.length > 1) throw new Error('Give one of --out FILE, --md FILE or --html FILE, not more than one.');
+      const target = targets[0];
+      if (target === 'out' && values.out === '') throw new Error('--out must name a file: baton export-handoff [name] --out FILE.');
+      if (target === 'md' && values.md === '') throw new Error('--md must name a file: baton export-handoff [name] --md FILE.');
+      if (target === 'html' && values.html === '') throw new Error('--html must name a file: baton export-handoff [name] --html FILE.');
       const exp = await runExportHandoff(repoDir, { ...(rest[0] !== undefined ? { ref: rest[0] } : {}), ...(version !== undefined ? { version } : {}) });
-      const text = serializeHandoffExport(exp);
-      if (values.out === undefined) {
+      if (target === undefined) {
         // The file JSON itself on stdout, so `baton export-handoff > handoff.json` writes the same file.
         console.log(JSON.stringify(exp, null, 2));
         return;
       }
-      const file = path.resolve(values.out);
-      await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(file, text);
+      const format = target === 'out' ? 'json' : target;
+      const text = format === 'json' ? serializeHandoffExport(exp) : format === 'md' ? renderHandoffMarkdown(exp) : renderHandoffHtml(exp);
+      const file = path.resolve(format === 'json' ? values.out! : format === 'md' ? values.md! : values.html!);
+      await writeOutFile(file, text, format === 'html' ? 'the HTML handoff document' : format === 'md' ? 'the Markdown handoff document' : 'the handoff export');
       if (values.json) {
         console.log(JSON.stringify(exp, null, 2));
         return;
       }
-      console.log(renderExportHandoff(exp, { file, bytes: Buffer.byteLength(text, 'utf8') }));
+      console.log(renderExportHandoff(exp, { file, bytes: Buffer.byteLength(text, 'utf8'), format }));
       return;
     }
 
