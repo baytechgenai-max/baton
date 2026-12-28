@@ -59,9 +59,9 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 /** The MCP server as `baton mcp-config --client codex` starts it: `--agent codex`, nothing about a hub. */
-async function agent(cwd: string, extra: Record<string, string> = {}): Promise<Client> {
-  const transport = new StdioClientTransport({ command: process.execPath, args: [...program('mcp'), '--agent', 'codex'], env: env(extra), cwd, stderr: 'ignore' });
-  const client = new Client({ name: 'codex', version: '0.0.0' });
+async function agent(cwd: string, extra: Record<string, string> = {}, as = 'codex'): Promise<Client> {
+  const transport = new StdioClientTransport({ command: process.execPath, args: [...program('mcp'), '--agent', as], env: env(extra), cwd, stderr: 'ignore' });
+  const client = new Client({ name: as, version: '0.0.0' });
   await client.connect(transport);
   clients.push(client);
   return client;
@@ -166,4 +166,111 @@ test('with a hub set up, baton_resume with a name still asks the hub, not the re
   const inbox = await call(codex, 'baton_inbox', { repo });
   assert.equal(inbox.res.isError, true);
   assert.ok(!/in this repository/.test(inbox.text), inbox.text);
+});
+
+test('no hub: baton_publish with code_from and from_session keeps the handoff in the repository, as `baton handoff` does', async () => {
+  const pub = path.join(dir, 'pub');
+  git(dir, 'init', '--quiet', '-b', 'main', pub);
+  await mkdir(path.join(pub, 'src'));
+  await writeFile(path.join(pub, 'src', 'server.js'), 'listen(80);\n');
+  git(pub, 'add', '-A');
+  git(pub, 'commit', '--quiet', '-m', 'base');
+  await writeFile(path.join(pub, 'src', 'server.js'), 'listen(port());\n');
+  await writeFile(path.join(pub, 'src', 'port.js'), 'export const port = () => Number(process.env.PORT ?? 8080);\n');
+  await writeFile(path.join(pub, '.env'), 'API_TOKEN=abc123secretvalue\n');
+  const PUB_SESSION = '7a1b2c3d-0000-4000-8000-00000000f00d';
+  await writeClaude(path.join(home, '.claude'), pub, PUB_SESSION, claudeSession(pub, PUB_SESSION, path.join(home, 'notes.txt')));
+  const before = git(pub, 'status', '--porcelain');
+
+  const codex = await agent(pub);
+  // `from_session: true` is "latest"; prompts stay home unless asked for; a Claude Code session goes to Codex.
+  const quiet = await call(codex, 'baton_publish', { code_from: pub, from_session: true, content: 'Over to Claude Code, by MCP.' });
+  assert.ok(!quiet.res.isError, quiet.text);
+  assert.match(quiet.text, /Handed off, in this repository \(no hub\): handoff\/main v1 id=lh_\S+ by alice\/codex@a1 .*\| to: codex \| waiting/);
+  assert.match(quiet.text, /  brief: prompts left out, 3 plan step\(s\), 2 file\(s\), 2 failing command\(s\), 2 open question\(s\); \d+ secret\(s\) masked/);
+  assert.match(quiet.text, /  the next agent runs, in this folder or a worktree of this repository: baton resume/);
+  assert.equal(quiet.res.structuredContent.handoff.name, 'handoff/main');
+  assert.equal(quiet.res.structuredContent.handoff.to, 'codex');
+  assert.deepEqual(quiet.res.structuredContent.handoff.from, { user: 'alice', agent: 'codex', machine: 'a1' });
+  assert.equal(quiet.res.structuredContent.brief.agent, 'claude-code');
+  assert.equal(quiet.res.structuredContent.brief.target, 'codex');
+  assert.equal(quiet.res.structuredContent.brief.prompts_omitted, true);
+  assert.deepEqual(quiet.res.structuredContent.brief.files, [
+    { path: 'src/server.js', change: 'edited' },
+    { path: 'src/port.js', change: 'created' },
+  ]);
+  // Kept inside .git: the folder is as it was, the brief and the code are there, the secret file and the prompt are not.
+  assert.equal(git(pub, 'status', '--porcelain'), before);
+  const md = await readFile(path.join(pub, '.git', 'baton', 'handoffs', `${quiet.res.structuredContent.handoff.id}.md`), 'utf8');
+  assert.match(md, /<!-- baton-handoff:v1 /);
+  assert.match(md, /## Session brief/);
+  assert.match(md, /Over to Claude Code, by MCP\./);
+  assert.match(md, /Left out \(may hold secrets\)/);
+  assert.ok(!md.includes('b/\.env'), 'the secret file is not in the patch');
+  for (const leak of LEAKS) assert.ok(!md.includes(leak), `"${leak}" in the stored handoff`);
+  assert.ok(!md.includes('--port flag to the server'), 'the prompt stayed home');
+
+  // Claude Code finds it waiting and picks it up in place, with the brief as a CLAUDE.md block.
+  const claude = await agent(pub, {}, 'claude-code');
+  assert.match((await call(claude, 'baton_inbox', { repo: pub })).text, /1 handoff\(s\) waiting in this repository \(no hub\)/);
+  const resumed = await call(claude, 'baton_resume', { repo: pub });
+  assert.ok(!resumed.res.isError, resumed.text);
+  assert.match(resumed.text, /Picked up handoff\/main v1 from alice\/codex@a1 in place, on main\./);
+  assert.match(resumed.text, /Pickup recorded as alice\/claude-code@a1 in this repository \(no hub\)/);
+  assert.match(resumed.text, /# CLAUDE\.md: handoff from a Claude Code session/);
+  assert.match(resumed.text, /The sender left the prompts out of this handoff\./);
+  assert.match(resumed.text, /Over to Claude Code, by MCP\./);
+  for (const leak of LEAKS) assert.ok(!resumed.text.includes(leak), `"${leak}" in the tool result`);
+
+  // With prompts: true and an explicit name: the first and latest request travel; a second handoff is its own record.
+  const loud = await call(codex, 'baton_publish', { name: 'handoff/loud', code_from: pub, from_session: 'claude-code', prompts: true });
+  assert.ok(!loud.res.isError, loud.text);
+  assert.match(loud.text, /Handed off, in this repository \(no hub\): handoff\/loud v1 .*\| to: codex \| waiting/);
+  assert.match(loud.text, /  brief: goal, 3 plan step\(s\), 2 file\(s\), 2 failing command\(s\), 2 open question\(s\)/);
+  assert.equal(loud.res.structuredContent.brief.prompts_omitted, undefined);
+  assert.equal(loud.res.structuredContent.handoff.message, 'Claude Code session brief and code, for codex');
+  const loudMd = await readFile(path.join(pub, '.git', 'baton', 'handoffs', `${loud.res.structuredContent.handoff.id}.md`), 'utf8');
+  assert.match(loudMd, /\*\*Goal\*\* \(the first request\):/);
+  assert.match(loudMd, /Add a --port flag to the server, default 8080, and make the tests pass\./);
+  assert.match(loudMd, /\*\*Latest request:\*\*/);
+  assert.match(loudMd, /Also accept PORT from the environment\./);
+  for (const leak of LEAKS) assert.ok(!loudMd.includes(leak), `"${leak}" in the stored handoff`);
+
+  // code_from without a session still keeps a plain code handoff in the repository.
+  const plain = await call(codex, 'baton_publish', { name: 'handoff/plain', code_from: pub, content: 'Just the code.' });
+  assert.ok(!plain.res.isError, plain.text);
+  assert.match(plain.text, /Handed off, in this repository \(no hub\): handoff\/plain v1/);
+  assert.equal(plain.res.structuredContent.brief, undefined);
+  assert.deepEqual(plain.res.structuredContent.handoff.from, { user: 'alice', agent: 'codex', machine: 'a1' });
+});
+
+test('no hub: baton_publish refuses a publish that is not a code handoff, and option pairs that make no sense', async () => {
+  const codex = await agent(repo);
+  const plain = await call(codex, 'baton_publish', { name: 'notes/nope.md', content: 'no hub, no file to publish' });
+  assert.equal(plain.res.isError, true);
+  assert.match(plain.text, /No hub set up: baton_publish keeps a handoff in this repository only with "code_from"/);
+  const file = await call(codex, 'baton_publish', { path: path.join(repo, 'src', 'server.js') });
+  assert.equal(file.res.isError, true);
+  assert.match(file.text, /No hub set up: baton_publish keeps a handoff in this repository only with "code_from"/);
+
+  const promptsAlone = await call(codex, 'baton_publish', { code_from: repo, prompts: true });
+  assert.equal(promptsAlone.res.isError, true);
+  assert.match(promptsAlone.text, /"prompts" goes with "from_session"/);
+  const sessionAlone = await call(codex, 'baton_publish', { from_session: true });
+  assert.equal(sessionAlone.res.isError, true);
+  assert.match(sessionAlone.text, /"from_session" needs "code_from"/);
+  const both = await call(codex, 'baton_publish', { path: path.join(repo, 'src', 'server.js'), code_from: repo });
+  assert.equal(both.res.isError, true);
+  assert.match(both.text, /Give either "path" or "code_from", not both/);
+
+  // No session for that checkout: says so and saves nothing.
+  const empty = path.join(dir, 'nosess');
+  git(dir, 'init', '--quiet', '-b', 'main', empty);
+  await writeFile(path.join(empty, 'a.txt'), 'x\n');
+  git(empty, 'add', '-A');
+  git(empty, 'commit', '--quiet', '-m', 'base');
+  const missing = await call(codex, 'baton_publish', { code_from: empty, from_session: 'claude-code' });
+  assert.equal(missing.res.isError, true);
+  assert.match(missing.text, /No Claude Code session found for nosess/);
+  assert.deepEqual(await listLocal(empty), []);
 });

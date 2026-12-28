@@ -25,7 +25,8 @@ import { buildReport, renderReportHtml, renderReportMarkdown } from './report.js
 import { briefNextStep, captureCodeState, fallbackCommitter, handoffNote, parseHandoff, receivingAgent, renderHandoff, resumeAckNote, resumeHandoff, resumeSummary, writeAiderHandoff, writeClineRules, writeCopilotInstructions, writeCursorRule, writeGeminiContext, writeGooseHints, writeCrushContext, writeForgeContext, writeOmpContext, writeKimiContext, writeAmazonQRules, writeCodebuffContext, writeCodewhaleContext, writeFreehandContext, writeVibeContext, writeDeepCodeContext, writeOpenHandsContext, writePiContext, writeJcodeContext, writeJanusContext, writeReasonixContext, writeQoderContext, writeQoderCNContext, writeDroidContext, writeDevinContext, writeOpenCodeInstructions, writeQwenContext, writeRooRules, writeZedRules, writeContinueRules } from './handoff.js';
 import type { CodeState } from './handoff.js';
 import { AGENT_LABEL, findSessions, pickSession, readSession } from './session.js';
-import type { SessionAgent, SessionRecord } from './session.js';
+import type { SessionRecord } from './session.js';
+import { briefLine, defaultHandoffTarget, sessionForHandoff } from './handoff-session.js';
 import { bundleSummary, bundleToRecord, importBundle, listBundles, makeBundle, pickBundle, readBundleFile, serializeBundle } from './bundle.js';
 import type { HandoffBundle } from './bundle.js';
 import { renderVerify, verifyBundleFile } from './verify.js';
@@ -1250,33 +1251,6 @@ async function localIdentity(): Promise<{ user: string; agent: string; machine: 
   return { user: cfg.user, agent: cfg.agent === 'unknown' ? 'cli' : cfg.agent, machine: cfg.machine };
 }
 
-/**
- * The session `handoff --from-session` builds its brief from: a session found in the local agent
- * stores, or (when none matches, e.g. on a machine with no session store) a bundle registered
- * with `baton import` in this repository.
- */
-async function sessionForHandoff(
-  repo: string,
-  root: string[],
-  wanted: string,
-): Promise<{ rec: SessionRecord; agent: SessionAgent; id: string; modified: number; fromBundle: boolean }> {
-  const sessions = await findSessions(root);
-  let session;
-  try {
-    session = await pickSession(sessions, wanted, repo);
-  } catch (err) {
-    const imported = await listBundles(repo).catch(() => []);
-    if (imported.length === 0) throw err;
-    const bundle = pickBundle(imported, wanted);
-    const rec = bundleToRecord(bundle, { root: repo });
-    return { rec, agent: rec.agent, id: rec.id, modified: Date.parse(bundle.created_at) || Date.now(), fromBundle: true };
-  }
-  // OpenCode's database or Cline 4.x's could not be read here: its sessions were not (all) among those to pick from.
-  for (const [agent, why] of Object.entries(sessions.unreadableBy ?? {})) if (agent !== session.agent) console.error(`warning: ${why}`);
-  const rec = await readSession(session);
-  return { rec, agent: session.agent, id: session.id, modified: session.modified, fromBundle: false };
-}
-
 /** Whether a file starts like a handoff bundle (`"format": "baton-handoff-bundle"`), read from its first bytes. */
 async function looksLikeBundle(file: string): Promise<boolean> {
   const fh = await open(file, 'r').catch(() => undefined);
@@ -1596,7 +1570,7 @@ async function main(): Promise<void> {
         const root = [captured.root ?? repo, repo];
         const { rec, agent: sourceAgent, id: sessionId, modified, fromBundle } = await sessionForHandoff(repo, root, fromSession);
         // The receiving agent: --to, or by default the other of Claude Code and Codex (from Cursor, Gemini CLI, OpenCode, Copilot CLI, Cline, Aider, Roo Code, Kilo Code, Zed, Copilot Chat in VS Code, Goose, Continue, Qwen Code, Crush, Kimi CLI, Codebuff, Codewhale, Freehand, Forge, OpenHands, Mistral Vibe, Amazon Q Developer CLI, Deep Code CLI, MiMo Code, oh-my-pi, pi, jcode, Janus, Reasonix, Qoder CLI, Qoder CLI CN, Factory Droid CLI or Devin CLI: Codex; from Open Interpreter, a fork of Codex: Claude Code).
-        const target = values.to ?? (sourceAgent === 'codex' || sourceAgent === 'open-interpreter' ? 'claude-code' : 'codex');
+        const target = values.to ?? defaultHandoffTarget(sourceAgent);
         // Published as the agent whose session this is (alice/claude-code), unless --agent or the config names one.
         if (!values.agent && ident.agent === 'cli') ident.agent = sourceAgent;
         const briefRoot = fromBundle ? [repo, ...(rec.cwd ? [rec.cwd] : [])] : root;
@@ -1629,9 +1603,7 @@ async function main(): Promise<void> {
       const message = values.message ?? (note.trim().split('\n')[0].slice(0, 200) || (brief ? `${AGENT_LABEL[brief.agent]} session brief and code, for ${brief.target}` : undefined));
       const s = captured.state;
       const codeLine = `  code: ${s.branch} at ${s.head.slice(0, 12)}, starts from ${s.base.slice(0, 12)}${s.base_ref ? ` (${s.base_ref})` : c ? ' (not on a remote: the receiver needs this commit)' : ''}, ${s.commits} unpushed commit(s), ${s.files.length} uncommitted file(s)`;
-      const briefLine = brief
-        ? `  brief: ${brief.prompts_omitted ? 'prompts left out' : 'goal'}, ${brief.plan.length} plan step(s), ${brief.files.length} file(s), ${brief.failed.length} failing command(s), ${brief.questions.length} open question(s); ${brief.masked} secret(s) masked`
-        : '';
+      const briefText = brief ? briefLine(brief) : '';
       if (!c) {
         const { handoff, dir } = await saveLocal(captured.root ?? repo, { name, content, from: { user: ident.user, agent: ident.agent, machine: ident.machine }, to, message, tree: s.tree, branch: s.branch });
         show(
@@ -1641,7 +1613,7 @@ async function main(): Promise<void> {
             `  kept in ${shortPath(dir)}: inside .git, so never committed or pushed; every worktree of this repository sees it`,
             codeLine,
             s.skipped.length ? `  left out (names suggest secrets): ${s.skipped.join(', ')}` : '',
-            briefLine,
+            briefText,
             `  the next agent runs, in this folder or a worktree of this repository:  baton resume`,
             `    (or, connected once with \`baton mcp-config\`, it calls baton_resume with this folder as repo)`,
             `    (the newest waiting handoff; \`baton resume ${name}\` names this one, \`baton resume --list\` lists them)`,
@@ -1665,7 +1637,7 @@ async function main(): Promise<void> {
           `${res.unchanged ? 'Unchanged (identical to the latest version)' : 'Handed off'}: ${artifactLine(res.artifact)}`,
           codeLine,
           s.skipped.length ? `  left out (names suggest secrets): ${s.skipped.join(', ')}` : '',
-          briefLine,
+          briefText,
           `  the receiver runs: baton resume ${name}${brief ? `   (their agent can call baton_resume)` : ''}`,
           `  on this machine, in this same folder too: nothing is rebuilt, the receiving agent just gets the brief`,
         ]
