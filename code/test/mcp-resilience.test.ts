@@ -1127,3 +1127,261 @@ test('baton_publish options and baton_template: wrong types, unknown templates a
     }
   }
 });
+
+// ---------------------------------------------------------------------------------------------
+// All 12 tools: a tool × malformed-value matrix over the SDK client, raw stdio and the gateway
+
+// One valid call per tool (the fields filled below), so a single-key mutation reaches the handler.
+const MATRIX_BASE: Record<string, Record<string, unknown>> = {
+  baton_publish: { name: 'matrix/one.txt', content: 'hi' },
+  baton_fetch: { ref: 'matrix/one.txt' },
+  baton_list: {},
+  baton_inbox: {},
+  baton_resume: { repo: '.' },
+  baton_ack: { id: 'art_000000000000' },
+  baton_template: {},
+  baton_history: { name: 'matrix/one.txt' },
+  baton_share: { id: 'art_000000000000' },
+  baton_delete: { id: 'art_000000000000' },
+  baton_space: {},
+  baton_gallery: {},
+};
+
+/** A value that is of the key's type (so only the type rule itself can refuse it). */
+function otherOfType(v: unknown): unknown[] {
+  if (typeof v === 'string') return ['x'];
+  if (typeof v === 'boolean') return [false, true];
+  if (typeof v === 'number') return [1];
+  if (Array.isArray(v)) return [['x']];
+  return [];
+}
+
+const HOSTILE = ['\u001b[31mRED\u001b[0m', 'a\u0000b', 'line1\nline2\r\nline3', '../../etc/passwd', '<script>alert(1)</script>', '"quote\' back\\slash', '$(rm -rf /) ; `id`', 'sk-' + 'x'.repeat(30), '\u202e\u200b\ufeffzero', '😀😀'];
+const WRONG = [null, [], {}, 0, -1, 1e20, true, 'x', ['x'], { x: 1 }];
+const LIMIT: Record<string, number> = { name: INPUT_LIMITS.name, ref: INPUT_LIMITS.ref, id: INPUT_LIMITS.id, to: INPUT_LIMITS.to, message: INPUT_LIMITS.message, tag: INPUT_LIMITS.tag, note: INPUT_LIMITS.note, q: INPUT_LIMITS.query, author: INPUT_LIMITS.author, kind: INPUT_LIMITS.kind, branch: INPUT_LIMITS.branch, path: INPUT_LIMITS.path, repo: INPUT_LIMITS.path };
+
+interface MatrixCase {
+  tool: string;
+  label: string;
+  args: Record<string, unknown>;
+  /** 'refuse': the schema or the handler must say no; 'any': a clean answer either way is fine. */
+  expect: 'refuse' | 'any';
+}
+
+function malformedMatrix(artifactId: string): MatrixCase[] {
+  const cases: MatrixCase[] = [];
+  for (const tool of Object.keys(MATRIX_BASE)) {
+    const base = { ...MATRIX_BASE[tool], ...(tool === 'baton_ack' || tool === 'baton_share' ? { id: artifactId } : {}) };
+    for (const [key, value] of Object.entries(base)) {
+      for (const v of WRONG) {
+        if (v === 'x' && typeof value === 'string') continue; // a string is valid for a string key
+        cases.push({ tool, label: `${key}=${JSON.stringify(v).slice(0, 20)}`, args: { ...base, [key]: v }, expect: 'refuse' });
+      }
+      const over = LIMIT[key];
+      if (over !== undefined && typeof value === 'string') {
+        cases.push({ tool, label: `${key} over its limit`, args: { ...base, [key]: 'x'.repeat(over + 1) }, expect: 'refuse' });
+      }
+      for (const h of HOSTILE) {
+        if (typeof value !== 'string') continue;
+        cases.push({ tool, label: `${key}=hostile`, args: { ...base, [key]: h }, expect: 'any' });
+      }
+    }
+    cases.push({ tool, label: 'unknown keys', args: { ...base, zzz_unknown: { a: 1 } }, expect: 'any' });
+    cases.push({ tool, label: '__proto__', args: JSON.parse(`{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}}${JSON.stringify(base).length > 2 ? ',' + JSON.stringify(base).slice(1, -1) : ''}}`), expect: 'any' });
+  }
+  // Tool-specific option pairs and ranges the schemas cannot express.
+  const p = MATRIX_BASE.baton_publish!;
+  for (const extra of [
+    { from_session: 'latest' }, { from_session: true }, { prompts: true }, { path: 'note.md', code_from: '.' },
+    { path: 'note.md', from_session: 'latest' }, { code_from: '/no/such/folder' },
+  ]) cases.push({ tool: 'baton_publish', label: `options ${JSON.stringify(extra).slice(0, 60)}`, args: { name: 'matrix/two.txt', content: 'y', ...extra }, expect: 'refuse' });
+  for (const [key, v] of [['version', 0], ['version', -1], ['version', 1.5], ['version', 1e20], ['max_bytes', 0], ['max_bytes', -1], ['max_bytes', 1.5]] as const) {
+    cases.push({ tool: 'baton_fetch', label: `${key}=${v}`, args: { ref: 'matrix/one.txt', [key]: v }, expect: 'refuse' });
+  }
+  for (const v of [0, -1, 201, 1e20, 1.5]) cases.push({ tool: 'baton_list', label: `limit=${v}`, args: { limit: v }, expect: 'refuse' });
+  for (const v of [31, -1, 1.5, '30']) cases.push({ tool: 'baton_inbox', label: `wait_seconds=${JSON.stringify(v)}`, args: { wait_seconds: v }, expect: 'refuse' });
+  for (const v of ['a b', '-x', '../x']) cases.push({ tool: 'baton_resume', label: `branch=${v}`, args: { repo: '.', branch: v }, expect: 'refuse' });
+  for (const v of ['nope', 'CODE', 'x'.repeat(INPUT_LIMITS.template + 1), null]) cases.push({ tool: 'baton_resume', label: `format=${JSON.stringify(v)}`, args: { repo: '.', format: v }, expect: 'refuse' });
+  for (const v of ['nope', '', 'x'.repeat(INPUT_LIMITS.template + 1)]) cases.push({ tool: 'baton_template', label: `name=${JSON.stringify(v).slice(0, 20)}`, args: { name: v }, expect: v === 'nope' || v === '' ? 'refuse' : 'refuse' });
+  return cases;
+}
+
+/** The reply text of a tool result, and whether it is a clean refusal (no stack, a named reason). */
+function refusalProblem(tool: string, label: string, reply: any): string | undefined {
+  const text = replyText(reply);
+  const isError = reply?.result?.isError ?? reply?.isError;
+  if (isError !== true) return `${tool} ${label}: not refused: ${text.slice(0, 160)}`;
+  if (!/^(Input validation error:|Baton error:|No handoff in this repository's store)/.test(text)) return `${tool} ${label}: unexpected error text: ${text.slice(0, 200)}`;
+  if (/\n\s+at |node:internal|\.js:\d+:\d+/.test(text)) return `${tool} ${label}: stack trace in the reply`;
+  return undefined;
+}
+
+test('all 12 tools: a malformed-value matrix is refused cleanly (in process), the space still answers and nothing is polluted', { timeout: 180_000 }, async () => {
+  const seeder = new HubClient({ hub: hub.url, token, user: 'bob', agent: 'codex', machine: 'b1' });
+  const seeded = await seeder.publish({ name: 'matrix/one.md', content: '# one\n', to: 'matrix' });
+  const server = buildServer(new HubClient({ hub: hub.url, token, user: 'matrix', agent: 'claude-code', machine: 'm1' }));
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverSide);
+  const client = new Client({ name: 'matrix', version: '0.0.0' });
+  await client.connect(clientSide);
+  const result: string[] = [];
+  try {
+    // The publish baseline creates the artifact fetch/history use; ack/share/delete seed their own.
+    const first: any = await client.callTool({ name: 'baton_publish', arguments: { name: 'matrix/one.txt', content: 'hi' } });
+    assert.equal(first.isError, undefined, replyText(first));
+    const cases = malformedMatrix(seeded.artifact.id);
+    const started = Date.now();
+    for (const c of cases) {
+      let reply: any;
+      try {
+        reply = await client.callTool({ name: c.tool, arguments: c.args });
+      } catch (err) {
+        result.push(`${c.tool} ${c.label}: threw ${String((err as Error).message).slice(0, 160)}`);
+        continue;
+      }
+      const isError = reply?.result?.isError ?? reply?.isError;
+      const problem = refusalProblem(c.tool, c.label, reply);
+      if (problem && (c.expect === 'refuse' || isError === true)) result.push(problem);
+      if (c.expect === 'any' && isError === true) {
+        const text = replyText(reply);
+        if (/\n\s+at |node:internal/.test(text)) result.push(`${c.tool} ${c.label}: stack trace`);
+      }
+    }
+    const ms = Date.now() - started;
+    assert.deepEqual(result, [], `${cases.length} cases in ${ms} ms`);
+    assert.ok(ms < 60_000, `the matrix took ${ms} ms, so nothing hung`);
+
+    // The session still works, and no prototype key was picked up by the server.
+    const space: any = await client.callTool({ name: 'baton_space', arguments: {} });
+    assert.equal(space.isError, undefined);
+    assert.equal(({} as Record<string, unknown>).polluted, undefined, 'Object.prototype was not polluted');
+    assert.equal(Object.prototype.hasOwnProperty.call(Object.prototype, 'polluted'), false);
+  } finally {
+    await client.close();
+  }
+});
+
+test('all 12 tools over raw stdio and the HTTP gateway: wrong-typed arguments, over-limit strings and junk JSON-RPC get clean answers, and the server keeps serving', { timeout: 180_000 }, async () => {
+  // One wrong-typed key and one over-limit string per tool, plus a non-object `arguments` for each.
+  const slices: { tool: string; key: string; wrong: unknown; over?: string; optionalOnly?: boolean }[] = [
+    { tool: 'baton_publish', key: 'content', wrong: [], over: 'x'.repeat(INPUT_LIMITS.content + 1) },
+    { tool: 'baton_fetch', key: 'ref', wrong: {}, over: 'x'.repeat(INPUT_LIMITS.ref + 1) },
+    { tool: 'baton_list', key: 'limit', wrong: 'many' },
+    { tool: 'baton_inbox', key: 'wait_seconds', wrong: 'long' },
+    { tool: 'baton_resume', key: 'repo', wrong: [], over: 'x'.repeat(INPUT_LIMITS.path + 1) },
+    { tool: 'baton_ack', key: 'id', wrong: 5, over: 'x'.repeat(INPUT_LIMITS.id + 1) },
+    { tool: 'baton_template', key: 'name', wrong: {}, over: 'x'.repeat(INPUT_LIMITS.template + 1) },
+    { tool: 'baton_history', key: 'name', wrong: [], over: 'x'.repeat(INPUT_LIMITS.name + 1) },
+    { tool: 'baton_share', key: 'id', wrong: false, over: 'x'.repeat(INPUT_LIMITS.id + 1) },
+    { tool: 'baton_delete', key: 'id', wrong: [], over: 'x'.repeat(INPUT_LIMITS.id + 1) },
+    { tool: 'baton_space', key: '', wrong: undefined, optionalOnly: true },
+    { tool: 'baton_gallery', key: 'tag', wrong: [], over: 'x'.repeat(INPUT_LIMITS.tag + 1) },
+  ];
+
+  const REQUIRED_ARG_TOOLS = new Set(['baton_fetch', 'baton_resume', 'baton_ack', 'baton_history', 'baton_share', 'baton_delete']);
+
+  // Raw stdio.
+  {
+    const scratchDir = await scratch('matrix-stdio');
+    const m = new RawMcp(scratchDir.env({ BATON_HUB: hub.url, BATON_TOKEN: token }), scratchDir.home);
+    try {
+      m.send(initRequest(1));
+      await m.waitMessage(byId(1), 'initialize');
+      let id = 10;
+      const expectRefusal = (reply: any, what: string): void => {
+        const text = replyText(reply);
+        assert.equal(reply.result?.isError, true, `${what}: ${text.slice(0, 200)}`);
+        assert.match(text, /^Input validation error:/, what);
+        assert.ok(!/\n\s+at |node:internal/.test(text), `${what}: no stack`);
+      };
+      for (const s of slices) {
+        if (!s.optionalOnly) {
+          m.call(id, s.tool, { [s.key]: s.wrong });
+          expectRefusal(await m.waitMessage(byId(id), `${s.tool} ${s.key} wrong type`), `${s.tool} ${s.key} wrong type`);
+          id++;
+        }
+        if (s.over !== undefined) {
+          m.call(id, s.tool, { [s.key]: s.over });
+          expectRefusal(await m.waitMessage(byId(id), `${s.tool} ${s.key} over its limit`), `${s.tool} ${s.key} over its limit`);
+          id++;
+        }
+        // Non-object `arguments`: a well-formed reply (a tool with required fields refuses it; one
+        // whose fields are all optional may read null as no arguments).
+        m.send({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: s.tool, arguments: null } });
+        const raw = await m.waitMessage((x) => x.id === id, `${s.tool} null arguments`);
+        assert.ok('result' in raw || 'error' in raw, `${s.tool} null arguments: ${JSON.stringify(raw).slice(0, 160)}`);
+        if (raw.error !== undefined) assert.equal(raw.error.code, -32602, `${s.tool} null arguments`);
+        if (REQUIRED_ARG_TOOLS.has(s.tool)) assert.ok(raw.error?.code === -32602 || raw.result?.isError === true, `${s.tool} null arguments must be refused`);
+        assert.ok(!String(raw.error?.message ?? '').includes('\n    at '), 'no stack in the SDK error');
+        id++;
+      }
+      // Junk the matrix does not cover: unknown method, __proto__ as a tool name, a batch, a truncated line.
+      for (const [label, line, code] of [
+        ['unknown method', JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/nope' }), -32601],
+        ['tool named __proto__', JSON.stringify({ jsonrpc: '2.0', id: id + 1, method: 'tools/call', params: { name: '__proto__', arguments: {} } }), -32602],
+        ['batch', JSON.stringify([{ jsonrpc: '2.0', id: 'b', method: 'ping' }]), STDIO_INVALID_REQUEST_CODE],
+        ['truncated json', '{"jsonrpc":"2.0","id":"t","method":"tools/call"', STDIO_PARSE_ERROR_CODE],
+      ] as const) {
+        m.sendRaw(line);
+        const reply = await m.waitMessage((x) => x.error?.code === code, label);
+        assert.equal(reply.error.code, code, label);
+        assert.ok(!String(reply.error.message).includes('\n    at '), label);
+      }
+      id += 2;
+      // Still serving, and no line was corrupted.
+      m.send({ jsonrpc: '2.0', id: 'alive', method: 'tools/call', params: { name: 'baton_template', arguments: {} } });
+      const alive = await m.waitMessage(byId('alive'), 'template after the matrix');
+      assert.equal(alive.result.structuredContent.total, 3);
+      assert.deepEqual(m.unparsed, []);
+      assert.equal(m.hasExited, false);
+    } finally {
+      await m.close();
+    }
+  }
+
+  // HTTP gateway.
+  {
+    const gateway = await startGateway({ hub: hub.url, port: 0 });
+    const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-baton-user': 'matrix', 'x-baton-agent': 'claude-code', 'x-baton-machine': 'm1' };
+    const post = (body: unknown): Promise<Response> => fetch(gateway.url, { method: 'POST', headers, body: JSON.stringify(body) });
+    const sseMessages = (text: string): any[] => text.split('\n').filter((l) => l.startsWith('data:')).map((l) => JSON.parse(l.slice(5).trim()));
+    try {
+      let id = 1;
+      for (const s of slices) {
+        for (const value of [s.optionalOnly ? undefined : s.wrong, ...(s.over !== undefined ? [s.over] : [])].filter((v) => v !== undefined)) {
+          const body = { jsonrpc: '2.0', id, method: 'tools/call', params: { name: s.tool, arguments: { [s.key]: value } } };
+          const res = await post(body);
+          if (Buffer.byteLength(JSON.stringify(body)) > 4 * 1024 * 1024) {
+            // Over the gateway's 4 MB body cap (its own exact boundary test covers that): still a clean refusal.
+            assert.equal(res.status, 413, `${s.tool} ${s.key}`);
+            const err = (await res.json()) as any;
+            assert.deepEqual(err.error, { code: STDIO_TOO_LARGE_CODE, message: 'Payload Too Large: Request body must not exceed 4194304 bytes' });
+            id++;
+            continue;
+          }
+          assert.equal(res.status, 200, `${s.tool} ${s.key}`);
+          const msg = sseMessages(await res.text())[0];
+          const text = replyText(msg);
+          assert.equal(msg.result?.isError, true, `${s.tool} ${s.key}: ${text.slice(0, 160)}`);
+          assert.match(text, /^Input validation error:/, `${s.tool} ${s.key}`);
+          assert.ok(!/\n\s+at |node:internal/.test(text), `${s.tool} ${s.key}: no stack`);
+          id++;
+        }
+        const nullArgs = await post({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: s.tool, arguments: null } });
+        const nullMsg = sseMessages(await nullArgs.text())[0];
+        assert.ok(nullMsg.result !== undefined || nullMsg.error !== undefined, `${s.tool} null arguments`);
+        if (nullMsg.error !== undefined) assert.equal(nullMsg.error.code, -32602, `${s.tool} null arguments`);
+        if (REQUIRED_ARG_TOOLS.has(s.tool)) assert.ok(nullMsg.error?.code === -32602 || nullMsg.result?.isError === true, `${s.tool} null arguments must be refused`);
+        id++;
+      }
+      const proto = await post({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'constructor', arguments: {} } });
+      assert.equal(sseMessages(await proto.text())[0].error?.code, -32602);
+      const health = await fetch(gateway.url.replace('/mcp', '/healthz'));
+      assert.equal(health.status, 200, 'the gateway still serves');
+      const space = await post({ jsonrpc: '2.0', id: id + 100, method: 'tools/call', params: { name: 'baton_space', arguments: {} } });
+      assert.equal(sseMessages(await space.text())[0].result?.isError, undefined, 'and still answers tools');
+    } finally {
+      await gateway.close();
+    }
+  }
+});

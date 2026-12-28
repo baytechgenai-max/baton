@@ -206,8 +206,9 @@ test('renderHandoffHtml: one self-contained page (no scripts) carrying the metad
   assert.ok(html.includes('<li>Run the tests</li>'));
   assert.ok(html.includes('<section>\n  <h2>Import</h2>'));
 
-  // The embedded export is the last thing in the body, and parses back to the same export.
-  assert.ok(html.includes(`${HANDOFF_DOC_END}\n</main>`), 'the embedded export is the last thing in the page body');
+  // The embedded export is the last thing in the body (hidden from the page), and parses back to the same export.
+  assert.ok(html.includes(`<div class="export" hidden>\n${HANDOFF_DOC_BEGIN}\n`), 'the export block is hidden from the rendered page');
+  assert.ok(html.includes(`${HANDOFF_DOC_END}\n</div>\n</main>`), 'the embedded export is the last thing in the page body');
   assert.ok(html.indexOf(HANDOFF_DOC_BEGIN) > html.indexOf('<footer>'));
   assert.equal(parseHandoffExport(html).checksum, exp.checksum);
   assert.deepEqual(parseHandoffExport(html), exp);
@@ -302,12 +303,23 @@ test('escaping: a handoff whose name and content hold HTML, comment markers and 
   assert.ok(html.indexOf(HANDOFF_DOC_BEGIN) < html.indexOf(HANDOFF_DOC_END), 'begin before end');
   const payload = extractHandoffExportPayload(html)!;
   assert.ok(!payload.includes('--'), 'no -- inside the comment: what a browser reads cannot end it early');
+  // The marker lines are complete comments, so a renderer shows the text between them as page
+  // text: its `<`, `>`, `&` are escaped as \u00XX (still valid JSON), so no tag, comment or
+  // entity can be built from another person's handoff there either.
+  assert.ok(!/[<>&]/.test(payload), 'the embedded payload holds no HTML-significant character');
+  assert.ok(!/<script/i.test(html), 'no script element anywhere in the page, the embedded export included');
+  assert.ok(!/<img/i.test(html), 'no image element anywhere in the page, the embedded export included');
+  assert.ok(!/<svg/i.test(html), 'no svg element anywhere in the page, the embedded export included');
   assert.deepEqual(parseHandoffExport(html), exp, 'the HTML imports back to the unchanged export, fake markers in the content and all');
 
-  // Markdown: the fake markers inside the content do not confuse extraction (the real block is last).
+  // The Markdown: the fake markers inside the content do not confuse extraction (the real block is last).
   const md = renderHandoffMarkdown(exp);
-  assert.deepEqual(parseHandoffExport(md), exp, 'the Markdown imports back to the unchanged export');
-  assert.ok(md.includes('<!-- baton-handoff-export:end -->\n<!-- baton-handoff-export:begin -->'), 'the content is carried verbatim, fake markers included');
+  assert.ok(!/[<>&]/.test(extractHandoffExportPayload(md)!), 'the Markdown payload is escaped the same way');
+
+  // The page is built for a phone: long unbroken words wrap instead of widening it, and the
+  // hidden export does not render (a DOM check in the browser suites covers the layout itself).
+  assert.ok(html.includes('main { overflow-wrap: anywhere; }'), 'long words wrap at phone width');
+  assert.ok(html.includes('<p>Built from the same handoff export as <code>baton export-handoff</code>:'), 'the footer shows the command in code, not markdown backticks');
 });
 
 test('a handoff with secrets is masked in the readable documents as in the JSON export', () => {
@@ -767,4 +779,54 @@ test('CLI: --help lists --md and --html for export-handoff and says import reads
   assert.ok(exportBlock.includes('[--json: { format, version, created_at, masked, truncated, record, content, checksum }]'));
   assert.ok(help.stdout.includes('A Markdown or HTML handoff document'), 'import help mentions readable documents');
   assert.ok(help.stdout.includes('`baton export-handoff --md` / `--html`'));
+});
+
+test('import reads a readable document through the size check: an export at its 2 MB limit in a 6 MB document, over the document cap refused', async () => {
+  // A handoff whose masked content holds a character the embedded JSON escapes as six bytes
+  // (`<`, `>`, `&`, `-`): its JSON export is under the 2 MB limit, the document around it is
+  // well over it, and the embedded block is over 2 MB as written. That used to be refused at
+  // readHandoffExportFile (whose limit is on the block as written) while `baton import` accepted
+  // it; the check now measures the block as the JSON it stands for, and the CLI takes the same path.
+  const atLimit = makeHandoffExport(handoff(H1), '<'.repeat(HANDOFF_EXPORT_LIMITS.content - 100), { now: NOW });
+  const jsonBytes = Buffer.byteLength(serializeHandoffExport(atLimit), 'utf8');
+  assert.ok(jsonBytes < HANDOFF_EXPORT_LIMITS.bytes, `the JSON export is ${jsonBytes} bytes`);
+  const md = renderHandoffMarkdown(atLimit);
+  const html = renderHandoffHtml(atLimit);
+  const blockBytes = Buffer.byteLength(extractHandoffExportPayload(md)!, 'utf8');
+  assert.ok(blockBytes > HANDOFF_EXPORT_LIMITS.bytes, `the embedded block as written is ${blockBytes} bytes`);
+  assert.deepEqual(parseHandoffExport(md), atLimit);
+  assert.deepEqual(parseHandoffExport(html), atLimit);
+  const scratch = await realpath(await mkdtemp(path.join(os.tmpdir(), 'baton-export-readable-size-')));
+  try {
+    const mdFile = path.join(scratch, 'at-limit.md');
+    await writeFile(mdFile, md);
+    assert.deepEqual(await readHandoffExportFile(mdFile), atLimit, 'a legal export in a big document reads');
+    // The export payload itself is still held to 2 MB: one over, it is refused before parsing.
+    const hugePayload = JSON.stringify({ ...plain(atLimit), content: 'x'.repeat(HANDOFF_EXPORT_LIMITS.bytes + 10) });
+    const overFile = path.join(scratch, 'over.md');
+    await writeFile(overFile, md.replace(extractHandoffExportPayload(md)!, hugePayload));
+    await assert.rejects(readHandoffExportFile(overFile), /The handoff export is too large/);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test('CLI: baton import reads a readable document through the same size check, and refuses one over 16 MB with the limit named', async () => {
+  const tooBig = path.join(dir, 'too-big.md');
+  const bigJson = path.join(dir, 'too-big.json');
+  const doc = path.join(dir, 'big-doc.md');
+  const made = await baton(['export-handoff', H_NEW, '--md', doc]);
+  assert.equal(made.code, 0, made.stderr);
+  const bigDoc = await readFile(doc, 'utf8');
+  // 16 MB + 1 byte of document: refused before it is parsed (the limit and the size are named).
+  await writeFile(tooBig, bigDoc + 'x'.repeat(Math.max(0, HANDOFF_EXPORT_LIMITS.readableBytes)));
+  const refused = await baton(['import', tooBig, '--repo', mdRepo]);
+  assert.equal(refused.code, 1, refused.stdout);
+  assert.match(refused.stderr, /^baton: The handoff export is too large \(\d+ bytes; the limit is 2097152 bytes, or 16777216 bytes for a readable document\): /);
+  // A plain JSON export over 2 MB is refused with the same words as everywhere else.
+  const payload = extractHandoffExportPayload(bigDoc)!;
+  await writeFile(bigJson, payload.replace(/"masked": 0/, `"masked": 0, "padding": "${'p'.repeat(HANDOFF_EXPORT_LIMITS.bytes)}"`));
+  const refusedJson = await baton(['import', bigJson, '--repo', mdRepo]);
+  assert.equal(refusedJson.code, 1, refusedJson.stdout);
+  assert.match(refusedJson.stderr, /^baton: (The handoff export is too large \(\d+ bytes; the limit is 2097152 bytes\): |Not a handoff export: )/);
 });

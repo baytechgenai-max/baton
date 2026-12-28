@@ -31,7 +31,7 @@ import { bundleSummary, bundleToRecord, importBundle, listBundles, makeBundle, p
 import type { HandoffBundle } from './bundle.js';
 import { renderVerify, verifyBundleFile } from './verify.js';
 import { compareBundles, readCompareFile, renderCompareBundles } from './compare-bundles.js';
-import { HANDOFF_DOC_KIND, HANDOFF_DOC_MARKER, HANDOFF_EXPORT_FORMAT, importHandoffExport, parseHandoffExport, renderExportHandoff, runExportHandoff, serializeHandoffExport } from './export-handoff.js';
+import { HANDOFF_DOC_KIND, HANDOFF_DOC_MARKER, HANDOFF_EXPORT_FORMAT, importHandoffExport, parseHandoffExport, readHandoffExportFile, renderExportHandoff, runExportHandoff, serializeHandoffExport } from './export-handoff.js';
 import { renderHandoffHtml, renderHandoffMarkdown } from './export-readable.js';
 import { inspectBundles, renderBundles } from './bundles.js';
 import { importSpaceArchive, readSpaceArchiveFile, renderArchiveExport, renderArchiveImport, runSpaceArchive, serializeSpaceArchive } from './archive.js';
@@ -1911,7 +1911,9 @@ async function main(): Promise<void> {
       // A handoff export (from `baton export-handoff`) is validated the same way and added to this
       // repository's local handoff store (.git/baton/handoffs), where `baton resume` finds it.
       if (await looksLikeHandoffExport(source)) {
-        const exp = parseHandoffExport(await readFile(source, 'utf8'));
+        // `readHandoffExportFile` holds a plain JSON export to 2 MB and a readable .md / .html
+        // document to 16 MB before reading it; parsing the file here skipped that check.
+        const exp = await readHandoffExportFile(source);
         const { dir, file: stored, already } = await importHandoffExport(repoDir, exp);
         const h = exp.record;
         show(

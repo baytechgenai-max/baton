@@ -57,4 +57,10 @@ test('quick filters in the route: status, kind and tag are read, validated and r
   assert.deepEqual(parseRoute(routeQuery(route)), route);
   assert.equal(withRoute('?theme=dark&state=waiting&kind=diff&tag=plan&artifact=art_1', { tag: 'auth' }), 'theme=dark&tag=auth');
   assert.equal(withRoute('?state=waiting&tag=plan', {}), '');
+  // Hostile or repeated parameters are data: an invalid or repeated value never reaches the route.
+  assert.deepEqual(parseRoute('?state=%3Cscript%3E&kind=DIFF&tag=plan&tag=review'), { tag: 'plan' }, 'a bad status and an upper-case kind are dropped; the first tag wins');
+  assert.deepEqual(parseRoute('?state=%3Cscript%3E&kind=diff&tag=plan&tag=review'), { kind: 'diff', tag: 'plan' });
+  assert.deepEqual(parseRoute('?state=waiting&state=picked-up'), { state: 'waiting' }, 'the first value wins');
+  assert.deepEqual(parseRoute('?tag=' + encodeURIComponent('"><img src=x onerror=window.__pwned=1>')), {});
+  assert.deepEqual(parseRoute('?kind=' + encodeURIComponent('diff\u0000')), {});
 });
