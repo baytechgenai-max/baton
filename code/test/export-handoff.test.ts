@@ -586,7 +586,9 @@ test('CLI: --help lists export-handoff and its flags, and import mentions handof
   const help = await baton(['--help'], repo);
   assert.equal(help.code, 0, help.stderr);
   assert.match(help.stdout, /^  export-handoff \[name\]  one local handoff from this repository's store/m);
-  assert.ok(help.stdout.includes('[--out FILE] [--version N] [--repo DIR] [--json]'));
+  assert.ok(help.stdout.includes('[--out FILE] [--md FILE] [--html FILE] [--version N] [--repo DIR] [--json]'));
+  assert.ok(help.stdout.includes('--md FILE or'));
+  assert.ok(help.stdout.includes('--html FILE writes it as a readable document instead'));
   assert.ok(help.stdout.includes('[--json: { format, version, created_at, masked, truncated, record, content, checksum }]'));
   assert.ok(help.stdout.includes("A handoff export (from `baton export-handoff`) is checked the same way"));
 });

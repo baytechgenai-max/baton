@@ -28,8 +28,9 @@ export { BRIEF_LIMITS, buildBrief, formatBrief, formatFor, parseBrief, renderBri
 export type { BriefContext, BriefFormat, BriefOptions, SessionBrief } from './brief.js';
 export { BUNDLE_FORMAT, BUNDLE_LIMITS, BUNDLE_TAG_MAX, BUNDLE_TAG_RE, BUNDLE_TAG_RULE, BUNDLE_VERSION, bundleChecksum, bundleSummary, bundleTagsInput, bundleToRecord, importBundle, listBundleFiles, listBundles, makeBundle, parseBundle, parseBundleTag, pickBundle, readBundleFile, serializeBundle, validateBundleTags } from './bundle.js';
 export type { BundleRecord, BundleSummary, HandoffBundle } from './bundle.js';
-export { HANDOFF_EXPORT_FORMAT, HANDOFF_EXPORT_LIMITS, HANDOFF_EXPORT_VERSION, handoffExportChecksum, importHandoffExport, makeHandoffExport, parseHandoffExport, pickExportHandoff, readHandoffExportFile, renderExportHandoff, runExportHandoff, serializeHandoffExport } from './export-handoff.js';
+export { HANDOFF_DOC_BEGIN, HANDOFF_DOC_END, HANDOFF_DOC_KIND, HANDOFF_DOC_MARKER, HANDOFF_EXPORT_FORMAT, HANDOFF_EXPORT_LIMITS, HANDOFF_EXPORT_VERSION, extractHandoffExportPayload, handoffExportChecksum, importHandoffExport, makeHandoffExport, parseHandoffExport, pickExportHandoff, readHandoffExportFile, renderExportHandoff, runExportHandoff, serializeHandoffExport } from './export-handoff.js';
 export type { ExportHandoffOptions, HandoffExport } from './export-handoff.js';
+export { embedPayload, markdownToHtml, renderHandoffHtml, renderHandoffMarkdown } from './export-readable.js';
 export { ARCHIVE_PAGE, SPACE_ARCHIVE_FORMAT, SPACE_ARCHIVE_LIMITS, SPACE_ARCHIVE_VERSION, importSpaceArchive, listAllVersions, makeSpaceArchive, parseSpaceArchive, readSpaceArchiveFile, renderArchiveExport, renderArchiveImport, runSpaceArchive, serializeSpaceArchive, spaceArchiveChecksum } from './archive.js';
 export type { ArchiveHub, ArchiveImportEntry, ArchiveImportResult, MakeSpaceArchiveInput, SpaceArchive, SpaceArchiveArtifact, SpaceArchiveBlob, SpaceArchiveCounts, SpaceArchiveEntry } from './archive.js';
 export { DIFF_LIMITS, buildDiff, renderDiff } from './diff.js';

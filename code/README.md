@@ -71,12 +71,13 @@ baton resume [name|id] [--branch NAME] [--repo DIR]  # rebuild that code state h
                          # as Qwen Code (--agent qwen) to .qwen/QWEN.local.md, its personal context file (.baton/handoff.md when you have your own)
                          # as MiMo Code (--agent mimocode) to AGENTS.md (read with CLAUDE.md when a session starts; BATON-HANDOFF.md named in mimocode.json "instructions" when you have your own AGENTS.md)
                          # as oh-my-pi (--agent omp) to .omp/AGENTS.md, read as project context when a session starts at the top of the repo (.baton/handoff.md when you have your own)
-baton export-handoff [name] [--out FILE] [--version N] [--repo DIR] [--json]
+baton export-handoff [name] [--out FILE | --md FILE | --html FILE] [--version N] [--repo DIR] [--json]
                          # one local handoff from .git/baton/handoffs (the named one, or the newest) as one portable JSON file: the record, the masked markdown content and a sha256 checksum (format "baton-handoff-export", version 1); no --out: the file JSON on stdout; --out FILE writes it and prints how to import it; --json prints the file JSON to stdout either way; secrets and home folders masked as in the brief and the report; --json prints { format, version, created_at, masked, truncated, record, content, checksum }
+                         # --md FILE or --html FILE writes the same export as a readable document instead (Markdown with the content verbatim; one self-contained, print-friendly HTML page with no scripts and no external requests) and embeds the export JSON at its end, so `baton import` reads the .md or .html back the same way as the .json (same checksum and field checks); one of --out, --md, --html at a time
 baton export <session-id|latest|AGENT> --out FILE.baton.json
                          # one versioned JSON file with what a brief is built from (masked, capped, sha256 checksum)
-baton import FILE.baton.json
-                         # check version/checksum/fields; register it in .git/baton/sessions (never committed); a handoff export from `baton export-handoff` is checked the same way and added to .git/baton/handoffs, so `baton resume <name>` picks it up
+baton import FILE.baton.json | FILE.md | FILE.html
+                         # check version/checksum/fields; register it in .git/baton/sessions (never committed); a handoff export from `baton export-handoff` (or its readable --md / --html document, read from the embedded export JSON) is checked the same way and added to .git/baton/handoffs, so `baton resume <name>` picks it up
 baton verify <FILE.baton.json> [--json]
                          # check a bundle without importing or writing anything: format, version, checksum and fields; print OK and a masked summary (session id, agent, title, time, files changed, commands, next steps, exported at), or exit 1 with the reason; --json prints { ok, errors, summary }
 baton compare-bundles <A.baton.json> <B.baton.json> [--json]
