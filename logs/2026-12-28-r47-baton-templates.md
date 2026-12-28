@@ -85,27 +85,32 @@ next steps are read by `baton todo`.
 - **Read-only MCP works remotely.** `baton_template` touches no files or hub, so the remote HTTP
   gateway serves it like any other read tool; `--out` lives only on the CLI.
 
-## Gates (worktree, `sh ~/.cache/vibe-r13/heavy.sh baton npm run verify`)
+## Gates (merged tree `5ac9510` = `43ba191` + merge of `main` `4fdfcf7` (`r47/baton-gap`), `sh ~/.cache/vibe-r13/heavy.sh baton npm run verify`)
 
+- Merge: `main` (`4fdfcf7`, baton-gap: MCP `baton_publish` `from_session`/`prompts` and local-only
+  code handoffs, `code/src/handoff-session.ts`) merged into `r47/templates`; conflicts in
+  `STATUS.md`, `code/README.md` and `server.ts` instructions resolved keeping both features (all
+  twelve tools, `baton_template` sentence and baton_publish `code_from`/`from_session` sentences).
 - `npm run build`: pass (exit 0; backend, frontend, code, bundle-ui).
 - `npm run typecheck`: pass (exit 0; import boundaries ok; design tokens ok; `check-scripts: 42
   scripts parse`).
-- `npm test -w code`: 913 tests, 910 pass, 0 fail, 3 skipped (Node 20.19.4 on this shell: two zstd
-  tests need Node 22.15+, one node:sqlite test needs Node 22.13+), exit 0 (194.4 s).
-  `code/test/templates.test.ts`: 8/8 pass; `mcp.test.ts` 11/11; `http.test.ts` + CLI-args 14/14.
+- `npm test -w code`: 916 tests, 913 pass, 0 fail, 3 skipped (Node 20.19.4 on this shell: two zstd
+  tests need Node 22.15+, one node:sqlite test needs Node 22.13+), exit 0 (176.2 s).
+  `code/test/templates.test.ts`: 8/8 pass (3 unit, 4 real CLI, 1 real MCP); targeted
+  `templates.test.ts` + `mcp.test.ts` + `http.test.ts`: 24/24 pass after the merge.
 - `npm test -w backend`: 133/133 pass. `npm test -w frontend`: 92/92 pass.
 - `npm run check:pack`: pass (`baton-protocol` 4 files 4.7 KB; `baton-hub` 20 files 67.2 KB;
-  `baton-agent` 157 files 717.3 KB packed; `check-version: ok (0.1.0)`).
-- `npm run try`: ok (139.8 s).
+  `baton-agent` 159 files 719.8 KB packed; `check-version: ok (0.1.0)`).
+- `npm run try`: ok (144.4 s).
 - `npm run verify` itself exits 1 because the 3 browser checks fail to launch Chrome on this
   machine: `/Applications/Google Chrome.app` is an empty bundle, and their
   `chromium.launch({ channel: 'chrome' })` fails with `Chromium distribution 'chrome' is not found
   at /Applications/Google Chrome.app/Contents/MacOS/Google Chrome` (the same environment issue
-  noted in round 39's logs). Re-ran the same 3 suites in a cache copy (`~/.cache/vibe-r14/
-  r47-templates`) under `heavy.sh baton lockf -t 600 /tmp/headless-browser.lock`, with the launch
-  changed from `channel: 'chrome'` to Playwright's bundled Chromium 1259 and
-  `--use-mock-keychain --password-store=basic`: `test:dom` 13/13 pass, `test:app` ok (12 tool
-  calls through the host), `test:ui` ok.
+  noted in round 39's logs). Re-ran the same 3 suites on the merged tree in a cache copy
+  (`~/.cache/vibe-r14/r47-templates`) under `heavy.sh baton lockf -t 600
+  /tmp/headless-browser.lock`, with the launch changed from `channel: 'chrome'` to Playwright's
+  bundled Chromium 1259 and `--use-mock-keychain --password-store=basic`: `test:dom` 13/13 pass,
+  `test:app` ok (12 tool calls through the host), `test:ui` ok.
 
 ## Limits / still open
 
