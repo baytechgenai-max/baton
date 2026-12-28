@@ -24,6 +24,7 @@ const CHECKS = [
   'npm test -w code',
   'npm run test:dom -w frontend',
   'npm run test:app -w frontend',
+  'npm run test:doc -w frontend',
   'npm test -w backend',
   'npm run test:ui -w frontend',
   'npm run check:pack',

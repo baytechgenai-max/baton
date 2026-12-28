@@ -1289,6 +1289,7 @@ npm run demo:video  # record docs/demo.mp4 and docs/demo.gif (needs Chrome and f
 # Browser suites individually (need Google Chrome installed)
 npm run test:ui -w frontend     # hub web UI
 npm run test:app -w frontend    # in-chat MCP App in a sandboxed iframe, via the official App Bridge
+npm run test:doc -w frontend    # exported handoff HTML/Markdown documents in a browser (inert, self-contained, 390–1200 px)
 npm run visual -w frontend      # pixel-compare 18 web UI states with the previous run (`-- accept` takes a new baseline)
 
 node infra/bench.mjs 10000      # hub benchmark against a throwaway data directory

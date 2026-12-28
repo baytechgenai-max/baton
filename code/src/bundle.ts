@@ -523,7 +523,13 @@ export async function readBundleFile(file: string): Promise<HandoffBundle> {
   const info = await stat(file).catch(() => undefined);
   if (!info?.isFile()) throw new Error(`Handoff bundle not found: ${file}`);
   if (info.size > L.bytes) throw new Error(`The handoff bundle is too large (${info.size} bytes; the limit is ${L.bytes} bytes): ${file}`);
-  return parseBundle(await readFile(file, 'utf8'));
+  let text: string;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch (err) {
+    throw new Error(`Could not read handoff bundle ${file}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return parseBundle(text);
 }
 
 /** Turn a validated bundle back into a session record, with file paths resolved under `root`. */

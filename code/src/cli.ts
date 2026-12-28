@@ -1,6 +1,7 @@
 #!/usr/bin/env node
+import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, open, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +9,7 @@ import { parseArgs } from 'node:util';
 import { HubClient, HubError, NO_TOKEN, hubFetch, isLoopbackUrl } from './client.js';
 import type { ArtifactEvent } from 'baton-protocol';
 import type { ArtifactMeta } from './client.js';
-import { configPath, hubConfigured, loadConfig, parseInvite, writeConfigFile } from './config.js';
+import { configPath, hubConfigured, loadConfig, parseInvite, replaceFile, writeConfigFile } from './config.js';
 import { fetchLocal, findLocal, listLocal, listLocalArtifacts, localDir, localLine, markSent, resumeLocal, saveLocal } from './local.js';
 import { createInterface } from 'node:readline/promises';
 import { AMAZONQ_RULES, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, REASONIX_CONTEXT, REASONIX_FALLBACK, QODER_RULES, QODER_FALLBACK, QODERCN_RULES, QODERCN_FALLBACK, DROID_CONTEXT, DROID_FALLBACK, DEVIN_RULES, DEVIN_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_HANDOFF, BRIEF_FORMATS, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_CONTEXT, GOOSE_FALLBACK, GOOSE_HINTS, OPENCODE_CONTEXT, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, buildBrief, formatBrief, formatFor, knownAgent, parseBrief, renderBriefSection, sessionSpan } from './brief.js';
@@ -1270,12 +1271,18 @@ async function localIdentity(): Promise<{ user: string; agent: string; machine: 
 
 /** Whether a file starts like a handoff bundle (`"format": "baton-handoff-bundle"`), read from its first bytes. */
 async function looksLikeBundle(file: string): Promise<boolean> {
+  // Only a regular file is read: a folder, device or vanished path is left to the reader to name
+  // in plain words (opening a folder succeeds on POSIX and the read then fails with EISDIR).
+  const info = await stat(file).catch(() => undefined);
+  if (!info?.isFile()) return false;
   const fh = await open(file, 'r').catch(() => undefined);
   if (!fh) return false;
   try {
     const buf = Buffer.alloc(4096);
     const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
     return /"format"\s*:\s*"baton-handoff-bundle"/.test(buf.subarray(0, bytesRead).toString('utf8'));
+  } catch {
+    return false;
   } finally {
     await fh.close();
   }
@@ -1283,6 +1290,8 @@ async function looksLikeBundle(file: string): Promise<boolean> {
 
 /** Whether a file starts like a handoff export (`"format": "baton-handoff-export"`), read from its first bytes. */
 async function looksLikeHandoffExport(file: string): Promise<boolean> {
+  const info = await stat(file).catch(() => undefined);
+  if (!info?.isFile()) return false;
   const fh = await open(file, 'r').catch(() => undefined);
   if (!fh) return false;
   try {
@@ -1296,6 +1305,8 @@ async function looksLikeHandoffExport(file: string): Promise<boolean> {
       head.includes(HANDOFF_DOC_MARKER) ||
       head.includes(`name="${HANDOFF_DOC_KIND}"`)
     );
+  } catch {
+    return false;
   } finally {
     await fh.close();
   }
@@ -1365,12 +1376,34 @@ async function outFileIssue(file: string, what: string): Promise<string | undefi
   }
 }
 
-/** Write an output file for `what`, saying in plain words why when the file system refuses. */
+/**
+ * Write an output file for `what`, saying in plain words why when the file system refuses. The
+ * text goes to a temporary beside the target and is renamed over it (`replaceFile`), so a write
+ * that fails part-way (a full disk, a folder that refuses new files) leaves an existing file as
+ * it was, never a half-written one, and leaves no temporary behind.
+ */
 async function writeOutFile(file: string, text: string, what: string): Promise<void> {
+  const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`;
   try {
+    const info = await stat(file).catch(() => undefined);
+    if (info?.isDirectory()) throw Object.assign(new Error('target is a folder'), { code: 'EISDIR' });
+    // A missing file: the nearest folder above it must exist and be a folder (mkdir makes the rest).
+    let dir = path.dirname(file);
+    for (;;) {
+      const d = await stat(dir).catch(() => undefined);
+      if (d) {
+        if (!d.isDirectory()) throw Object.assign(new Error('parent is a file'), { code: 'ENOTDIR' });
+        break;
+      }
+      const up = path.dirname(dir);
+      if (up === dir) break;
+      dir = up;
+    }
     await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, text);
+    await writeFile(tmp, text);
+    await replaceFile(tmp, file);
   } catch (err) {
+    await unlink(tmp).catch(() => {});
     const code = (err as NodeJS.ErrnoException).code;
     const why =
       code === 'EACCES' || code === 'EPERM'
@@ -1910,7 +1943,11 @@ async function main(): Promise<void> {
       const source = path.resolve(file);
       // A handoff export (from `baton export-handoff`) is validated the same way and added to this
       // repository's local handoff store (.git/baton/handoffs), where `baton resume` finds it.
-      if (await looksLikeHandoffExport(source)) {
+      // A readable handoff document names its kind near the top; when it is cut off before that
+      // (or is only a note), its `.md` / `.html` extension still routes it to the handoff export
+      // reader, whose error says what a readable export looks like.
+      const readableExt = /\.(md|html?)$/i.test(source);
+      if ((await looksLikeHandoffExport(source)) || readableExt) {
         // `readHandoffExportFile` holds a plain JSON export to 2 MB and a readable .md / .html
         // document to 16 MB before reading it; parsing the file here skipped that check.
         const exp = await readHandoffExportFile(source);

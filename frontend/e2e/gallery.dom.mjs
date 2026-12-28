@@ -831,3 +831,74 @@ test('quick filters: display contrast in light and dark at phone and desktop wid
   }
   noProblems();
 });
+
+test('quick filters: Space toggles in place, Tab walks the bar in visual order, and 390-420 px fits in light and dark', async () => {
+  const a1 = artifact(1, { name: 'plans/auth.md', tags: ['plan', 'auth'] });
+  const a2 = artifact(2, { name: 'review/session.diff', kind: 'diff', mime: 'text/x-diff', tags: ['review'], to: 'bob', author: BOB });
+  const a3 = artifact(3, { name: 'results/bench.csv', kind: 'csv', mime: 'text/csv', tags: ['bench'], to: 'bob', ack_count: 1 });
+  const items = () => page.locator('[data-role="artifact-item"]').evaluateAll((l) => l.map((x) => x.getAttribute('data-artifact-id')));
+  const chip = (filter, value) => page.locator(`[data-role="quick-filter"][data-filter="${filter}"][data-value="${value}"]`);
+  await mount({ snapshot: snapshot({ artifacts: [a3, a2, a1] }) });
+  const summary = page.locator('[data-role="filter-count"]');
+  assert.equal(await summary.getAttribute('role'), 'status');
+  assert.equal(await summary.getAttribute('aria-live'), 'polite');
+
+  // Space on a focused chip toggles it on and off and keeps focus on it.
+  await chip('kind', 'diff').focus();
+  await page.keyboard.press('Space');
+  assert.deepEqual(await items(), ['art_2']);
+  assert.equal(await chip('kind', 'diff').getAttribute('aria-pressed'), 'true');
+  assert.equal(await summary.textContent(), 'Showing 1 of 3 · DIFF');
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-value')), 'diff', 'focus stays on the chip after Space');
+  await page.keyboard.press('Space');
+  assert.deepEqual(await items(), ['art_3', 'art_2', 'art_1']);
+  assert.equal(await chip('kind', 'diff').getAttribute('aria-pressed'), 'false');
+  assert.equal(await summary.textContent(), '');
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-value')), 'diff');
+
+  // Tab walks every chip in visual order (status, kind, tag) and leaves the bar from the last one.
+  await chip('state', 'waiting').focus();
+  const walked = [];
+  for (let i = 0; i < 12; i++) {
+    const now = await page.evaluate(() => {
+      const a = document.activeElement;
+      return a?.getAttribute('data-role') === 'quick-filter' ? `${a.getAttribute('data-filter')}:${a.getAttribute('data-value')}` : null;
+    });
+    if (now === null) break;
+    walked.push(now);
+    await page.keyboard.press('Tab');
+  }
+  assert.deepEqual(walked, [
+    'state:waiting',
+    'state:picked-up',
+    'kind:markdown',
+    'kind:diff',
+    'kind:csv',
+    'tag:auth',
+    'tag:bench',
+    'tag:plan',
+    'tag:review',
+  ]);
+
+  // Phone widths 390-420 px in both schemes: no sideways scroll, the live count and Clear filters
+  // stay on screen.
+  for (const scheme of ['light', 'dark']) {
+    for (const width of [390, 405, 420]) {
+      await mount({ snapshot: snapshot({ artifacts: [a3, a2, a1] }), route: { tag: 'plan' } });
+      await page.setViewportSize({ width, height: 760 });
+      await page.emulateMedia({ colorScheme: scheme });
+      assert.equal(await page.locator('[data-role="artifact-item"]').count(), 1);
+      assert.equal(await page.locator('[data-role="filter-count"]').textContent(), 'Showing 1 of 3 · #plan');
+      const fit = await page.evaluate(() => {
+        const bar = document.querySelector('[data-role="quick-filters"]');
+        const sr = document.querySelector('[data-role="filter-count"]').getBoundingClientRect();
+        const cr = document.querySelector('[data-role="clear-quick-filters"]').getBoundingClientRect();
+        return { doc: document.documentElement.scrollWidth, win: window.innerWidth, bar: bar.scrollWidth, barClient: bar.clientWidth, srRight: sr.right, crRight: cr.right };
+      });
+      assert.ok(fit.doc <= fit.win + 1, `${scheme} ${width}px: the page scrolls sideways (${fit.doc} > ${fit.win})`);
+      assert.ok(fit.bar <= fit.barClient + 1, `${scheme} ${width}px: the filter bar scrolls sideways (${fit.bar} > ${fit.barClient})`);
+      assert.ok(fit.srRight <= fit.win + 1 && fit.crRight <= fit.win + 1, `${scheme} ${width}px: the count (${fit.srRight}) and Clear filters (${fit.crRight}) stay within ${fit.win}px`);
+    }
+  }
+  noProblems();
+});

@@ -63,7 +63,7 @@ try {
     message: 'please review',
   });
 
-  browser = await chromium.launch({ channel: 'chrome', headless: true });
+  browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-mock-keychain', '--password-store=basic'] });
   const page = await browser.newPage({ viewport: { width: 1200, height: 760 } });
   watch(page);
   // A hang guard for every wait, not a speed budget: no wait below races the real clock.
@@ -147,6 +147,32 @@ try {
   assert.equal(await chip('tag', 'plan').getAttribute('aria-pressed'), 'true');
   assert.equal(await chip('kind', 'markdown').getAttribute('aria-pressed'), 'true');
   assert.equal(await summary.textContent(), 'Showing 1 of 5 · MD · #plan');
+  // All three chips together in a link: the status, kind and tag come back pressed.
+  await page.goto(`${hub.url}/?state=waiting&kind=diff`);
+  await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 1);
+  assert.equal(await chip('state', 'waiting').getAttribute('aria-pressed'), 'true');
+  assert.equal(await chip('kind', 'diff').getAttribute('aria-pressed'), 'true');
+  assert.equal(await summary.textContent(), 'Showing 1 of 5 · Waiting · DIFF');
+  // A tag typed in capitals is lowercased like the hub stores it; the first of two repeats wins.
+  await page.goto(`${hub.url}/?tag=PLAN&tag=review`);
+  await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 1);
+  assert.equal(await chip('tag', 'plan').getAttribute('aria-pressed'), 'true');
+  assert.equal(await summary.textContent(), 'Showing 1 of 5 · #plan');
+  // Hostile values in the link are dropped: nothing runs, no chip is pressed, everything shows.
+  const hostile = new URLSearchParams({
+    state: 'waiting"><img src=x onerror="window.__pwned=1',
+    kind: '<script>window.__pwned=2</script>',
+    tag: '<img src=x onerror=window.__pwned=3>',
+  });
+  await page.goto(`${hub.url}/?${hostile.toString()}`);
+  await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 5);
+  assert.equal(await page.locator('[data-role="quick-filter"][aria-pressed="true"]').count(), 0, 'no hostile chip is pressed');
+  assert.equal(await page.locator('[data-role="quick-filters"] img, [data-role="quick-filters"] script').count(), 0);
+  assert.equal(await page.evaluate(() => window.__pwned), undefined);
+  assert.equal(await summary.textContent(), '');
+  // A valid chip still works after the hostile link: ignore the junk, do not break the bar.
+  await chip('tag', 'plan').click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 1);
   await page.goto(`${hub.url}/`);
   await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 5);
 
@@ -397,6 +423,7 @@ try {
   assert.equal(await page.locator('[data-role="back"]').isVisible(), true);
   await page.locator('[data-role="back"]').click();
   assert.equal(await page.locator('[data-role="list"]').isVisible(), true);
+
   const focusedRowId = () => page.evaluate(() => document.activeElement?.getAttribute('data-artifact-id') ?? '');
   assert.equal(await focusedRowId(), plan.artifact.id, 'Back puts focus on the row that was open');
 
@@ -463,6 +490,42 @@ try {
   await page.screenshot({ path: path.join(shots, 'web-ui-narrow.png') });
   await page.locator('[data-role="back"]').click();
   assert.equal(await page.locator('[data-role="list"]').isVisible(), true);
+
+
+  // Phone widths 390-420 px: the quick filter bar fits without a sideways scroll, chips toggle
+  // with the keyboard in place, and the live count and Clear filters stay on screen.
+  for (const width of [390, 405, 420]) {
+    await page.setViewportSize({ width, height: 760 });
+    await page.goto(`${hub.url}/`);
+    await page.waitForSelector('[data-role="artifact-item"]');
+    const total = await page.locator('[data-role="artifact-item"]').count();
+    await page.goto(`${hub.url}/?tag=plan`);
+    await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 1);
+    const fit = await page.evaluate(() => {
+      const bar = document.querySelector('[data-role="quick-filters"]');
+      const doc = document.documentElement;
+      return { doc: doc.scrollWidth, win: window.innerWidth, bar: bar.scrollWidth, barClient: bar.clientWidth };
+    });
+    assert.ok(fit.doc <= fit.win + 1, `${width}px: the page does not scroll sideways (${fit.doc} > ${fit.win})`);
+    assert.ok(fit.bar <= fit.barClient + 1, `${width}px: the filter bar does not scroll sideways (${fit.bar} > ${fit.barClient})`);
+    assert.equal(await summary.textContent(), `Showing 1 of ${total} · #plan`);
+    // Space toggles the focused chip off and focus stays on it; Enter turns it back on.
+    const planChip = chip('tag', 'plan');
+    await planChip.focus();
+    await page.keyboard.press('Space');
+    await page.waitForFunction((n) => document.querySelectorAll('[data-role="artifact-item"]').length === n, total);
+    assert.equal(await planChip.getAttribute('aria-pressed'), 'false');
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-value')), 'plan', `${width}px: focus stays on the chip after Space`);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 1);
+    assert.equal(await planChip.getAttribute('aria-pressed'), 'true');
+    assert.equal(await summary.textContent(), `Showing 1 of ${total} · #plan`);
+    await page.locator('[data-role="clear-quick-filters"]').click();
+    await page.waitForFunction((n) => document.querySelectorAll('[data-role="artifact-item"]').length === n, total);
+    assert.equal(new URL(page.url()).searchParams.get('tag'), null);
+  }
+  await page.setViewportSize({ width: 420, height: 760 });
+  await page.setViewportSize({ width: 1200, height: 760 });
 
   // Public share page works in a clean browser context with no token at all.
   const shared = await alice.share(plan.artifact.id);
