@@ -117,15 +117,35 @@ export interface BundleSummary {
   tool_calls: number;
 }
 
+/** Deepest nesting canonicalJson goes into: a checksummed file is a record a few levels deep; a hostile one nested 50,000 deep is refused, not run off the stack. */
+export const CANONICAL_JSON_MAX_DEPTH = 128;
+
 /** JSON with object keys sorted at every level, so a checksum does not depend on key order. */
-export function canonicalJson(value: unknown): string {
+export function canonicalJson(value: unknown, depth = 0): string {
+  if (depth > CANONICAL_JSON_MAX_DEPTH) throw new Error(`the value is nested too deeply to checksum (more than ${CANONICAL_JSON_MAX_DEPTH} levels).`);
   if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v === undefined ? null : v)).join(',')}]`;
+  if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v === undefined ? null : v, depth + 1)).join(',')}]`;
   const o = value as Record<string, unknown>;
   const keys = Object.keys(o)
     .filter((k) => o[k] !== undefined)
     .sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`).join(',')}}`;
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k], depth + 1)}`).join(',')}}`;
+}
+
+/**
+ * A value as a parse error names it: its JSON when that is short, else its type. A hostile file may
+ * put anything (a megabyte string, an array nested far too deep for JSON.stringify) where a format
+ * name belongs; naming its type keeps the error a sentence and never overflows the stack.
+ */
+export function shownValue(value: unknown, max = 80): string {
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    // Far too deep (or cyclic): named by type below.
+  }
+  if (json === undefined) return Array.isArray(value) ? 'an array' : value === undefined ? 'undefined' : typeof value;
+  return json.length <= max ? json : `${json.slice(0, max - 1)}…`;
 }
 
 function checksumInput(b: Omit<HandoffBundle, 'checksum'>): unknown {
@@ -393,7 +413,7 @@ export function parseBundle(text: string): HandoffBundle {
     throw new Error('Not a handoff bundle: the file is not valid JSON.');
   }
   if (!isObj(raw)) throw new Error('Not a handoff bundle: the file must hold a JSON object.');
-  if (raw.format !== BUNDLE_FORMAT) bad(`format must be "${BUNDLE_FORMAT}" (got ${JSON.stringify(raw.format)}). This is not a Baton handoff bundle.`);
+  if (raw.format !== BUNDLE_FORMAT) bad(`format must be "${BUNDLE_FORMAT}" (got ${shownValue(raw.format)}). This is not a Baton handoff bundle.`);
   if (typeof raw.version !== 'number' || !Number.isInteger(raw.version)) bad('version must be an integer.');
   if (raw.version !== BUNDLE_VERSION) {
     throw new Error(
@@ -418,7 +438,12 @@ export function parseBundle(text: string): HandoffBundle {
     truncated: raw.truncated,
     record: raw.record as unknown as BundleRecord,
   };
-  const expected = bundleChecksum(body);
+  let expected: string;
+  try {
+    expected = bundleChecksum(body);
+  } catch (err) {
+    bad(err instanceof Error ? err.message : String(err));
+  }
   if (expected !== raw.checksum) {
     throw new Error(`Handoff bundle checksum does not match: the file was changed or damaged after export (expected ${expected.slice(0, 12)}…, got ${raw.checksum.slice(0, 12)}…).`);
   }

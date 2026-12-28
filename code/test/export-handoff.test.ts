@@ -592,3 +592,20 @@ test('CLI: --help lists export-handoff and its flags, and import mentions handof
   assert.ok(help.stdout.includes('[--json: { format, version, created_at, masked, truncated, record, content, checksum }]'));
   assert.ok(help.stdout.includes("A handoff export (from `baton export-handoff`) is checked the same way"));
 });
+
+test('a deeply nested export value is refused with a clear error, never a stack overflow', () => {
+  const deep = (n: number): string => '['.repeat(n) + '1' + ']'.repeat(n);
+  const record = { v: 1, id: 'lh_a_abcdef', name: 'n', version: 1, from: { user: 'u', agent: 'a', machine: 'm' }, created_at: '2026-01-01T00:00:00.000Z', tree: 't', branch: 'b' };
+  const body = { format: HANDOFF_EXPORT_FORMAT, version: HANDOFF_EXPORT_VERSION, created_at: '2026-01-01T00:00:00.000Z', masked: 0, truncated: false, record, content: '', checksum: '0'.repeat(64) };
+  const text = JSON.stringify(body).replace('"from":{"user":"u","agent":"a","machine":"m"}', `"from":${deep(50_000)}`);
+  assert.throws(
+    () => parseHandoffExport(text),
+    (err: Error) => !(err instanceof RangeError) && /^Invalid handoff export: .*nested too deeply/.test(err.message),
+  );
+  const fmt = `{"format":${deep(50_000)},"version":1}`;
+  assert.throws(
+    () => parseHandoffExport(fmt),
+    (err: Error) => err.message.startsWith(`Invalid handoff export: format must be "${HANDOFF_EXPORT_FORMAT}" (got an array). This is not a Baton handoff export.`),
+  );
+  assert.throws(() => parseHandoffExport('{"format":"something-else"}'), /format must be "baton-handoff-export"/);
+});

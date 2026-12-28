@@ -371,3 +371,19 @@ test('CLI: help lists export, import and brief; bad files and bad arguments fail
   assert.match(tooBig.stderr, /too large/);
   await assert.rejects(readBundleFile(hugeFile), /too large/);
 });
+
+test('a deeply nested bundle value is refused with a clear error, never a stack overflow', () => {
+  const deep = (n: number): string => '['.repeat(n) + '1' + ']'.repeat(n);
+  const body = { format: BUNDLE_FORMAT, version: BUNDLE_VERSION, created_at: '2026-01-01T00:00:00.000Z', masked: 0, truncated: false, checksum: '0'.repeat(64) };
+  const text = JSON.stringify({ ...body, record: { id: 'x', agent: 'claude-code', prompts: [], plan: [], files: [], commands: [], questions: [], tool_calls: 0 } }).replace('"prompts":[]', `"prompts":${deep(50_000)}`);
+  assert.throws(
+    () => parseBundle(text),
+    (err: Error) => !(err instanceof RangeError) && /^Invalid handoff bundle: .*nested too deeply/.test(err.message),
+  );
+  const fmt = `{"format":${deep(50_000)},"version":1}`;
+  assert.throws(
+    () => parseBundle(fmt),
+    (err: Error) => err.message.startsWith(`Invalid handoff bundle: format must be "${BUNDLE_FORMAT}" (got an array). This is not a Baton handoff bundle.`),
+  );
+  assert.throws(() => parseBundle(JSON.stringify({ ...body, format: 'nope' })), /format must be "baton-handoff-bundle" \(got "nope"\)/);
+});

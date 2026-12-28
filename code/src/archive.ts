@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import type { Ack, ArtifactDetail, ArtifactSummary, Identity, Kind, ListQuery, ListResponse, PublishRequest, PublishResponse, SpaceOverview } from 'baton-protocol';
-import { canonicalJson } from './bundle.js';
+import { canonicalJson, shownValue } from './bundle.js';
 import { humanSize } from './server.js';
 
 /**
@@ -363,7 +363,7 @@ export function parseSpaceArchive(text: string): SpaceArchive {
     throw new Error('Not a space archive: the file is not valid JSON (it may be truncated or damaged).');
   }
   if (!isObj(raw)) throw new Error('Not a space archive: the file must hold a JSON object.');
-  if (raw.format !== SPACE_ARCHIVE_FORMAT) bad(`format must be "${SPACE_ARCHIVE_FORMAT}" (got ${JSON.stringify(raw.format)}). This is not a Baton space archive.`);
+  if (raw.format !== SPACE_ARCHIVE_FORMAT) bad(`format must be "${SPACE_ARCHIVE_FORMAT}" (got ${shownValue(raw.format)}). This is not a Baton space archive.`);
   if (typeof raw.version !== 'number' || !Number.isInteger(raw.version)) bad('version must be an integer.');
   if (raw.version !== SPACE_ARCHIVE_VERSION) {
     throw new Error(
@@ -389,7 +389,12 @@ export function parseSpaceArchive(text: string): SpaceArchive {
     artifacts: raw.artifacts,
     blobs: raw.blobs,
   } as unknown as ArchiveBody;
-  const expected = spaceArchiveChecksum(body);
+  let expected: string;
+  try {
+    expected = spaceArchiveChecksum(body);
+  } catch (err) {
+    bad(err instanceof Error ? err.message : String(err));
+  }
   if (expected !== raw.checksum) {
     throw new Error(`Space archive checksum does not match: the file was changed or damaged after export (expected ${expected.slice(0, 12)}…, got ${raw.checksum.slice(0, 12)}…).`);
   }

@@ -830,3 +830,19 @@ test('CLI: baton import reads a readable document through the same size check, a
   assert.equal(refusedJson.code, 1, refusedJson.stdout);
   assert.match(refusedJson.stderr, /^baton: (The handoff export is too large \(\d+ bytes; the limit is 2097152 bytes\): |Not a handoff export: )/);
 });
+
+test('markdownToHtml link scan stays linear on "[a](" runs with no closing parenthesis', () => {
+  // Each "[a](" was tried as a link by rescanning the rest of the text for ")" (quadratic: ~2.6 s
+  // at this size). The scan now starts from where the last search ended, or stops after one miss
+  // that found no ")" anywhere after it.
+  const src = '[a]('.repeat(250_000);
+  // CPU time, not wall time: a loaded machine stretches wall time of the same linear work.
+  const before = process.cpuUsage();
+  const out = markdownToHtml(src);
+  const used = process.cpuUsage(before);
+  const ms = (used.user + used.system) / 1000;
+  assert.equal(out, `<p>${src}</p>`);
+  assert.ok(ms < 1000, `took ${ms.toFixed(0)} ms of CPU on ${src.length} characters`);
+  // The same pattern with a real link after it still renders.
+  assert.equal(markdownToHtml('[a]( [a](https://x.example) [a](y'), '<p>[a]( <a href="https://x.example" rel="noopener noreferrer">a</a> [a](y</p>');
+});

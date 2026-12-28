@@ -703,3 +703,31 @@ test('importing into a space that already has a name renumbers those versions an
   const child = (await d.list({ all_versions: true })).artifacts.find((x) => x.name === 'notes/child.md')!;
   assert.equal(child.parent, targetPlan3.id);
 });
+
+test('a deeply nested archive value is refused with a clear error, never a stack overflow', () => {
+  const deep = (n: number): string => '['.repeat(n) + '1' + ']'.repeat(n);
+  const base = {
+    format: SPACE_ARCHIVE_FORMAT,
+    version: SPACE_ARCHIVE_VERSION,
+    created_at: '2026-01-01T00:00:00.000Z',
+    space: { name: 's' },
+    counts: { names: 0, versions: 0, blobs: 0, bytes: 0 },
+    artifacts: [],
+    blobs: {},
+    checksum: '0'.repeat(64),
+  };
+  // 50,000 nested arrays where artifacts belongs: the checksum used to recurse through them.
+  const text = JSON.stringify(base).replace('"artifacts":[]', `"artifacts":${deep(50_000)}`);
+  assert.throws(
+    () => parseSpaceArchive(text),
+    (err: Error) => err instanceof Error && !(err instanceof RangeError) && /^Invalid space archive: .*nested too deeply/.test(err.message),
+  );
+  // A deep value where `format` belongs is shown as a type, not stringified (JSON.stringify throws on it too).
+  const fmt = `{"format":${deep(50_000)},"version":1}`;
+  assert.throws(
+    () => parseSpaceArchive(fmt),
+    (err: Error) => err.message.startsWith(`Invalid space archive: format must be "${SPACE_ARCHIVE_FORMAT}" (got an array). This is not a Baton space archive.`),
+  );
+  // An ordinary wrong format still shows the value as before.
+  assert.throws(() => parseSpaceArchive(JSON.stringify({ ...base, format: 'nope' })), /format must be "baton-space-archive" \(got "nope"\)/);
+});

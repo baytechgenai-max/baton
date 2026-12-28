@@ -72,9 +72,22 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 // ---------------------------------------------------------------------------------------------
 // The log
 
+/** A path element a log entry may step through or write: never a prototype's own name. */
+function logKey(k: unknown): k is string | number {
+  return typeof k === 'number' ? Number.isInteger(k) && k >= 0 : typeof k === 'string' && k !== '' && k !== '__proto__' && k !== 'constructor' && k !== 'prototype';
+}
+
+/** Whether `k` names an element of an array (a non-negative integer, as a number or as digits). */
+function arrayIndex(k: string | number): boolean {
+  return typeof k === 'number' ? Number.isInteger(k) && k >= 0 : /^(?:0|[1-9][0-9]*)$/.test(k);
+}
+
 /**
  * Replays a chat log (`.jsonl`) into the object it describes (see the top of this file). Throws when there is no
- * first entry; stops at a line that is not JSON or does not fit the state so far.
+ * first entry; stops at a line that is not JSON or does not fit the state so far. A log comes from disk as it is:
+ * an entry whose path names `__proto__`, `constructor` or `prototype`, or steps into a key the object does not
+ * own, is skipped, so replaying can never reach `Object.prototype` or another object it did not create; a push's
+ * cut (`i`) only shortens a list, never stretches it to a huge sparse length.
  */
 export function replayChatLog(text: string): Record<string, unknown> {
   let state: unknown;
@@ -87,25 +100,37 @@ export function replayChatLog(text: string): Record<string, unknown> {
       break;
     }
     const kind = entry.kind;
-    const key = Array.isArray(entry.k) ? (entry.k as (string | number)[]) : [];
+    const key = Array.isArray(entry.k) ? (entry.k as unknown[]) : [];
     if (kind === 0) {
       state = entry.v;
       continue;
     }
     if (state === undefined) throw new Error('a VS Code chat log has no first entry');
     try {
-      // The container the last path element is in.
-      let at = state as Record<string | number, unknown>;
-      for (let i = 0; i < key.length - 1; i++) at = at[key[i]!] as Record<string | number, unknown>;
+      // The container the last path element is in: an own property at every step, never a prototype name.
+      let at: unknown = state;
+      let fits = true;
+      for (let i = 0; i < key.length - 1; i++) {
+        const step = key[i];
+        if (!logKey(step) || at === null || typeof at !== 'object' || !Object.prototype.hasOwnProperty.call(at, step)) {
+          fits = false;
+          break;
+        }
+        at = (at as Record<string | number, unknown>)[step];
+      }
+      if (!fits) continue;
+      if (at === null || typeof at !== 'object') continue;
       const last = key[key.length - 1];
+      if (last === undefined) continue;
+      if (!logKey(last)) continue;
+      if (Array.isArray(at) && !arrayIndex(last)) continue;
       if (kind === 1 || kind === 3) {
-        if (last !== undefined) at[last] = kind === 1 ? entry.v : undefined;
+        (at as Record<string | number, unknown>)[last] = kind === 1 ? entry.v : undefined;
       } else if (kind === 2) {
-        if (last === undefined) continue;
-        const list = (Array.isArray(at[last]) ? at[last] : []) as unknown[];
-        if (typeof entry.i === 'number') list.length = entry.i;
+        const list = (Array.isArray((at as Record<string | number, unknown>)[last]) ? (at as Record<string | number, unknown>)[last] : []) as unknown[];
+        if (typeof entry.i === 'number' && Number.isInteger(entry.i) && entry.i >= 0 && entry.i <= list.length) list.length = entry.i;
         if (Array.isArray(entry.v)) list.push(...entry.v);
-        at[last] = list;
+        (at as Record<string | number, unknown>)[last] = list;
       }
     } catch {
       break;

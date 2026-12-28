@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { BUNDLE_FORMAT, BUNDLE_LIMITS, BUNDLE_TAG_MAX, bundleTagsInput, parseBundle, serializeBundle, validateBundleTags } from './bundle.js';
+import { BUNDLE_FORMAT, BUNDLE_LIMITS, BUNDLE_TAG_MAX, bundleTagsInput, parseBundle, serializeBundle, shownValue, validateBundleTags } from './bundle.js';
 import type { HandoffBundle } from './bundle.js';
 import { inspectBundles } from './bundles.js';
 import { replaceFile } from './config.js';
@@ -187,7 +187,7 @@ function tagsFromText(text: string, file: string): string[] {
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`${file}: Not a handoff bundle: the file must hold a JSON object.`);
   const o = raw as Record<string, unknown>;
-  if (o.format !== BUNDLE_FORMAT) throw new Error(`${file}: Invalid handoff bundle: format must be "${BUNDLE_FORMAT}" (got ${JSON.stringify(o.format)}). This is not a Baton handoff bundle.`);
+  if (o.format !== BUNDLE_FORMAT) throw new Error(`${file}: Invalid handoff bundle: format must be "${BUNDLE_FORMAT}" (got ${shownValue(o.format)}). This is not a Baton handoff bundle.`);
   if (o.tags === undefined) return [];
   try {
     return validateBundleTags(o.tags);

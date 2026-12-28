@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { KEEP, listLocal, localDir, markPickedUp, prune, saveLocal } from '../src/local.js';
+import { KEEP, listLocal, localDir, markPickedUp, prune, resumeLocal, saveLocal } from '../src/local.js';
 import { LEAKS, claudeSession, codexExecSession, writeClaude, writeCodex } from './session-fixtures.js';
 import { programArgs } from './entry.js';
 
@@ -225,4 +225,63 @@ test('history: the newest picked-up handoffs are kept, older ones removed, waiti
   assert.ok(!left.some((h) => h.id === ids[0]), 'the oldest picked-up one is gone');
   assert.equal((await readdir(await localDir(scratch))).length, 2 * (KEEP + 1));
   assert.equal(await prune(scratch), 0);
+});
+
+test('a symlinked .git/baton is refused: handoffs and sessions are never written through a link out of the repository', async () => {
+  const room = await realpath(await mkdtemp(path.join(os.tmpdir(), 'baton-local-link-')));
+  try {
+    const repo2 = path.join(room, 'repo');
+    const outside = path.join(room, 'outside');
+    await mkdir(repo2);
+    await mkdir(outside);
+    git(room, 'init', '--quiet', '-b', 'main', repo2);
+    await symlink(outside, path.join(repo2, '.git', 'baton'));
+    await assert.rejects(localDir(repo2), /\.git[\\/]baton is a symbolic link/);
+    await assert.rejects(
+      saveLocal(repo2, { name: 'handoff/x', content: '# x\n', from: { user: 'a', agent: 'b', machine: 'c' }, tree: 't', branch: 'main' }),
+      /\.git[\\/]baton is a symbolic link/,
+    );
+    assert.deepEqual(await readdir(outside), []);
+    // Also a linked `handoffs` folder under a real `.git/baton`.
+    const repo3 = path.join(room, 'repo3');
+    await mkdir(repo3);
+    git(room, 'init', '--quiet', '-b', 'main', repo3);
+    await mkdir(path.join(repo3, '.git', 'baton'));
+    await symlink(outside, path.join(repo3, '.git', 'baton', 'handoffs'));
+    await assert.rejects(localDir(repo3), /handoffs is a symbolic link/);
+    assert.deepEqual(await readdir(outside), []);
+  } finally {
+    await rm(room, { recursive: true, force: true });
+  }
+});
+
+test('a handoff whose code-state header is the wrong shape is refused as carrying no code state, not a raw TypeError', async () => {
+  const room = await realpath(await mkdtemp(path.join(os.tmpdir(), 'baton-local-head-')));
+  try {
+    const repo4 = path.join(room, 'repo');
+    await mkdir(repo4);
+    git(room, 'init', '--quiet', '-b', 'main', repo4);
+    await writeFile(path.join(repo4, 'a.txt'), 'hi\n');
+    git(repo4, 'add', '-A');
+    git(repo4, 'commit', '--quiet', '-m', 'base');
+    const dir = await localDir(repo4);
+    await mkdir(dir, { recursive: true });
+    const states = [
+      { v: 1, base: 'a'.repeat(40) },
+      { v: 1, remote: '', branch: 'main', head: 'a'.repeat(40), base: 'a'.repeat(40), base_ref: '', commits: 0, tree: 'b'.repeat(40), files: [], skipped: 'nope' },
+      { v: 1, remote: '', branch: 'main', head: 'a'.repeat(40), base: 'a'.repeat(40), base_ref: '', commits: '0', tree: 'b'.repeat(40), files: [], skipped: [] },
+    ];
+    const record = { v: 1, name: 'handoff/bad-header', version: 1, from: { user: 'alice', agent: 'claude-code', machine: 'a1' }, created_at: '2026-12-28T00:00:00.000Z', tree: 'b'.repeat(40), branch: 'main' };
+    for (const [i, state] of states.entries()) {
+      const hid = `lh_test_${i}abcde`;
+      await writeFile(path.join(dir, `${hid}.json`), JSON.stringify({ ...record, id: hid }, null, 2));
+      await writeFile(path.join(dir, `${hid}.md`), `<!-- baton-handoff:v1 ${JSON.stringify(state)} -->\n\nbad header ${i}\n`);
+      await assert.rejects(
+        resumeLocal(repo4, { ref: 'handoff/bad-header', me: { user: 'bob', agent: 'codex', machine: 'b1' } }),
+        (err: Error) => !(err instanceof TypeError) && /carries no code state/.test(err.message),
+      );
+    }
+  } finally {
+    await rm(room, { recursive: true, force: true });
+  }
 });

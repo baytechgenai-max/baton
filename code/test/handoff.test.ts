@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -25,6 +25,8 @@ import {
   writeCopilotInstructions,
   writeGooseHints,
   writeOpenCodeInstructions,
+  writeCursorRule,
+  writeForgeContext,
   writeRooRules,
   writeZedRules,
 } from '../src/handoff.js';
@@ -792,5 +794,69 @@ test('resume in the folder the sender worked in: picked up in place, nothing tou
     await assert.rejects(resumeHandoff(sender, captured, 'baton/never'), /uncommitted changes that are not the handoff's.*git worktree add \.\.\/sender-resume/);
   } finally {
     await rm(path.join(sender, 'later.txt'));
+  }
+});
+
+test('parseHandoff and parseBrief stay linear on hostile marker text: many begin markers with "--" and no closing "-->"', () => {
+  // A host of begin markers, each followed by "--", with no "} -->" to end any of them: a lazy `.*?`
+  // regex rescanned from every marker (quadratic: ~1.5 s at this size); a scan that looks for the
+  // closing "} -->" once is linear.
+  const hostile = (marker: string): string => `<!-- ${marker} {`.repeat(12_000) + '-- x '.repeat(12_000);
+  for (const [marker, parse] of [
+    ['baton-handoff:v1', parseHandoff],
+    ['baton-session:v1', parseBrief],
+  ] as const) {
+    const text = hostile(marker);
+    // CPU time, not wall time: a loaded machine stretches wall time of the same linear work.
+    const before = process.cpuUsage();
+    const out = parse(text);
+    const used = process.cpuUsage(before);
+    const ms = (used.user + used.system) / 1000;
+    assert.equal(out, null);
+    assert.ok(ms < 750, `${marker}: took ${ms.toFixed(0)} ms of CPU on ${text.length} bytes`);
+  }
+  // The generated headers still parse, and a marker quoted inside a note does not hide the real one.
+  const good = '<!-- baton-handoff:v1 {"v":1,"remote":"","branch":"main","head":"' + 'a'.repeat(40) + '","base":"' + 'a'.repeat(40) + '","base_ref":"","commits":0,"tree":"' + 'b'.repeat(40) + '","files":[],"skipped":[]} -->\n';
+  assert.equal(parseHandoff(good)?.state.branch, 'main');
+  // Marker-like text that is not a JSON header does not hide the real header after it; a first
+  // header that is JSON but not a code state is still the one read (null), as before.
+  assert.equal(parseHandoff(`<!-- baton-handoff:v1 not json -->\n${good}`)?.state.branch, 'main');
+  assert.equal(parseHandoff(`<!-- baton-handoff:v1 {"v":1,"base":"nothex"} -->\n${good}`), null);
+  assert.deepEqual(parseBrief('<!-- baton-session:v1 {"v":1,"agent":"codex"} -->\n'), parseBrief('<!-- baton-session:v1 {"v":1,"agent":"codex"} -->\n'));
+});
+
+test('brief writers refuse a symbolic link inside the repository: nothing is written through it', async () => {
+  const room = await realpath(await mkdtemp(path.join(os.tmpdir(), 'baton-links-')));
+  try {
+    const outside = path.join(room, 'outside');
+    await mkdir(outside);
+    const repo = path.join(room, 'repo');
+    await mkdir(repo);
+    execFileSync('git', ['init', '-q'], { cwd: repo });
+    // A linked rules folder (`.cursor` -> outside): cursor's rule file would land outside.
+    await symlink(outside, path.join(repo, '.cursor'));
+    await assert.rejects(writeCursorRule(repo, '# brief\n'), /\.cursor is a symbolic link/);
+    // A dangling AGENTS.md link: OpenCode's writer would create the target outside.
+    await symlink(path.join(outside, 'agents-target.md'), path.join(repo, 'AGENTS.md'));
+    await assert.rejects(writeOpenCodeInstructions(repo, '# brief\n'), /AGENTS\.md is a symbolic link/);
+    assert.deepEqual(await readdir(outside), []);
+    // A linked `.baton` folder: a fallback brief (Forge, with the repository's own AGENTS.md) stays out.
+    const repo2 = path.join(room, 'repo2');
+    await mkdir(repo2);
+    execFileSync('git', ['init', '-q'], { cwd: repo2 });
+    await writeFile(path.join(repo2, 'AGENTS.md'), '# the repository own\n');
+    await symlink(outside, path.join(repo2, '.baton'));
+    await assert.rejects(writeForgeContext(repo2, '# brief\n'), /\.baton is a symbolic link/);
+    assert.deepEqual(await readdir(outside), []);
+    assert.equal(await readFile(path.join(repo2, 'AGENTS.md'), 'utf8'), '# the repository own\n');
+    // A plain repository is written as before.
+    const repo3 = path.join(room, 'repo3');
+    await mkdir(repo3);
+    execFileSync('git', ['init', '-q'], { cwd: repo3 });
+    const res = await writeOpenCodeInstructions(repo3, '# brief\n');
+    assert.equal(res.file, path.join(repo3, 'AGENTS.md'));
+    assert.equal(await readFile(res.file, 'utf8'), '# brief\n');
+  } finally {
+    await rm(room, { recursive: true, force: true });
   }
 });

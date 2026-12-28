@@ -227,6 +227,9 @@ function inlineHtml(text: string): string {
   // Links: [text](url) with a safe target; the rest stays literal text. Scanned once, left to right.
   let linked = '';
   let nextClose = -2; // cached index of the next ']' at or after the cursor (keeps the scan linear)
+  // Cached index of the next ')' at or after the cursor's close + 2 (-1: none left after it). `close`
+  // only moves forward, so a search never restarts before the last one's start.
+  let nextParen = -2;
   for (let i = 0; i < s.length; ) {
     const open = s.indexOf('[', i);
     if (open < 0) {
@@ -247,7 +250,8 @@ function inlineHtml(text: string): string {
       i = open + 1;
       continue;
     }
-    const paren = s.indexOf(')', close + 2);
+    if (nextParen !== -1 && (nextParen === -2 || nextParen < close + 2)) nextParen = s.indexOf(')', close + 2);
+    const paren = nextParen;
     const url = paren < 0 ? '' : s.slice(close + 2, paren);
     if (paren < 0 || url === '' || /[\s()]/.test(url) || !safeHref(url) || close === open + 1) {
       // Not a link: keep the text as it is and go on after this '['.
