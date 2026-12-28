@@ -956,6 +956,8 @@ Each client sends its own space token as `Authorization: Bearer <token>` and say
 
 **Size limit in remote mode: about 4 MB per publish.** The gateway keeps the MCP SDK's 4 MB request limit, so a remote agent can publish up to about 4 MB of inline text; a bigger request gets HTTP 413. The hub itself accepts artifacts up to 25 MB (`BATON_MAX_ARTIFACT_BYTES`), and agents running on their own machine reach that limit by publishing files directly, with the local MCP server (`node code/dist/mcp.js` from a checkout, command name pending [decision 010](key_decisions/2026-12-15-010-npm-name-clash.md); `baton_publish` with `path`) or `baton push`. Details: [docs/api.md](docs/api.md#limits).
 
+**Over stdio, one JSON-RPC message is one line, up to about 150 MiB** — enough for any request the tool schemas accept (25 MB of inline content, even JSON-escaped), so a large `baton_publish {content}` works. A bigger line is dropped and answered once with a JSON-RPC `Payload Too Large` error (`-32000`, id `null`), and the session keeps serving; a malformed line gets `-32700` Parse error or `-32600` Invalid Request (notifications are never answered). When its host closes stdin or stdout breaks, the server exits promptly with status 0, even if a tool call is still waiting on the hub.
+
 ## CLI
 
 ```

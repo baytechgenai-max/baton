@@ -65,6 +65,10 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
 
 export async function startGateway(opts: GatewayOptions): Promise<RunningGateway> {
   const hub = opts.hub.replace(/[/]+$/, '');
+  const port = opts.port ?? 8788;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`Not a port: ${String(port)} (a whole number from 0 to 65535).`);
+  }
   const scope = new AsyncLocalStorage<HubConfig>();
 
   // One server per request, bound to that request's token and identity.
@@ -109,10 +113,10 @@ export async function startGateway(opts: GatewayOptions): Promise<RunningGateway
     requestTimeout,
     connectionsCheckingInterval: Math.max(10, Math.min(1000, Math.floor(headersTimeout / 4))),
   };
-  const { server, port } = await new Promise<{ server: Server; port: number }>((resolve, reject) => {
+  const { server, port: boundPort } = await new Promise<{ server: Server; port: number }>((resolve, reject) => {
     const listen = opts.tls
-      ? { fetch: fetchHandler, port: opts.port ?? 8788, hostname: host, createServer: createHttpsServer, serverOptions: { ...serverOptions, cert: opts.tls.cert, key: opts.tls.key } }
-      : { fetch: fetchHandler, port: opts.port ?? 8788, hostname: host, serverOptions };
+      ? { fetch: fetchHandler, port, hostname: host, createServer: createHttpsServer, serverOptions: { ...serverOptions, cert: opts.tls.cert, key: opts.tls.key } }
+      : { fetch: fetchHandler, port, hostname: host, serverOptions };
     const s = serve(listen, (info) => {
       resolve({ server: s as unknown as Server, port: info.port });
     });
@@ -153,8 +157,8 @@ export async function startGateway(opts: GatewayOptions): Promise<RunningGateway
 
   const shown = host === '0.0.0.0' || host === '::' ? 'localhost' : host;
   return {
-    url: `${opts.tls ? 'https' : 'http'}://${shown}:${port}/mcp`,
-    port,
+    url: `${opts.tls ? 'https' : 'http'}://${shown}:${boundPort}/mcp`,
+    port: boundPort,
     close: () => (closing ??= close()),
   };
 }
