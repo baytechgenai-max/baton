@@ -918,7 +918,7 @@ the view to the server, and the plugin denies those by default; set `allowAppToo
 
 The same gallery opens inside the chat as an MCP App (`baton_gallery`): browse and preview artifacts, see who published what from which agent and machine, and pick up handoffs without leaving the conversation.
 
-The hub's own web UI is the same gallery, opened by an invite link: browse and search, filter by a publisher (user, agent or machine), read markdown, diffs, CSV, JSON and images, render HTML and SVG in a sandboxed preview, compare an older version with the latest, download anything, create or revoke public links, pick up handoffs as your own name, and follow the space live.
+The hub's own web UI is the same gallery, opened by an invite link: browse and search, filter by a publisher (user, agent or machine), narrow the list with quick filter chips by handoff status, kind or tag, read markdown, diffs, CSV, JSON and images, render HTML and SVG in a sandboxed preview, compare an older version with the latest, download anything, create or revoke public links, pick up handoffs as your own name, and follow the space live.
 
 | Tool | What it does |
 | --- | --- |
@@ -938,6 +938,18 @@ The hub's own web UI is the same gallery, opened by an invite link: browse and s
 Handoffs can be addressed to a user (`bob`), an agent (`codex`), a pair (`bob/codex`), a machine (`bob@bob-linux`), a full triple (`bob/codex@bob-linux`) or everyone (`*`).
 
 A handoff stays open until it is acknowledged: a direct handoff closes on the first acknowledgment, and a broadcast (`*`) stays open until every recipient has acknowledged it. A new version keeps the previous addressee unless it names another one (an explicit empty `to` drops it), so an update does not silently cancel a handoff; publishing the same content again after it was acknowledged delivers it again rather than being treated as a retry. Each version keeps at most 50 acknowledgements, and each name keeps its newest 100 versions (`BATON_VERSIONS_PER_NAME` to change; the numbers keep counting up from where they were).
+
+### Filtering the list
+
+Under the toolbar the gallery draws a row of quick filter chips for what the list in hand holds: handoff **status** (**Waiting** = a handoff nobody has picked up yet, **Picked up** = at least one acknowledgement), **kind** (MD, DIFF, CSV, …) and **tag** (#plan). Each chip carries its count; chips combine with each other and with the search and publisher filter, and a live count beside **Clear filters** says what is showing ("Showing 2 of 5 · Waiting · #plan") and is announced to screen readers. A chip toggles with a click or Enter; focus stays on it. A list with nothing to tell apart (one kind, no tags, no handoffs) draws no bar, and one status is picked at a time (picking the other switches). Because quick filters narrow the list already loaded, a capped page says the newest page was narrowed instead of claiming a space-wide total. The filters work the same in the web UI and the in-chat MCP App.
+
+Quick filters are part of the link, like the selection and the search:
+
+```
+https://your-hub/?state=waiting&kind=diff&tag=plan
+```
+
+`state` is `waiting` or `picked-up`; `kind` is one of `markdown`, `code`, `html`, `json`, `image`, `svg`, `diff`, `csv`, `pdf`, `text` or `binary`; `tag` is one tag in the hub's tag form (lowercase letters, digits and `._:-`, up to 40 characters). An invalid value is dropped, like any other bad route value. A linked value with no matches here still gets a chip (count 0) so it can be turned off, an empty list names the active filters and offers **Clear filters** (clearing only them), and clearing keeps keyboard focus in the page (the first chip, or the list when the bar goes away).
 
 ### Layouts and display
 

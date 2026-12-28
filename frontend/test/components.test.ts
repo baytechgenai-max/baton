@@ -170,3 +170,33 @@ test('inbox cap note: a publisher filter is not a cut; a capped inbox does not c
   // A capped inbox with no filter still says so.
   assert.equal(capNote('inbox', 50, filteredInboxTotal('', 50, 50, 130)), 'Showing the newest 50 of 130.');
 });
+
+test('quick filters in the empty list: names the filters and offers to clear them', () => {
+  assert.deepEqual(emptyListModel('all', '', 'hint', '', 'Waiting · #plan'), {
+    text: 'No artifacts match Waiting · #plan.',
+    action: { id: 'clear-quick-filters', label: 'Clear filters' },
+  });
+  assert.deepEqual(emptyListModel('all', '', 'hint', 'bob', '#plan'), {
+    text: 'No artifacts from bob match #plan.',
+    action: { id: 'clear-quick-filters', label: 'Clear filters' },
+  });
+  assert.deepEqual(emptyListModel('all', 'auth', 'hint', '', 'DIFF'), {
+    text: 'No artifacts match DIFF and that search.',
+    action: { id: 'clear-quick-filters', label: 'Clear filters' },
+  });
+  assert.deepEqual(emptyListModel('inbox', '', 'hint', '', 'Picked up'), {
+    text: 'No open handoffs for you match Picked up.',
+    action: { id: 'clear-quick-filters', label: 'Clear filters' },
+  });
+  assert.deepEqual(emptyListModel('inbox', '', 'hint', 'codex', 'Picked up'), {
+    text: 'No open handoffs for you from codex match Picked up.',
+    action: { id: 'clear-quick-filters', label: 'Clear filters' },
+  });
+});
+
+test('capNote: a filtered capped list says the filters narrowed the newest page', () => {
+  assert.equal(capNote('all', 2, undefined, 100, 100), 'Showing the newest 100 artifacts, narrowed by the filters.');
+  assert.equal(capNote('all', 2, undefined, 100, 130), 'Showing the newest 130 artifacts, narrowed by the filters.');
+  assert.equal(capNote('all', 2, undefined, 100, 40), '', 'a short list is not capped, so nothing is said');
+  assert.equal(capNote('all', 100, undefined, 100), 'Showing the newest 100 artifacts.', 'no quick filter: unchanged');
+});
