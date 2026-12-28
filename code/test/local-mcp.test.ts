@@ -188,6 +188,9 @@ test('no hub: baton_publish with code_from and from_session keeps the handoff in
   assert.ok(!quiet.res.isError, quiet.text);
   assert.match(quiet.text, /Handed off, in this repository \(no hub\): handoff\/main v1 id=lh_\S+ by alice\/codex@a1 .*\| to: codex \| waiting/);
   assert.match(quiet.text, /  brief: prompts left out, 3 plan step\(s\), 2 file\(s\), 2 failing command\(s\), 2 open question\(s\); \d+ secret\(s\) masked/);
+  // The brief line reads as `baton handoff` prints it: one "brief:" at the start of the line.
+  assert.match(quiet.text, /\n  brief: prompts left out, 3 plan step\(s\)/);
+  assert.ok(!/brief:\s+brief:/.test(quiet.text), quiet.text);
   assert.match(quiet.text, /  the next agent runs, in this folder or a worktree of this repository: baton resume/);
   assert.equal(quiet.res.structuredContent.handoff.name, 'handoff/main');
   assert.equal(quiet.res.structuredContent.handoff.to, 'codex');
@@ -227,6 +230,8 @@ test('no hub: baton_publish with code_from and from_session keeps the handoff in
   assert.ok(!loud.res.isError, loud.text);
   assert.match(loud.text, /Handed off, in this repository \(no hub\): handoff\/loud v1 .*\| to: codex \| waiting/);
   assert.match(loud.text, /  brief: goal, 3 plan step\(s\), 2 file\(s\), 2 failing command\(s\), 2 open question\(s\)/);
+  assert.match(loud.text, /\n  brief: goal, 3 plan step\(s\)/);
+  assert.ok(!/brief:\s+brief:/.test(loud.text), loud.text);
   assert.equal(loud.res.structuredContent.brief.prompts_omitted, undefined);
   assert.equal(loud.res.structuredContent.handoff.message, 'Claude Code session brief and code, for codex');
   const loudMd = await readFile(path.join(pub, '.git', 'baton', 'handoffs', `${loud.res.structuredContent.handoff.id}.md`), 'utf8');

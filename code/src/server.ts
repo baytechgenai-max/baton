@@ -353,7 +353,7 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
             `  kept in ${dir}: inside .git, so never committed or pushed; every worktree of this repository sees it`,
             codeLine(s),
             s.skipped.length ? `  left out (names suggest secrets): ${s.skipped.join(', ')}` : '',
-            brief ? `  brief: ${briefLine(brief)}` : '',
+            brief ? briefLine(brief) : '',
             '  the next agent runs, in this folder or a worktree of this repository: baton resume (or calls baton_resume with this folder as repo)',
           ].filter(Boolean);
           return ok(lines.join('\n'), { handoff, dir, code_state: s, ...(brief ? { brief } : {}) });
@@ -373,7 +373,7 @@ export function buildServer(client: HubClient, opts: ServerOptions = {}): McpSer
           const s = captured.state;
           lines.push(codeLine(s));
           if (s.skipped.length) lines.push(`  left out (names suggest secrets): ${s.skipped.join(', ')}`);
-          if (brief) lines.push(`  brief: ${briefLine(brief)}`);
+          if (brief) lines.push(briefLine(brief));
           lines.push(`  the receiver runs: baton resume ${res.artifact.name}${brief ? '   (their agent can call baton_resume)' : ''}`);
         }
         return ok(lines.join('\n'), {

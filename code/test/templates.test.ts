@@ -277,6 +277,24 @@ test('CLI: template writes a starter note with --out (creating folders, refusing
   const nestedFile = path.join(outDir, 'nested', 'dir', 'release.md');
   assert.equal(await readFile(nestedFile, 'utf8'), requireTemplate('release').body);
   assert.deepEqual(JSON.parse(nested.stdout), { ...requireTemplate('release'), file: nestedFile });
+
+  // --out that is a folder, or under a file, says so in plain words (never "Pass -f" for a folder, never raw EISDIR / EEXIST).
+  const folder = path.join(outDir, 'a-folder');
+  await mkdir(folder, { recursive: true });
+  const folderMessage = `baton: --out is a folder: ${folder}. Give \`--out\` a file path to write the template to.\n`;
+  for (const extra of [[], ['-f']]) {
+    const onFolder = await baton(['template', 'bug-fix', '--out', 'a-folder', ...extra], outDir);
+    assert.equal(onFolder.code, 1);
+    assert.equal(onFolder.stdout, '');
+    assert.equal(onFolder.stderr, folderMessage);
+  }
+  const underFile = path.join(outDir, 'note.md', 'x.md');
+  const onUnderFile = await baton(['template', 'bug-fix', '--out', path.join('note.md', 'x.md')], outDir);
+  assert.equal(onUnderFile.code, 1);
+  assert.equal(onUnderFile.stdout, '');
+  assert.equal(onUnderFile.stderr, `baton: Cannot write the template to ${underFile}: ${path.join(outDir, 'note.md')} is not a folder.\n`);
+  // The folder and the file are as they were.
+  assert.equal(await readFile(path.join(outDir, 'note.md'), 'utf8'), requireTemplate('review').body);
 });
 
 test('CLI: template errors are clear (missing or unknown name, extra arguments, bad flags) and never echo a secret', async () => {
