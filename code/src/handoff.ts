@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AMAZONQ_RULES, carriesMark, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, REASONIX_CONTEXT, REASONIX_FALLBACK, QODER_RULES, QODER_FALLBACK, QODERCN_RULES, QODERCN_FALLBACK, DROID_CONTEXT, DROID_FALLBACK, DEVIN_RULES, DEVIN_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
+import { AMAZONQ_RULES, carriesMark, headerJson, CODEBUFF_CONTEXT, CODEBUFF_FALLBACK, CODEWHALE_FALLBACK, CODEWHALE_RULES, CONTINUE_RULES, CRUSH_FALLBACK, CRUSH_LOCAL, DEEPCODE_CONTEXT, DEEPCODE_FALLBACK, FREEHAND_CONTEXT, FREEHAND_FALLBACK, OMP_CONTEXT, OMP_FALLBACK, FORGE_CONTEXT, FORGE_FALLBACK, KIMI_CONTEXT, KIMI_FALLBACK, OPENHANDS_FALLBACK, OPENHANDS_SKILL, VIBE_CONTEXT, VIBE_FALLBACK, PI_APPEND, PI_FALLBACK, JCODE_CONTEXT, JCODE_FALLBACK, JANUS_APPEND, JANUS_FALLBACK, REASONIX_CONTEXT, REASONIX_FALLBACK, QODER_RULES, QODER_FALLBACK, QODERCN_RULES, QODERCN_FALLBACK, DROID_CONTEXT, DROID_FALLBACK, DEVIN_RULES, DEVIN_FALLBACK, QWEN_FALLBACK, QWEN_LOCAL, AIDER_CONF_MARK, AIDER_HANDOFF, GOOSE_AGENTS, GOOSE_FALLBACK, GOOSE_HINTS, ROO_FALLBACK, ROO_RULES, ZED_FALLBACK, ZED_RULES, ZED_RULE_FILES, CLINE_RULES, CLINE_RULES_FALLBACK, COPILOT_INSTRUCTIONS, CURSOR_RULE, GEMINI_BRIEF, GEMINI_CONTEXT, GEMINI_MARK, HANDOFF_FILE, HANDOFF_MARK, OPENCODE_CONTEXT, renderBriefSection } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
 import { stripBom } from './config.js';
 import { freehandHomeDir } from './freehand-session.js';
@@ -242,15 +242,15 @@ function unescapeNote(note: string): string {
 
 /** The handoff's code state from its header comment, or null when there is none or it is not v1. */
 function headerState(md: string): CodeState | null {
-  const m = new RegExp(`<!-- ${MARK} (\\{.*?\\}) -->`).exec(md);
-  if (!m) return null;
+  const json = headerJson(md, MARK);
+  if (json === undefined) return null;
   let state: CodeState;
   try {
-    state = JSON.parse(m[1]!) as CodeState;
+    state = JSON.parse(json) as CodeState;
   } catch {
     return null;
   }
-  return state && typeof state === 'object' && state.v === 1 && /^[0-9a-f]{40,64}$/.test(state.base) ? state : null;
+  return state && typeof state === 'object' && state.v === 1 && /^[0-9a-f]{40,64}$/.test(state.base) && wholeState(state) ? state : null;
 }
 
 function hasTable(state: CodeState): boolean {
@@ -262,6 +262,23 @@ function hasTable(state: CodeState): boolean {
     typeof state.tree === 'string' &&
     Array.isArray(state.files) &&
     Array.isArray(state.skipped)
+  );
+}
+
+/**
+ * A header is a whole code state, as `captureCodeState` writes it: `resumeHandoff` reads every field
+ * (skipped paths, file names, the commit count), so a hand-edited or hostile header with a field
+ * missing or of another type is not a code state at all — `parseHandoff` returns null and `baton
+ * resume` says the handoff carries none, instead of throwing a raw TypeError part way.
+ */
+function wholeState(state: CodeState): boolean {
+  return (
+    hasTable(state) &&
+    typeof state.head === 'string' &&
+    Number.isInteger(state.commits) &&
+    state.commits >= 0 &&
+    state.files.every((f) => typeof f === 'string') &&
+    state.skipped.every((f) => typeof f === 'string')
   );
 }
 
@@ -776,6 +793,36 @@ export function briefNextStep(format: BriefFormat, env: NodeJS.ProcessEnv = proc
 }
 
 /**
+ * Write `body` to `file`, a path inside the checkout `repo`, without ever writing through a symbolic
+ * link: the target or any folder between the top of the checkout and it that is a link is refused,
+ * so a repository prepared by someone else (`.cursor -> /tmp/x`, a dangling `AGENTS.md -> ~/.bashrc`,
+ * `.baton -> ...`) cannot have `baton resume` write outside the repository. A folder that does not
+ * exist yet is made once every folder above it is known not to be a link.
+ */
+async function writeInRepo(repo: string, file: string, body: string): Promise<void> {
+  const rel = path.relative(repo, file);
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new Error(`${file} is outside the repository; Baton does not write there. The brief is printed below instead.`);
+  }
+  const parts = rel.split(path.sep);
+  let at = repo;
+  for (let i = 0; i < parts.length; i++) {
+    at = path.join(at, parts[i]!);
+    const info = await lstat(at).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    });
+    if (info === null) break; // nothing here yet: the rest is Baton's to make
+    const shown = parts.slice(0, i + 1).join('/');
+    if (info.isSymbolicLink()) throw new Error(`${shown} is a symbolic link; Baton does not write through a link out of the repository. The brief is printed below instead.`);
+    if (i < parts.length - 1 && !info.isDirectory()) throw new Error(`${shown} is not a folder; Baton does not write there. The brief is printed below instead.`);
+    if (i === parts.length - 1 && info.isDirectory()) throw new Error(`${shown} is a folder; Baton does not write there. The brief is printed below instead.`);
+  }
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, body);
+}
+
+/**
  * Write the brief, in the Cursor format, where Cursor reads project rules ({@link CURSOR_RULE} at
  * the top of the checkout), and keep it out of git: the path goes into the repository's
  * `info/exclude` (shared by its worktrees), so the rule is never committed and never travels in a
@@ -787,8 +834,7 @@ export async function writeCursorRule(repoDir: string, text: string): Promise<{ 
     throw new Error(`${CURSOR_RULE} is tracked by git in this repository; Baton does not overwrite it. The brief is printed below instead.`);
   }
   const file = path.join(repo, ...CURSOR_RULE.split('/'));
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
+  await writeInRepo(repo, file, text.endsWith('\n') ? text : `${text}\n`);
   const excluded = await excludeFromGit(repo, CURSOR_RULE, 'The handoff brief `baton resume` writes for Cursor (never committed)');
   return { file, excluded };
 }
@@ -873,7 +919,7 @@ export async function writeGeminiContext(repoDir: string, text: string, env: Nod
   const existing = await readFile(own, 'utf8').catch(() => undefined);
   const ours = existing === undefined || existing.startsWith(GEMINI_MARK);
   if (inEffect.includes(GEMINI_CONTEXT) && ours && !(await tracked(repo, GEMINI_CONTEXT))) {
-    await writeFile(own, body);
+    await writeInRepo(repo, own, body);
     const excluded = await excludeFromGit(repo, GEMINI_CONTEXT, 'The handoff brief `baton resume` writes for Gemini CLI (never committed)');
     return { file: own, via: 'GEMINI.md', excluded };
   }
@@ -881,7 +927,7 @@ export async function writeGeminiContext(repoDir: string, text: string, env: Nod
     throw new Error(`This repository has its own ${GEMINI_CONTEXT} and tracks a ${GEMINI_BRIEF}; Baton overwrites neither. The brief is printed below instead.`);
   }
   const file = path.join(repo, GEMINI_BRIEF);
-  await writeFile(file, body);
+  await writeInRepo(repo, file, body);
   let excluded = await excludeFromGit(repo, GEMINI_BRIEF, 'The handoff brief `baton resume` writes for Gemini CLI (never committed)');
   if (inEffect.includes(GEMINI_BRIEF)) return { file, via: 'settings', excluded };
   const names = [...inEffect, GEMINI_BRIEF];
@@ -892,8 +938,7 @@ export async function writeGeminiContext(repoDir: string, text: string, env: Nod
   if (!made) settings = JSON.parse(await readFile(settingsFile, 'utf8')) as Record<string, unknown>;
   const context = settings.context && typeof settings.context === 'object' && !Array.isArray(settings.context) ? (settings.context as Record<string, unknown>) : {};
   settings.context = { ...context, fileName: names };
-  await mkdir(path.dirname(settingsFile), { recursive: true });
-  await writeFile(settingsFile, `${JSON.stringify(settings, null, 2)}\n`);
+  await writeInRepo(repo, settingsFile, `${JSON.stringify(settings, null, 2)}\n`);
   if (made) excluded = (await excludeFromGit(repo, settingsRel, 'Gemini CLI settings `baton resume` made to load its handoff brief (never committed)')) && excluded;
   return { file, via: 'settings', excluded, settings: settingsFile };
 }
@@ -974,7 +1019,7 @@ export async function writeOpenCodeInstructions(repoDir: string, text: string, p
   const others: string[] = [];
   for (const name of ['CLAUDE.md', 'CONTEXT.md']) if (await readFile(path.join(repo, name)).then(() => true, () => false)) others.push(name);
   if (ours && others.length === 0 && !(await tracked(repo, OPENCODE_CONTEXT))) {
-    await writeFile(agents, body);
+    await writeInRepo(repo, agents, body);
     return { file: agents, via: 'AGENTS.md', excluded: await excludeFromGit(repo, OPENCODE_CONTEXT, why) };
   }
   const beside = ours ? (others[0] ?? OPENCODE_CONTEXT) : OPENCODE_CONTEXT;
@@ -982,7 +1027,7 @@ export async function writeOpenCodeInstructions(repoDir: string, text: string, p
     throw new Error(`This repository has its own ${beside} and tracks a ${HANDOFF_FILE}; Baton overwrites neither. The brief is printed below instead.`);
   }
   const file = path.join(repo, HANDOFF_FILE);
-  await writeFile(file, body);
+  await writeInRepo(repo, file, body);
   let excluded = await excludeFromGit(repo, HANDOFF_FILE, why);
   const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
   const read = async (rel: string): Promise<{ text?: string; json?: Record<string, unknown> }> => {
@@ -1005,8 +1050,7 @@ export async function writeOpenCodeInstructions(repoDir: string, text: string, p
     if (now.text !== undefined && !now.json) continue;
     const config = now.json ?? { $schema: schema };
     config.instructions = [...names(config.instructions), HANDOFF_FILE];
-    await mkdir(path.dirname(target), { recursive: true });
-    await writeFile(target, `${JSON.stringify(config, null, 2)}\n`);
+    await writeInRepo(repo, target, `${JSON.stringify(config, null, 2)}\n`);
     if (now.text === undefined) excluded = (await excludeFromGit(repo, rel, `${name} config \`baton resume\` made to load its handoff brief (never committed)`)) && excluded;
     return { file, via: 'instructions', excluded, beside, config: target };
   }
@@ -1045,8 +1089,7 @@ export async function writeCopilotInstructions(repoDir: string, text: string): P
   if (existing !== undefined && !carriesMark(existing, HANDOFF_MARK)) {
     throw new Error(`${COPILOT_INSTRUCTIONS} is already here and Baton did not write it; Baton does not overwrite it. The brief is printed below instead.`);
   }
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
+  await writeInRepo(repo, file, text.endsWith('\n') ? text : `${text}\n`);
   const excluded = await excludeFromGit(repo, COPILOT_INSTRUCTIONS, 'The handoff brief `baton resume` writes for Copilot CLI (never committed)');
   const beside: string[] = [];
   for (const rel of COPILOT_OWN) {
@@ -1091,8 +1134,7 @@ export async function writeClineRules(repoDir: string, text: string): Promise<Cl
   if (existing !== undefined && !carriesMark(existing, HANDOFF_MARK)) {
     throw new Error(`${rel} is already here and Baton did not write it; Baton does not overwrite it. The brief is printed below instead.`);
   }
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
+  await writeInRepo(repo, file, text.endsWith('\n') ? text : `${text}\n`);
   const excluded = await excludeFromGit(repo, rel, 'The handoff brief `baton resume` writes for Cline (never committed)');
   const beside: string[] = [];
   for (const name of CLINE_OWN) {
@@ -1160,8 +1202,7 @@ export async function writeRooRules(repoDir: string, text: string, env: NodeJS.P
   if (existing !== undefined && !carriesMark(existing, HANDOFF_MARK)) {
     throw new Error(`${rel} is already here and Baton did not write it; Baton does not overwrite it${fallback ? `, and putting the brief in ${ROO_RULES} would make Roo Code stop reading this repository's ${legacy.join(' and ')}` : ''}. The brief is printed below instead.`);
   }
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
+  await writeInRepo(repo, file, text.endsWith('\n') ? text : `${text}\n`);
   const excluded = await excludeFromGit(repo, rel, 'The handoff brief `baton resume` writes for Roo Code (never committed)');
   const beside: string[] = [];
   if (projectRules) beside.push('.roo/rules/');
@@ -1199,8 +1240,7 @@ export async function writeContinueRules(repoDir: string, text: string): Promise
   if (existing !== undefined && !carriesMark(existing, HANDOFF_MARK)) {
     throw new Error(`${CONTINUE_RULES} is already here and Baton did not write it; Baton does not overwrite it. The brief is printed below instead.`);
   }
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
+  await writeInRepo(repo, file, text.endsWith('\n') ? text : `${text}\n`);
   const excluded = await excludeFromGit(repo, CONTINUE_RULES, 'The handoff brief `baton resume` writes for Continue (never committed)');
   const beside: string[] = [];
   const others = (await readdir(path.dirname(file)).catch(() => [] as string[])).filter((n) => n.endsWith('.md') && n !== path.basename(file));
@@ -1260,8 +1300,7 @@ export async function writeZedRules(repoDir: string, text: string): Promise<ZedR
   if (existing !== undefined && !ours(existing)) {
     throw new Error(`${rel} is already here and Baton did not write it; Baton does not overwrite it. The brief is printed below instead.`);
   }
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
+  await writeInRepo(repo, file, text.endsWith('\n') ? text : `${text}\n`);
   const excluded = await excludeFromGit(repo, rel, 'The handoff brief `baton resume` writes for Zed (never committed)');
   return { file, excluded, fallback, ...(reads ? { reads } : {}) };
 }
@@ -1299,8 +1338,7 @@ export async function writeGooseHints(repoDir: string, text: string): Promise<Go
   };
   const put = async (rel: string, via: GooseHintsResult['via']): Promise<GooseHintsResult> => {
     const file = path.join(repo, ...rel.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via, excluded: await excludeFromGit(repo, rel, why) };
   };
   if (await free(GOOSE_HINTS)) return put(GOOSE_HINTS, 'goosehints');
@@ -1349,8 +1387,7 @@ export async function writeQwenContext(repoDir: string, text: string): Promise<Q
   for (const [rel, via] of [[QWEN_LOCAL, 'local'], [QWEN_FALLBACK, 'file']] as const) {
     if (!(await free(rel))) continue;
     const file = path.join(repo, ...rel.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via, excluded: await excludeFromGit(repo, rel, why), beside };
   }
   throw new Error(`This repository has a ${QWEN_LOCAL} that Baton did not write (or git tracks it) and a ${QWEN_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -1401,14 +1438,13 @@ export async function writeCrushContext(repoDir: string, text: string): Promise<
     // Where a file of another letter case is ours already, it is the one rewritten (a case-insensitive disk has one file).
     const rel = locals[0] ?? CRUSH_LOCAL;
     const file = path.join(repo, rel);
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'local', excluded: await excludeFromGit(repo, rel, why), beside };
   }
   const existing = await readFile(path.join(repo, ...CRUSH_FALLBACK.split('/')), 'utf8').catch(() => undefined);
   if ((existing === undefined || ours(existing)) && !(await tracked(repo, CRUSH_FALLBACK))) {
     const file = path.join(repo, ...CRUSH_FALLBACK.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'file', excluded: await excludeFromGit(repo, CRUSH_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${CRUSH_LOCAL} that Baton did not write (or git tracks it) and a ${CRUSH_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -1465,8 +1501,7 @@ export async function writeKimiContext(repoDir: string, text: string): Promise<K
     // Where a file of another letter case is ours already, it is the one rewritten (a case-insensitive disk has one file).
     const rel = locals[0] ?? KIMI_CONTEXT;
     const file = path.join(repo, ...rel.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     // Kimi CLI's budget, as it counts it: each file's trimmed text, a `<!-- From: <path> -->` line, a blank line between.
     const size = (p: string, t: string): number => Buffer.byteLength(`<!-- From: ${p} -->\n`) + Buffer.byteLength(t.trim());
     const cut = topText !== undefined && size(file, body) + size(path.join(repo, top!), topText) + 2 > KIMI_AGENTS_MAX;
@@ -1475,8 +1510,7 @@ export async function writeKimiContext(repoDir: string, text: string): Promise<K
   const existing = await readFile(path.join(repo, ...KIMI_FALLBACK.split('/')), 'utf8').catch(() => undefined);
   if ((existing === undefined || ours(existing)) && !(await tracked(repo, KIMI_FALLBACK))) {
     const file = path.join(repo, ...KIMI_FALLBACK.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'file', excluded: await excludeFromGit(repo, KIMI_FALLBACK, why), beside, cut: false };
   }
   throw new Error(`This repository has a ${KIMI_CONTEXT} that Baton did not write (or git tracks it) and a ${KIMI_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -1534,14 +1568,13 @@ export async function writeCodebuffContext(repoDir: string, text: string): Promi
   if (beside.length === 0 && !(await tracked(repo, agentsName ?? CODEBUFF_CONTEXT))) {
     const rel = agentsName ?? CODEBUFF_CONTEXT;
     const file = path.join(repo, rel);
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'agents', excluded: await excludeFromGit(repo, rel, why), beside };
   }
   const existing = await readFile(path.join(repo, ...CODEBUFF_FALLBACK.split('/')), 'utf8').catch(() => undefined);
   if ((existing === undefined || ours(existing)) && !(await tracked(repo, CODEBUFF_FALLBACK))) {
     const file = path.join(repo, ...CODEBUFF_FALLBACK.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'file', excluded: await excludeFromGit(repo, CODEBUFF_FALLBACK, why), beside };
   }
   throw new Error(`This repository has its own ${beside.join(' / ') || CODEBUFF_CONTEXT} (or git tracks a brief file) and a ${CODEBUFF_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -1603,15 +1636,13 @@ export async function writeCodewhaleContext(repoDir: string, text: string): Prom
     const fileName = existing ?? 'baton-handoff.md';
     const rel = `${ruleDir ?? '.codewhale'}/rules/${fileName}`;
     const file = path.join(repo, ...rel.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'rules', excluded: await excludeFromGit(repo, rel, why), beside };
   }
   const fallback = await readFile(path.join(repo, ...CODEWHALE_FALLBACK.split('/')), 'utf8').catch(() => undefined);
   if ((fallback === undefined || ours(fallback)) && !(await tracked(repo, CODEWHALE_FALLBACK))) {
     const file = path.join(repo, ...CODEWHALE_FALLBACK.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'file', excluded: await excludeFromGit(repo, CODEWHALE_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${CODEWHALE_RULES} that Baton did not write (or git tracks it) and a ${CODEWHALE_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -1633,8 +1664,7 @@ export async function writeAmazonQRules(repoDir: string, text: string): Promise<
   if (existing !== undefined && !carriesMark(existing, HANDOFF_MARK)) {
     throw new Error(`${AMAZONQ_RULES} is already here and Baton did not write it; Baton does not overwrite it. The brief is printed below instead.`);
   }
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
+  await writeInRepo(repo, file, text.endsWith('\n') ? text : `${text}\n`);
   const excluded = await excludeFromGit(repo, AMAZONQ_RULES, 'The handoff brief `baton resume` writes for Amazon Q Developer CLI (never committed)');
   const beside: string[] = [];
   const rules = path.join(repo, '.amazonq', 'rules');
@@ -1719,14 +1749,13 @@ export async function writeFreehandContext(repoDir: string, text: string, env: N
     // Where a file of another letter case is ours already, it is the one rewritten (a case-insensitive disk has one file).
     const rel = agentsFiles.includes(FREEHAND_CONTEXT) ? FREEHAND_CONTEXT : (agentsFiles[0] ?? FREEHAND_CONTEXT);
     const file = path.join(repo, rel);
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'agents', excluded: await excludeFromGit(repo, rel, why), beside };
   }
   const existing = await readFile(path.join(repo, ...FREEHAND_FALLBACK.split('/')), 'utf8').catch(() => undefined);
   if ((existing === undefined || ours(existing)) && !(await tracked(repo, FREEHAND_FALLBACK))) {
     const file = path.join(repo, ...FREEHAND_FALLBACK.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'file', excluded: await excludeFromGit(repo, FREEHAND_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${FREEHAND_CONTEXT} (or a fallback instruction file) that Baton did not write (or git tracks it) and a ${FREEHAND_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -1762,8 +1791,7 @@ export async function writeForgeContext(repoDir: string, text: string): Promise<
     if (existing !== undefined && !ours(existing)) continue;
     if (await tracked(repo, rel)) continue;
     const file = path.join(repo, ...rel.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via, excluded: await excludeFromGit(repo, rel, why) };
   }
   throw new Error(`This repository has an ${FORGE_CONTEXT} that Baton did not write (or git tracks it) and a ${FORGE_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -1827,15 +1855,13 @@ export async function writeOpenHandsContext(repoDir: string, text: string): Prom
     // Where a file of another letter case is ours already, it is the one rewritten (a case-insensitive disk has one file).
     const rel = locals[0] ?? OPENHANDS_SKILL;
     const file = path.join(repo, ...rel.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'skill', excluded: await excludeFromGit(repo, rel, why), beside };
   }
   const existing = await readFile(path.join(repo, ...OPENHANDS_FALLBACK.split('/')), 'utf8').catch(() => undefined);
   if ((existing === undefined || ours(existing)) && !(await tracked(repo, OPENHANDS_FALLBACK))) {
     const file = path.join(repo, ...OPENHANDS_FALLBACK.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'file', excluded: await excludeFromGit(repo, OPENHANDS_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${OPENHANDS_SKILL} that Baton did not write (or git tracks it) and a ${OPENHANDS_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -1875,14 +1901,13 @@ export async function writeVibeContext(repoDir: string, text: string): Promise<V
   if (!beside.length && !(await tracked(repo, VIBE_CONTEXT)) && !(top !== undefined && top !== VIBE_CONTEXT && (await tracked(repo, top)))) {
     const rel = top ?? VIBE_CONTEXT;
     const file = path.join(repo, rel);
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'agents', excluded: await excludeFromGit(repo, rel, why), beside };
   }
   const existing = await readFile(path.join(repo, ...VIBE_FALLBACK.split('/')), 'utf8').catch(() => undefined);
   if ((existing === undefined || ours(existing)) && !(await tracked(repo, VIBE_FALLBACK))) {
     const file = path.join(repo, ...VIBE_FALLBACK.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'file', excluded: await excludeFromGit(repo, VIBE_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${VIBE_CONTEXT} that Baton did not write (or git tracks it) and a ${VIBE_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -1934,15 +1959,13 @@ export async function writeDeepCodeContext(repoDir: string, text: string): Promi
     // Where a file of another letter case is ours already, it is the one rewritten (a case-insensitive disk has one file).
     const rel = locals[0] ?? DEEPCODE_CONTEXT;
     const file = path.join(repo, ...rel.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'agents', excluded: await excludeFromGit(repo, rel, why), beside };
   }
   const existing = await readFile(path.join(repo, ...DEEPCODE_FALLBACK.split('/')), 'utf8').catch(() => undefined);
   if ((existing === undefined || ours(existing)) && !(await tracked(repo, DEEPCODE_FALLBACK))) {
     const file = path.join(repo, ...DEEPCODE_FALLBACK.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'file', excluded: await excludeFromGit(repo, DEEPCODE_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${DEEPCODE_CONTEXT} that Baton did not write (or git tracks it) and a ${DEEPCODE_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -1993,15 +2016,13 @@ export async function writeOmpContext(repoDir: string, text: string): Promise<Om
   if (free) {
     const rel = locals[0] ?? OMP_CONTEXT;
     const file = path.join(repo, ...rel.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'agents', excluded: await excludeFromGit(repo, rel, why), beside };
   }
   const existing = await readFile(path.join(repo, ...OMP_FALLBACK.split('/')), 'utf8').catch(() => undefined);
   if ((existing === undefined || ours(existing)) && !(await tracked(repo, OMP_FALLBACK))) {
     const file = path.join(repo, ...OMP_FALLBACK.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'file', excluded: await excludeFromGit(repo, OMP_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${OMP_CONTEXT} that Baton did not write (or git tracks it) and a ${OMP_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -2070,15 +2091,13 @@ export async function writeDroidContext(repoDir: string, text: string): Promise<
   if (free) {
     const rel = folder ? `${folder}/AGENTS.md` : DROID_CONTEXT;
     const file = path.join(repo, ...rel.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'agents', excluded: await excludeFromGit(repo, rel, why), beside };
   }
   const existing = await readFile(path.join(repo, ...DROID_FALLBACK.split('/')), 'utf8').catch(() => undefined);
   if ((existing === undefined || ours(existing)) && !(await tracked(repo, DROID_FALLBACK))) {
     const file = path.join(repo, ...DROID_FALLBACK.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'file', excluded: await excludeFromGit(repo, DROID_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${DROID_CONTEXT} that Baton did not write (or git tracks it) and a ${DROID_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -2125,15 +2144,13 @@ export async function writeJcodeContext(repoDir: string, text: string): Promise<
   if (free) {
     const rel = locals[0] ?? JCODE_CONTEXT;
     const file = path.join(repo, ...rel.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'overlay', excluded: await excludeFromGit(repo, rel, why) };
   }
   const existing = await readFile(path.join(repo, ...JCODE_FALLBACK.split('/')), 'utf8').catch(() => undefined);
   if ((existing === undefined || ours(existing)) && !(await tracked(repo, JCODE_FALLBACK))) {
     const file = path.join(repo, ...JCODE_FALLBACK.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'file', excluded: await excludeFromGit(repo, JCODE_FALLBACK, why) };
   }
   throw new Error(`This repository has a ${JCODE_CONTEXT} that Baton did not write (or git tracks it) and a ${JCODE_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -2177,15 +2194,13 @@ export async function writePiContext(repoDir: string, text: string): Promise<PiC
   }
   if (free) {
     const file = path.join(repo, ...PI_APPEND.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'append', excluded: await excludeFromGit(repo, PI_APPEND, why) };
   }
   const existing = await readFile(path.join(repo, ...PI_FALLBACK.split('/')), 'utf8').catch(() => undefined);
   if ((existing === undefined || ours(existing)) && !(await tracked(repo, PI_FALLBACK))) {
     const file = path.join(repo, ...PI_FALLBACK.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'file', excluded: await excludeFromGit(repo, PI_FALLBACK, why) };
   }
   throw new Error(`This repository has a ${PI_APPEND} that Baton did not write (or git tracks it) and a ${PI_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -2230,15 +2245,13 @@ export async function writeJanusContext(repoDir: string, text: string): Promise<
   }
   if (free) {
     const file = path.join(repo, ...JANUS_APPEND.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'append', excluded: await excludeFromGit(repo, JANUS_APPEND, why) };
   }
   const existing = await readFile(path.join(repo, ...JANUS_FALLBACK.split('/')), 'utf8').catch(() => undefined);
   if ((existing === undefined || ours(existing)) && !(await tracked(repo, JANUS_FALLBACK))) {
     const file = path.join(repo, ...JANUS_FALLBACK.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'file', excluded: await excludeFromGit(repo, JANUS_FALLBACK, why) };
   }
   throw new Error(`This repository has a ${JANUS_APPEND} that Baton did not write (or git tracks it) and a ${JANUS_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -2280,14 +2293,13 @@ export async function writeReasonixContext(repoDir: string, text: string): Promi
   }
   if (free) {
     const file = path.join(repo, REASONIX_CONTEXT);
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'instructions', excluded: await excludeFromGit(repo, REASONIX_CONTEXT, why) };
   }
   const existing = await readFile(path.join(repo, ...REASONIX_FALLBACK.split('/')), 'utf8').catch(() => undefined);
   if ((existing === undefined || ours(existing)) && !(await tracked(repo, REASONIX_FALLBACK))) {
     const file = path.join(repo, ...REASONIX_FALLBACK.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'file', excluded: await excludeFromGit(repo, REASONIX_FALLBACK, why) };
   }
   throw new Error(`This repository has a ${REASONIX_CONTEXT} that Baton did not write (or git tracks it) and a ${REASONIX_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -2363,15 +2375,13 @@ async function writeQoderRules(repoDir: string, text: string, label: string, rul
     const fileName = existing ?? 'baton-handoff.md';
     const rel = `${ruleDir ?? '.qoder'}/rules/${fileName}`;
     const file = path.join(repo, ...rel.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'rules', excluded: await excludeFromGit(repo, rel, why), beside };
   }
   const fallback = await readFile(path.join(repo, ...fallbackPath.split('/')), 'utf8').catch(() => undefined);
   if ((fallback === undefined || ours(fallback)) && !(await tracked(repo, fallbackPath))) {
     const file = path.join(repo, ...fallbackPath.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'file', excluded: await excludeFromGit(repo, fallbackPath, why), beside };
   }
   throw new Error(`This repository has a ${rules} that Baton did not write (or git tracks it) and a ${fallbackPath} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -2429,15 +2439,13 @@ export async function writeDevinContext(repoDir: string, text: string): Promise<
     const fileName = existing ?? 'baton-handoff.md';
     const rel = `${ruleDir ?? '.devin'}/rules/${fileName}`;
     const file = path.join(repo, ...rel.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'rules', excluded: await excludeFromGit(repo, rel, why), beside };
   }
   const fallback = await readFile(path.join(repo, ...DEVIN_FALLBACK.split('/')), 'utf8').catch(() => undefined);
   if ((fallback === undefined || ours(fallback)) && !(await tracked(repo, DEVIN_FALLBACK))) {
     const file = path.join(repo, ...DEVIN_FALLBACK.split('/'));
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, body);
+    await writeInRepo(repo, file, body);
     return { file, via: 'file', excluded: await excludeFromGit(repo, DEVIN_FALLBACK, why), beside };
   }
   throw new Error(`This repository has a ${DEVIN_RULES} that Baton did not write (or git tracks it) and a ${DEVIN_FALLBACK} the same; Baton overwrites neither. The brief is printed below instead.`);
@@ -2488,8 +2496,7 @@ export async function writeAiderHandoff(repoDir: string, text: string, env: Node
   if (existing !== undefined && !carriesMark(existing, HANDOFF_MARK)) {
     throw new Error(`${AIDER_HANDOFF} is already here and Baton did not write it; Baton does not overwrite it. The brief is printed below instead.`);
   }
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, text.endsWith('\n') ? text : `${text}\n`);
+  await writeInRepo(repo, file, text.endsWith('\n') ? text : `${text}\n`);
   const excluded = await excludeFromGit(repo, AIDER_HANDOFF, 'The handoff brief `baton resume` writes for Aider (never committed)');
   const result: AiderHandoffResult = { file, excluded, command: readCommand(AIDER_HANDOFF) };
   const confRel = '.aider.conf.yml';
@@ -2511,7 +2518,7 @@ export async function writeAiderHandoff(repoDir: string, text: string, env: Node
     }
   }
   const quoted = `'${file.replace(/'/g, "''")}'`;
-  await writeFile(conf, `${AIDER_CONF_MARK}\nread: [${quoted}]\n`);
+  await writeInRepo(repo, conf, `${AIDER_CONF_MARK}\nread: [${quoted}]\n`);
   if (own === undefined) result.excluded = (await excludeFromGit(repo, confRel, 'Aider config `baton resume` made to load its handoff brief (never committed)')) && excluded;
   result.conf = conf;
   return result;

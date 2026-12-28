@@ -8,8 +8,9 @@ import os from 'node:os';
  * `user:password@` from remote URLs (here: from any URL), and the leak check that guards the
  * public demo (`infra/check-demo.mjs`) looks for space tokens, bearer headers, invite links and
  * home directories (here: each is replaced, not just reported). On top of those it masks the
- * well-known key formats, `curl -u user:password`, `Authorization:` headers and `NAME=value`
- * pairs whose name says secret.
+ * well-known key formats (Anthropic, OpenAI, Stripe, GitHub, GitLab, Slack user and app tokens, AWS,
+ * Google, npm, Hugging Face, SendGrid, Telegram, DigitalOcean, Shopify, PyPI, Groq, Supabase, Linear),
+ * `curl -u user:password`, `Authorization:` headers and `NAME=value` pairs whose name says secret.
  *
  * Every rule runs in time linear in the input (no rule can backtrack over a long run more than
  * once): a session can hold a pasted megabyte, and the brief is built before the sender sees it.
@@ -62,6 +63,16 @@ const RULES: (Rule | Scanner)[] = [
   [new RegExp(`${T}github_pat_[A-Za-z0-9_]{20,}`, 'g'), `github_pat_${MASK}`],
   [new RegExp(`${T}glpat-[A-Za-z0-9_-]{20,}`, 'g'), `glpat-${MASK}`],
   [new RegExp(`${T}xox[abprs]-[A-Za-z0-9-]{10,}`, 'g'), `xox-${MASK}`],
+  // Slack app-level tokens (the `A` app id, a timestamp and the secret), Stripe webhook secrets.
+  [new RegExp(`${T}xapp-\\d+-A[A-Za-z0-9]+-\\d+-[A-Za-z0-9]+`, 'g'), `xapp-${MASK}`],
+  [new RegExp(`${T}whsec_[A-Za-z0-9]{16,}`, 'g'), `whsec_${MASK}`],
+  // DigitalOcean, Shopify, PyPI, Groq, Supabase and Linear keys.
+  [new RegExp(`${T}dop_v1_[a-f0-9]{64}`, 'g'), `dop_v1_${MASK}`],
+  [new RegExp(`${T}(shp(?:at|ca|pa|ss)_)[a-fA-F0-9]{32}`, 'g'), `$1${MASK}`],
+  [new RegExp(`${T}pypi-[A-Za-z0-9_-]{16,}`, 'g'), `pypi-${MASK}`],
+  [new RegExp(`${T}gsk_[A-Za-z0-9]{20,}`, 'g'), `gsk_${MASK}`],
+  [new RegExp(`${T}sbp_[a-f0-9]{40,}`, 'g'), `sbp_${MASK}`],
+  [new RegExp(`${T}lin_api_[A-Za-z0-9]{20,}`, 'g'), `lin_api_${MASK}`],
   [/\b(AKIA|ASIA)[0-9A-Z]{16}\b/g, `$1${MASK}`],
   [new RegExp(`${T}AIza[0-9A-Za-z_-]{30,}`, 'g'), `AIza${MASK}`],
   [new RegExp(`${T}ya29\\.[0-9A-Za-z_-]{20,}`, 'g'), `ya29.${MASK}`],

@@ -105,3 +105,26 @@ test('a pasted megabyte in a prompt is cut before masking, at a boundary that ke
   assert.equal(brief.goal!.length, BRIEF_LIMITS.prompt);
   assert.equal(brief.truncated, true);
 });
+
+test('masking: Slack app-level tokens, Stripe webhook secrets, DigitalOcean, Shopify, PyPI, Groq, Supabase and Linear keys', () => {
+  const hex = (n: number): string => 'ab'.repeat(n).slice(0, n);
+  const cases: [string, string, string][] = [
+    ['Slack app-level token', `use xapp-1-A${a(10)}-${'1'.repeat(13)}-${a(64)} here`, 'use xapp-*** here'],
+    ['Stripe webhook secret', `whsec_${a(32)}`, 'whsec_***'],
+    ['DigitalOcean', `token dop_v1_${hex(64)} ok`, 'token dop_v1_*** ok'],
+    ['Shopify', `shpat_${hex(32)} and shpca_${hex(32)}`, 'shpat_*** and shpca_***'],
+    ['PyPI', `pypi-${a(60)}`, 'pypi-***'],
+    ['Groq', `gsk_${a(48)}`, 'gsk_***'],
+    ['Supabase', `sbp_${hex(40)}`, 'sbp_***'],
+    ['Linear', `lin_api_${a(40)}`, 'lin_api_***'],
+    // Still left alone: ordinary words that only look near these prefixes.
+    ['prose', 'the recheck, gsk and xapp notes; shp is not a key', 'the recheck, gsk and xapp notes; shp is not a key'],
+    ['short xapp-like word', 'xapp-server-configuration', 'xapp-server-configuration'],
+  ];
+  const wrong: string[] = [];
+  for (const [what, input, want] of cases) {
+    const got = maskSecrets(input).text;
+    if (got !== want) wrong.push(`${what}:\n  in:   ${input}\n  want: ${want}\n  got:  ${got}`);
+  }
+  assert.deepEqual(wrong, []);
+});

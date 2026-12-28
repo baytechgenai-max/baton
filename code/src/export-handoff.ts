@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { canonicalJson } from './bundle.js';
+import { canonicalJson, shownValue } from './bundle.js';
 import { replaceFile } from './config.js';
 import { LOCAL_HANDOFF_ID, listLocal, localDir } from './local.js';
 import type { LocalHandoff, LocalWho } from './local.js';
@@ -342,7 +342,7 @@ export function parseHandoffExport(text: string): HandoffExport {
   }
   if (!isObj(raw)) throw new Error('Not a handoff export: the file must hold a JSON object.');
   if (raw.format !== HANDOFF_EXPORT_FORMAT) {
-    bad(`format must be "${HANDOFF_EXPORT_FORMAT}" (got ${JSON.stringify(raw.format)}). This is not a Baton handoff export.`);
+    bad(`format must be "${HANDOFF_EXPORT_FORMAT}" (got ${shownValue(raw.format)}). This is not a Baton handoff export.`);
   }
   if (typeof raw.version !== 'number' || !Number.isInteger(raw.version)) bad('version must be an integer.');
   if (raw.version !== HANDOFF_EXPORT_VERSION) {
@@ -368,7 +368,12 @@ export function parseHandoffExport(text: string): HandoffExport {
     record: raw.record as unknown as LocalHandoff,
     content,
   };
-  const expected = handoffExportChecksum(base);
+  let expected: string;
+  try {
+    expected = handoffExportChecksum(base);
+  } catch (err) {
+    bad(err instanceof Error ? err.message : String(err));
+  }
   if (expected !== raw.checksum) {
     throw new Error(
       `Handoff export checksum does not match: the file was changed or damaged after export (expected ${expected.slice(0, 12)}…, got ${raw.checksum.slice(0, 12)}…).`,

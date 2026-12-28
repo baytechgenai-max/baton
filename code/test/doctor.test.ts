@@ -192,7 +192,10 @@ function localRecord(id: string, extra: Record<string, unknown> = {}): Record<st
   };
 }
 
-const goodMarkdown = (): string => `<!-- baton-handoff:v1 ${JSON.stringify({ v: 1, base: 'b'.repeat(40) })} -->\n\ncarry on\n`;
+// A handoff with a whole code state, as `renderHandoff` writes it: a header missing a field (or with the
+// wrong type) is not a readable code state (round 49: `baton resume` would have no `skipped`/`files` to read).
+const goodMarkdown = (): string =>
+  `<!-- baton-handoff:v1 ${JSON.stringify({ v: 1, remote: '', branch: 'main', head: 'a'.repeat(40), base: 'b'.repeat(40), base_ref: '', commits: 0, tree: 'c'.repeat(40), files: [], skipped: [] })} -->\n\ncarry on\n`;
 
 before(async () => {
   dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'baton-doctor-')));

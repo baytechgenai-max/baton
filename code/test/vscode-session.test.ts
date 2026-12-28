@@ -277,3 +277,26 @@ test('the instructions file for VS Code is the one Copilot CLI reads: same path,
   assert.deepEqual(r.beside, ['.github/copilot-instructions.md', 'AGENTS.md']);
   assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: repo, encoding: 'utf8' }).includes('baton-handoff'), false);
 });
+
+test('a hostile log cannot reach a prototype or stretch a list: __proto__, constructor and prototype keys are ignored, and `i` past the end is ignored', () => {
+  const line = (o: unknown): string => JSON.stringify(o);
+  const pollute = [
+    line({ kind: 0, v: { requests: [] } }),
+    line({ kind: 1, k: ['__proto__', 'polluted'], v: 'pwned' }),
+    line({ kind: 1, k: ['constructor', 'prototype', 'polluted2'], v: 'pwned' }),
+    line({ kind: 1, k: ['prototype', 'polluted3'], v: 'pwned' }),
+    line({ kind: 1, k: ['requests', '__proto__', 'polluted4'], v: 1 }),
+    line({ kind: 2, k: ['__proto__', 'polluted5'], v: 1 }),
+    line({ kind: 2, k: ['requests'], i: 1_000_000_000, v: [] }),
+    line({ kind: 1, k: ['requests', 'length'], v: 1_000_000_000 }),
+    line({ kind: 1, k: ['a'], v: 1 }),
+  ].join('\n');
+  const state = replayChatLog(pollute) as { requests: unknown[]; a?: number };
+  const proto = Object.prototype as unknown as Record<string, unknown>;
+  for (const key of ['polluted', 'polluted2', 'polluted3', 'polluted4', 'polluted5']) assert.equal(proto[key], undefined, `Object.prototype.${key}`);
+  assert.equal(Object.getPrototypeOf(state), Object.prototype, 'the chat object keeps its prototype');
+  assert.deepEqual(Object.keys(state).sort(), ['a', 'requests']);
+  assert.equal(state.a, 1, 'a later ordinary line still replays');
+  assert.equal(Array.isArray(state.requests), true);
+  assert.ok(state.requests.length <= 1, `requests was stretched to ${state.requests.length}`);
+});

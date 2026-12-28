@@ -303,17 +303,38 @@ const s = (v: unknown, cap: number): string | undefined => (typeof v === 'string
 const n = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
 
 /**
+ * The JSON object in a header comment `<!-- <marker> {...} -->` of a handoff or brief, or undefined
+ * when the text has none. The header JSON is one line: it starts at the first `<marker>` that is
+ * followed by `{`, and ends at the first `} -->` on that line after it. Scanned once from left to
+ * right: a lazy `.*?` regex here took quadratic time on a handoff holding many marker-like lines
+ * with no closing `-->` (a pasted megabyte took seconds).
+ */
+export function headerJson(md: string, marker: string): string | undefined {
+  const prefix = `<!-- ${marker} `;
+  for (let at = md.indexOf(prefix); at >= 0; at = md.indexOf(prefix, at + 1)) {
+    const start = at + prefix.length;
+    if (md[start] !== '{') continue;
+    const end = md.indexOf('} -->', start + 1);
+    if (end < 0) return undefined;
+    const nl = md.indexOf('\n', start + 1);
+    if (nl >= 0 && nl < end) continue;
+    return md.slice(start, end + 1);
+  }
+  return undefined;
+}
+
+/**
  * Read the brief out of a handoff artifact; null if it has none. The artifact came from someone
  * else, so every field is checked and capped again rather than trusted. A handoff saved with
  * CRLF line endings (a Windows editor) reads the same as one with LF.
  */
 export function parseBrief(md: string): SessionBrief | null {
   md = md.replace(/\r\n?/g, '\n');
-  const m = new RegExp(`<!-- ${MARK} (\\{.*?\\}) -->`).exec(md);
-  if (!m) return null;
+  const json = headerJson(md, MARK);
+  if (json === undefined) return null;
   let raw: Record<string, unknown>;
   try {
-    raw = JSON.parse(m[1]!) as Record<string, unknown>;
+    raw = JSON.parse(json) as Record<string, unknown>;
   } catch {
     return null;
   }

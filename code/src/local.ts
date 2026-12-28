@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { formatBrief, formatFor, knownAgent, parseBrief } from './brief.js';
 import type { BriefFormat, SessionBrief } from './brief.js';
@@ -72,10 +72,26 @@ function gitOut(cwd: string, args: string[]): Promise<string> {
   });
 }
 
-/** The folder this repository's local handoffs live in (shared by all its worktrees). */
+/**
+ * The folder this repository's local handoffs live in (shared by all its worktrees). The `.git/baton`
+ * folder and its `handoffs` folder may not be symbolic links: a repository prepared that way would
+ * have handoffs, exports and imported sessions written outside the checkout.
+ */
 export async function localDir(repoDir: string): Promise<string> {
   const common = await gitOut(repoDir, ['rev-parse', '--git-common-dir']);
-  return path.join(path.resolve(repoDir, common), LOCAL_DIR);
+  const base = path.resolve(repoDir, common);
+  let at = base;
+  for (const part of ['baton', 'handoffs']) {
+    at = path.join(at, part);
+    const info = await lstat(at).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    });
+    if (info?.isSymbolicLink()) {
+      throw new Error(`${at} is a symbolic link; Baton keeps handoffs inside the repository's .git folder and does not write through a link.`);
+    }
+  }
+  return path.join(base, LOCAL_DIR);
 }
 
 /** File-name shape of a local handoff id (the part before `.json` / `.md`). */
