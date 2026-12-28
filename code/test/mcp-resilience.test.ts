@@ -1347,8 +1347,13 @@ test('all 12 tools over raw stdio and the HTTP gateway: wrong-typed arguments, o
     const sseMessages = (text: string): any[] => text.split('\n').filter((l) => l.startsWith('data:')).map((l) => JSON.parse(l.slice(5).trim()));
     try {
       let id = 1;
+      const GATEWAY_BODY_CAP = 4 * 1024 * 1024;
       for (const s of slices) {
-        for (const value of [s.optionalOnly ? undefined : s.wrong, ...(s.over !== undefined ? [s.over] : [])].filter((v) => v !== undefined)) {
+        for (const raw of [s.optionalOnly ? undefined : s.wrong, ...(s.over !== undefined ? [s.over] : [])].filter((v) => v !== undefined)) {
+          // The gateway refuses anything over its 4 MB body cap before the tool sees it. A 25 MB over-limit value would make
+          // the client upload far more than that; on Windows the early 413 can then fail the upload with "fetch failed".
+          // Send just over the cap instead (the exact boundary is covered by the 4 MB cap test above).
+          const value = typeof raw === 'string' && raw.length > GATEWAY_BODY_CAP ? 'x'.repeat(GATEWAY_BODY_CAP + 1) : raw;
           const body = { jsonrpc: '2.0', id, method: 'tools/call', params: { name: s.tool, arguments: { [s.key]: value } } };
           const res = await post(body);
           if (Buffer.byteLength(JSON.stringify(body)) > 4 * 1024 * 1024) {
