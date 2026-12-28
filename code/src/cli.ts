@@ -1331,19 +1331,19 @@ function noPositionals(command: string, rest: readonly string[], hint = ''): voi
   if (rest.length > 0) throw new Error(`baton ${command} takes no arguments (got ${quotedArgs(rest)})${hint}. Run \`baton --help\` for usage.`);
 }
 
-/** Why `baton archive export --out FILE` cannot be written (a folder, a parent that is a file), or undefined when it can. */
-async function archiveOutIssue(file: string): Promise<string | undefined> {
+/** Why `--out FILE` cannot be written for `what` (a folder, a parent that is a file), or undefined when it can. */
+async function outFileIssue(file: string, what: string): Promise<string | undefined> {
   const info = await stat(file).catch(() => undefined);
   if (info) {
     if (info.isFile()) return undefined;
-    return `--out is ${info.isDirectory() ? 'a folder' : 'not a file'}: ${file}. Give \`--out\` a file path to write the space archive to.`;
+    return `--out is ${info.isDirectory() ? 'a folder' : 'not a file'}: ${file}. Give \`--out\` a file path to write ${what} to.`;
   }
   // A missing file: the nearest folder above it must exist and be a folder (mkdir makes the rest).
   let dir = path.dirname(file);
   for (;;) {
     const d = await stat(dir).catch(() => undefined);
     if (d) {
-      return d.isDirectory() ? undefined : `Cannot write the space archive to ${file}: ${dir} is not a folder.`;
+      return d.isDirectory() ? undefined : `Cannot write ${what} to ${file}: ${dir} is not a folder.`;
     }
     const up = path.dirname(dir);
     if (up === dir) return undefined;
@@ -1351,8 +1351,8 @@ async function archiveOutIssue(file: string): Promise<string | undefined> {
   }
 }
 
-/** Write an archive file, saying in plain words why when the file system refuses. */
-async function writeArchiveFile(file: string, text: string): Promise<void> {
+/** Write an output file for `what`, saying in plain words why when the file system refuses. */
+async function writeOutFile(file: string, text: string, what: string): Promise<void> {
   try {
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, text);
@@ -1372,7 +1372,7 @@ async function writeArchiveFile(file: string, text: string): Promise<void> {
                 : err instanceof Error
                   ? err.message
                   : String(err);
-    throw new Error(`Cannot write the space archive to ${file}: ${why}.`);
+    throw new Error(`Cannot write ${what} to ${file}: ${why}.`);
   }
 }
 
@@ -1978,9 +1978,11 @@ async function main(): Promise<void> {
       }
       if (values.out === '') throw new Error('--out needs a file path, e.g. --out note.md.');
       const file = path.resolve(values.out);
+      // A folder (with or without -f) or a path under a file is named as such, not left to raw EISDIR / EEXIST.
+      const outIssue = await outFileIssue(file, 'the template');
+      if (outIssue) throw new Error(outIssue);
       if (existsSync(file) && !values.force) throw new Error(`${file} already exists. Pass -f to replace it.`);
-      await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(file, t.body);
+      await writeOutFile(file, t.body, 'the template');
       const bytes = Buffer.byteLength(t.body, 'utf8');
       show(
         { ...t, file },
@@ -2130,7 +2132,7 @@ async function main(): Promise<void> {
         noPositionals('archive export', rest.slice(1), '; use --out FILE to choose where the archive is written');
         // Check where it would go before asking the hub for the space.
         const outFile = values.out !== undefined ? path.resolve(values.out) : undefined;
-        const outIssue = outFile !== undefined ? await archiveOutIssue(outFile) : undefined;
+        const outIssue = outFile !== undefined ? await outFileIssue(outFile, 'the space archive') : undefined;
         if (outIssue) throw new Error(outIssue);
         const c = await client();
         const archive = await runSpaceArchive(c);
@@ -2139,7 +2141,7 @@ async function main(): Promise<void> {
           console.log(JSON.stringify(archive, null, 2));
           return;
         }
-        await writeArchiveFile(outFile, text);
+        await writeOutFile(outFile, text, 'the space archive');
         if (values.json) {
           console.log(JSON.stringify(archive, null, 2));
           return;

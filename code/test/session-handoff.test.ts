@@ -1807,6 +1807,9 @@ test('baton_publish over MCP with code_from and from_session publishes the brief
   assert.match(quiet.text, /Published: handoff\/mcp-quiet v1 .* to: codex/);
   assert.match(quiet.text, /  code: main at [0-9a-f]{12}, starts from [0-9a-f]{12} \(origin\/main\), 0 unpushed commit\(s\), 2 uncommitted file\(s\)/);
   assert.match(quiet.text, /  brief: prompts left out, 3 plan step\(s\), 2 file\(s\), 2 failing command\(s\), 2 open question\(s\); \d+ secret\(s\) masked/);
+  // The brief line reads as `baton handoff` prints it: one "brief:" at the start of the line.
+  assert.match(quiet.text, /\n  brief: prompts left out, 3 plan step\(s\)/);
+  assert.ok(!/brief:\s+brief:/.test(quiet.text), quiet.text);
   assert.match(quiet.text, /  the receiver runs: baton resume handoff\/mcp-quiet/);
   assert.equal(quiet.res.structuredContent.artifact.name, 'handoff/mcp-quiet');
   assert.equal(quiet.res.structuredContent.artifact.to, 'codex');
