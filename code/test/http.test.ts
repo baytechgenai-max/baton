@@ -117,6 +117,13 @@ test('remote mode never touches the server filesystem', async () => {
   const read = await call(client, 'baton_publish', { path: secret, name: 'stolen.txt' });
   assert.equal(read.isError, true);
   assert.ok(text(read).includes('remote'), text(read));
+  // Code handoffs and session briefs read the server's checkouts and agent stores: refused here too.
+  const codeHandoff = await call(client, 'baton_publish', { code_from: dir, name: 'stolen-handoff' });
+  assert.equal(codeHandoff.isError, true);
+  assert.ok(text(codeHandoff).includes('cannot read your local files or sessions'), text(codeHandoff));
+  const sessionBrief = await call(client, 'baton_publish', { from_session: true, code_from: dir });
+  assert.equal(sessionBrief.isError, true);
+  assert.ok(text(sessionBrief).includes('cannot read your local files or sessions'), text(sessionBrief));
   const list = await call(client, 'baton_list', { q: 'stolen' });
   assert.equal(list.structuredContent.artifacts.length, 0);
 
