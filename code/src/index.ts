@@ -7,6 +7,19 @@ export type { GatewayOptions, RunningGateway } from './http.js';
 export { UI_BASE_URI, UI_RESOURCE_META, artifactLine, buildServer, humanSize, loadUiResource, uiResourceUri, whoLabel } from './server.js';
 export type { ServerOptions, UiResource } from './server.js';
 export { SseParser } from './sse.js';
+export {
+  STDIO_EXIT_GRACE_MS,
+  STDIO_INVALID_REQUEST_CODE,
+  STDIO_MAX_LINE_BYTES,
+  STDIO_PARSE_ERROR_CODE,
+  STDIO_TOO_LARGE_CODE,
+  StdioLineFramer,
+  checkStdioLine,
+  createStdioTransport,
+  stdioErrorId,
+  stdioTooLargeMessage,
+} from './stdio.js';
+export type { FramedStdioTransport, StdioErrorReply, StdioLineCheck, StdioTransportOptions } from './stdio.js';
 export { PinMismatchError, formatFingerprint, loadOrCreateCert, parsePin, pinLabel, pinnedFetch, selfSignedCert } from './tls.js';
 export type { HubCert } from './tls.js';
 export type { SseFrame } from './sse.js';

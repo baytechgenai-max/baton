@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { HubClient } from './client.js';
 import { hubConfigured, loadConfig } from './config.js';
 import { startGateway } from './http.js';
 import { buildServer } from './server.js';
+import { STDIO_EXIT_GRACE_MS, createStdioTransport } from './stdio.js';
 import { onShutdown } from './shutdown.js';
 import { VERSION } from './version.js';
 
@@ -42,11 +42,16 @@ const cfg = await loadConfig({
 
 if (process.argv.includes('--http')) {
   const host = arg('host') ?? process.env.BATON_MCP_HOST ?? '127.0.0.1';
-  const gateway = await startGateway({
-    hub: cfg.hub,
-    port: Number(arg('port') ?? process.env.BATON_MCP_PORT ?? 8788),
-    host,
-  });
+  const rawPort = arg('port') ?? process.env.BATON_MCP_PORT ?? '8788';
+  let gateway: Awaited<ReturnType<typeof startGateway>>;
+  try {
+    if (!/^\d+$/.test(rawPort.trim())) throw new Error(`Not a port: ${rawPort} (a whole number from 0 to 65535).`);
+    gateway = await startGateway({ hub: cfg.hub, port: Number(rawPort.trim()), host });
+  } catch (err) {
+    // A bad port, a port already in use or a host this machine does not have: one line, no stack trace.
+    console.error(`baton-mcp: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
   console.error(`baton-mcp ${VERSION} serving MCP over HTTP at ${gateway.url} -> hub ${cfg.hub}`);
   if (host === '127.0.0.1' || host === 'localhost') {
     console.error('  bound to loopback; pass --host 0.0.0.0 to accept other machines (and put it behind HTTPS)');
@@ -57,7 +62,20 @@ if (process.argv.includes('--http')) {
   // No hub set up: handoffs between agents on this machine are read from the repository (.git/baton), as `baton resume` does.
   const local = !(await hubConfigured({ hub: arg('hub'), token: arg('token') }));
   const server = buildServer(new HubClient(cfg), { local });
-  await server.connect(new StdioServerTransport());
+  const framed = createStdioTransport();
+  await server.connect(framed.transport);
+  framed.start();
+  // MCP's stdio binding: a server exits promptly once its host closes stdin (or its stdout
+  // goes away). Tool calls still in flight are abandoned by the SDK; they may be waiting on
+  // the hub (baton_inbox long-polls up to 30 s), which would otherwise keep this process
+  // alive after the host is gone.
+  let leaving = false;
+  server.server.onclose = () => {
+    if (leaving) return;
+    leaving = true;
+    const timer = setTimeout(() => process.exit(0), STDIO_EXIT_GRACE_MS);
+    timer.unref();
+  };
   // stdout carries the protocol; diagnostics go to stderr.
   console.error(
     `baton-mcp ${VERSION} ready: ${cfg.user}/${cfg.agent}@${cfg.machine} -> ${local ? 'no hub set up: handoffs are read from the repository (.git/baton)' : `${cfg.hub}${cfg.token ? '' : ' (no token configured)'}`}`,
