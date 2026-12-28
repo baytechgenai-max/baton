@@ -135,10 +135,16 @@ new format version (the JSON stays `baton-handoff-export` v1; the document is a 
   skipped, plus 14 new tests). A first run had one failure in `code/test/entry.test.ts` because
   `backend/dist` was stale in this fresh worktree ("Run `npm run build -w backend` first"); after
   the root build it passes.
-- `npm test -w backend`: 133 / 133. `npm test -w frontend`: 92 / 92.
+- `npm test -w backend`: 133 / 133. `npm test -w frontend`: 92 / 92 (before the merge below; 101 /
+  101 after it).
 - `npm run check:pack`: pass (`baton-agent` 163 files, 736.3 KB packed; `check-version: ok (0.1.0)`).
 - `npm run release:rehearse`: pass — three tarballs installed offline, `baton --help`, hub UI, init /
   push / pull, `baton-mcp` tools/list (12 tools), `baton up`, consumer typecheck.
+- After `git merge main` (`91933e2`, r48/baton-interactive: gallery quick filters; the only conflict
+  was `STATUS.md`, both round-48 entries kept): root `npm run build` exit 0; `npm run typecheck -w
+  code` exit 0; `npm test -w code` **943 tests: 940 pass / 3 skipped / 0 fail**; `npm test -w
+  backend` 133 / 133; `npm test -w frontend` 101 / 101; `npm run check:pack` pass (`baton-agent`
+  163 files, 738.3 KB); `npm run release:rehearse` pass (12 tools).
 
 ## Limits
 
