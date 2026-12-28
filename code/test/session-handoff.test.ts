@@ -1788,3 +1788,94 @@ test('jcode on one machine, no hub: its session handed to Codex as jess/jcode wi
   assert.equal(next.code, 0, next.stderr);
   assert.ok(!JSON.parse(next.stdout).code_state.files.some((f: string) => f.includes('.jcode')), next.stdout);
 });
+
+test('baton_publish over MCP with code_from and from_session publishes the brief with the code, as `baton handoff --from-session` does', async () => {
+  const env = homeEnv(alice, 'alice');
+  Object.assign(env, { BATON_USER: 'alice', BATON_AGENT: 'claude-code', BATON_MACHINE: 'a1' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: mcp, env, stderr: 'ignore' });
+  const claude = new Client({ name: 'claude-code', version: '0.0.0' });
+  await claude.connect(transport);
+  clients.push(claude);
+  const call = async (c: Client, name: string, args: Record<string, unknown>): Promise<{ text: string; res: any }> => {
+    const res: any = await c.callTool({ name, arguments: args });
+    return { text: (res.content as any[]).map((x) => x.text ?? '').join('\n'), res };
+  };
+
+  // Without "prompts": the prompts stay home; a Claude Code session is addressed to Codex by default.
+  const quiet = await call(claude, 'baton_publish', { name: 'handoff/mcp-quiet', code_from: aliceRepo, from_session: true, content: 'Over to Codex by MCP.' });
+  assert.ok(!quiet.res.isError, quiet.text);
+  assert.match(quiet.text, /Published: handoff\/mcp-quiet v1 .* to: codex/);
+  assert.match(quiet.text, /  code: main at [0-9a-f]{12}, starts from [0-9a-f]{12} \(origin\/main\), 0 unpushed commit\(s\), 2 uncommitted file\(s\)/);
+  assert.match(quiet.text, /  brief: prompts left out, 3 plan step\(s\), 2 file\(s\), 2 failing command\(s\), 2 open question\(s\); \d+ secret\(s\) masked/);
+  assert.match(quiet.text, /  the receiver runs: baton resume handoff\/mcp-quiet/);
+  assert.equal(quiet.res.structuredContent.artifact.name, 'handoff/mcp-quiet');
+  assert.equal(quiet.res.structuredContent.artifact.to, 'codex');
+  assert.deepEqual(quiet.res.structuredContent.artifact.tags.sort(), ['handoff', 'session']);
+  assert.equal(quiet.res.structuredContent.artifact.message, 'Over to Codex by MCP.');
+  assert.equal(quiet.res.structuredContent.brief.agent, 'claude-code');
+  assert.equal(quiet.res.structuredContent.brief.target, 'codex');
+  assert.equal(quiet.res.structuredContent.brief.prompts_omitted, true);
+  assert.deepEqual(quiet.res.structuredContent.brief.files, [
+    { path: 'src/server.js', change: 'edited' },
+    { path: 'src/port.js', change: 'created' },
+  ]);
+  assert.equal(quiet.res.structuredContent.brief.files_outside, 1);
+  const quietFetched = await call(claude, 'baton_fetch', { ref: 'handoff/mcp-quiet' });
+  const quietMd: string = quietFetched.res.structuredContent.artifact.content;
+  assert.match(quietMd, /<!-- baton-handoff:v1 /);
+  assert.match(quietMd, /## Session brief/);
+  assert.match(quietMd, /The sender left the prompts out\./);
+  assert.match(quietMd, /Over to Codex by MCP\./);
+  assert.ok(!quietMd.includes('--port flag to the server'), 'the prompt stayed home');
+  assert.ok(!quietMd.includes('b/.env'), 'the secret file is not in the patch');
+  for (const leak of LEAKS) assert.ok(!quietMd.includes(leak), `"${leak}" in the published handoff`);
+
+  // With "prompts": true the first and latest request travel (masked), and nothing from the sender's machine.
+  const loud = await call(claude, 'baton_publish', {
+    name: 'handoff/mcp-loud',
+    code_from: aliceRepo,
+    from_session: 'claude-code',
+    prompts: true,
+    content: 'Port parsing is done; CI is still red.',
+  });
+  assert.ok(!loud.res.isError, loud.text);
+  assert.match(loud.text, /Published: handoff\/mcp-loud v1 /);
+  assert.match(loud.text, /  brief: goal, 3 plan step\(s\), 2 file\(s\), 2 failing command\(s\), 2 open question\(s\)/);
+  assert.equal(loud.res.structuredContent.artifact.message, 'Port parsing is done; CI is still red.');
+  assert.equal(loud.res.structuredContent.brief.prompts_omitted, undefined);
+  const loudFetched = await call(claude, 'baton_fetch', { ref: 'handoff/mcp-loud' });
+  const loudMd: string = loudFetched.res.structuredContent.artifact.content;
+  assert.match(loudMd, /\*\*Goal\*\* \(the first request\):/);
+  assert.match(loudMd, /Add a --port flag to the server, default 8080, and make the tests pass\./);
+  assert.match(loudMd, /Also accept PORT from the environment\./);
+  assert.match(loudMd, /Parse --port in the CLI/);
+  assert.match(loudMd, /- `npm test` \(exit 1\)/);
+  assert.match(loudMd, /Should --port accept 0 for a random port\?/);
+  for (const leak of LEAKS) assert.ok(!loudMd.includes(leak), `"${leak}" in the published handoff`);
+  assert.ok(!loudMd.includes(alice), 'no local path of the sender');
+
+  // Bob's Codex picks it up through baton_resume: the code matches byte for byte and the brief is an AGENTS.md block.
+  const bobRepo = await clone(bob, 'bob', 'app-mcp-pub');
+  const bobEnv = homeEnv(bob, 'bob');
+  Object.assign(bobEnv, { BATON_USER: 'bob', BATON_AGENT: 'codex', BATON_MACHINE: 'b1' });
+  const bobTransport = new StdioClientTransport({ command: process.execPath, args: mcp, env: bobEnv, stderr: 'ignore' });
+  const codex = new Client({ name: 'codex', version: '0.0.0' });
+  await codex.connect(bobTransport);
+  clients.push(codex);
+  const resumed = await call(codex, 'baton_resume', { ref: 'handoff/mcp-loud', repo: bobRepo });
+  assert.ok(!resumed.res.isError, resumed.text);
+  assert.equal(resumed.res.structuredContent.resume.matches, true);
+  assert.match(resumed.text, /# AGENTS\.md: handoff from a Claude Code session/);
+  assert.match(resumed.text, /Port parsing is done; CI is still red\./);
+  assert.match(resumed.text, /- Should --port accept 0 for a random port\?/);
+  await assert.rejects(readFile(path.join(bobRepo, '.env')));
+  for (const leak of LEAKS) assert.ok(!resumed.text.includes(leak), `"${leak}" in the resume result`);
+
+  // Option pairs that make no sense are refused before anything is read or published.
+  const promptsAlone = await call(claude, 'baton_publish', { code_from: aliceRepo, prompts: true });
+  assert.equal(promptsAlone.res.isError, true);
+  assert.match(promptsAlone.text, /"prompts" goes with "from_session"/);
+  const sessionAlone = await call(claude, 'baton_publish', { from_session: true });
+  assert.equal(sessionAlone.res.isError, true);
+  assert.match(sessionAlone.text, /"from_session" needs "code_from"/);
+});
