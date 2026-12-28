@@ -23,6 +23,8 @@ Use `baton_publish` with:
 
 Publish the artifact itself, not a description of it. For a local file, pass `path` instead of pasting the content.
 
+To start a handoff note from a built-in template, call `baton_template` with no arguments to list them (`bug-fix`, `review`, `release`) and with `name` to get one's Markdown. Fill in the `[bracketed]` prompts and use the result as the note (`content` with `code_from`, or the handoff note file for `baton handoff`). Delete sections that do not apply.
+
 ## Handing off unfinished code
 
 When the next agent (on this or another machine) should continue coding where you stopped, publish your note with `code_from` set to the repository path:

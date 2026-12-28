@@ -11,7 +11,7 @@ baton handoff --from-session     # where Claude Code stopped: shows the brief, k
 baton resume                     # Codex, in the same folder or a worktree: the brief, as AGENTS.md
 ```
 
-The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. `baton status` shows where you are in one screen — who you are, the hub and whether it answers, the handoffs waiting for you, what this folder keeps and its newest session (below). For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To see which agent did how much here, `baton stats` totals the folder's sessions per agent — counts and times only (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below). To check that this machine's Baton setup is healthy — the config file, the hub, a pinned certificate, the repository's handoffs and who you are — `baton doctor` prints a short table (below). To see the handoff bundles sitting in this folder and whether each still verifies, `baton bundles` lists them newest first with ok or the checksum error (below). To clean up old handoffs and imported sessions kept in the repository, `baton gc` lists what is older than 30 days and removes it with `--apply`, and `baton pin` keeps a handoff or imported session out of its way for good (below). To see what happened in this folder over the last N days — handoffs published and their states, which agents were active, sessions started, what is still waiting — `baton digest` prints a short digest, or writes it as Markdown with `--md FILE` or as one self-contained HTML page with `--html FILE` (below). To check whether a handoff is good enough for another agent to pick up — its summary, next steps, files or code state, test state, prompts or context, and the record's required fields — `baton lint` checks named handoff files or the handoffs kept in the repository (below). To see every open next step across the handoffs still waiting in this repository — the plan steps not completed and the `Next steps:` lines of the notes — `baton todo` collects them in one list, handoff by handoff (below). To send one local handoff over chat as a single portable file — its record, masked markdown and checksum — `baton export-handoff [name] --out FILE.json` writes it, and `baton import FILE.json` adds it to another clone's store (below). To see the repository's handoffs at a glance — waiting, picked up and sent side by side, each with its sender, addressee and age — `baton board` prints them as a board (below). To see what happened in your shared space — who joined, published, acknowledged or deleted an artifact, and when — `baton activity` prints the space's stored event log as a chronological timeline (below). To see what changed between two exported bundles — prompts, files touched, plan steps, commands, open questions and commits — `baton compare-bundles A.baton.json B.baton.json` lists what is only in A, only in B or changed, or says the content is identical (below). To back up a whole hub space — every artifact version's metadata and content bytes — to one file and restore it into another space, `baton archive export --out FILE` writes the archive and `baton archive import FILE` restores it (below). To label the bundles sitting in this folder, `baton tag FILE.baton.json <tag>` writes the tags into the bundle's own JSON, `baton untag` takes them off, `baton tags` lists them and `baton bundles --tag plan` keeps only the bundles that carry a tag (below). To see what a space holds — its bundles (artifacts), total bytes, publishers, agents, first and last activity and top file types, through a hub or for this repository's handoffs — `baton space-stats` prints it (below).
+The handoff stays in the repository, in `.git/baton/` (git never commits its own folder), and every worktree of it sees it. `baton resume --list` shows each handoff and who picked it up; `baton resume <name>` takes an older one. `baton status` shows where you are in one screen — who you are, the hub and whether it answers, the handoffs waiting for you, what this folder keeps and its newest session (below). For a teammate or another machine, set up a hub once (`baton up`) and the same two commands go through it; `baton send` moves a handoff already kept in the repository to that hub. To see what two sessions did differently before you hand either on, `baton diff <sessionA> <sessionB>` compares them in place (below). To find something in your own sessions, `baton search <query>` searches their prompts, file paths and commands in place (below). `baton timeline` lists this folder's sessions oldest first, marking the ones with a handoff or bundle kept in the repository (below). To see which agent did how much here, `baton stats` totals the folder's sessions per agent — counts and times only (below). To read a session as a report you can keep or print, `baton report <session-id|latest|AGENT|bundle.baton.json>` writes its brief as Markdown or one self-contained HTML file (below). To check a handoff bundle before importing or trusting it, `baton verify FILE.baton.json` checks its format, version and checksum and says what it holds, without importing or writing anything (below). To check that this machine's Baton setup is healthy — the config file, the hub, a pinned certificate, the repository's handoffs and who you are — `baton doctor` prints a short table (below). To see the handoff bundles sitting in this folder and whether each still verifies, `baton bundles` lists them newest first with ok or the checksum error (below). To clean up old handoffs and imported sessions kept in the repository, `baton gc` lists what is older than 30 days and removes it with `--apply`, and `baton pin` keeps a handoff or imported session out of its way for good (below). To see what happened in this folder over the last N days — handoffs published and their states, which agents were active, sessions started, what is still waiting — `baton digest` prints a short digest, or writes it as Markdown with `--md FILE` or as one self-contained HTML page with `--html FILE` (below). To check whether a handoff is good enough for another agent to pick up — its summary, next steps, files or code state, test state, prompts or context, and the record's required fields — `baton lint` checks named handoff files or the handoffs kept in the repository (below). To see every open next step across the handoffs still waiting in this repository — the plan steps not completed and the `Next steps:` lines of the notes — `baton todo` collects them in one list, handoff by handoff (below). To write a handoff note without starting from a blank page, `baton templates` lists three built-in handoff-note templates (`bug-fix`, `review`, `release`) and `baton template <name> [--out FILE]` prints one to fill in or writes it as a starter note file (below); the MCP tool `baton_template` gives agents the same templates. To send one local handoff over chat as a single portable file — its record, masked markdown and checksum — `baton export-handoff [name] --out FILE.json` writes it, and `baton import FILE.json` adds it to another clone's store (below). To see the repository's handoffs at a glance — waiting, picked up and sent side by side, each with its sender, addressee and age — `baton board` prints them as a board (below). To see what happened in your shared space — who joined, published, acknowledged or deleted an artifact, and when — `baton activity` prints the space's stored event log as a chronological timeline (below). To see what changed between two exported bundles — prompts, files touched, plan steps, commands, open questions and commits — `baton compare-bundles A.baton.json B.baton.json` lists what is only in A, only in B or changed, or says the content is identical (below). To back up a whole hub space — every artifact version's metadata and content bytes — to one file and restore it into another space, `baton archive export --out FILE` writes the archive and `baton archive import FILE` restores it (below). To label the bundles sitting in this folder, `baton tag FILE.baton.json <tag>` writes the tags into the bundle's own JSON, `baton untag` takes them off, `baton tags` lists them and `baton bundles --tag plan` keeps only the bundles that carry a tag (below). To see what a space holds — its bundles (artifacts), total bytes, publishers, agents, first and last activity and top file types, through a hub or for this repository's handoffs — `baton space-stats` prints it (below).
 
 The quickest way to try it needs only Node.js 20+ and git, no clone (nothing is on npm yet): npx installs Baton from this repository and builds it once, about 15 seconds the first time, then each command starts in about 2 seconds. In the folder Claude Code worked in:
 
@@ -425,6 +425,59 @@ A handoff is the pair `baton handoff` keeps in `.git/baton/handoffs/`: the recor
 - **Prompts or context** (info): the session brief carries something — prompts, goal, latest request, plan, files, commands, questions or commits.
 
 A handoff is `ok` when it has no error findings; warnings and info are reported but do not fail it. Text prints one block per handoff with its file, id and `ok — N findings` or the finding count, each finding with its severity, code, message and a `hint:` of what to add, and a summary line. `--json` prints `{ ok, handoffs: [{ id, file, ok, findings: [{ severity, code, message, hint }] }] }` (`ok` is true when no handoff has an error; `severity` is `error`, `warning` or `info`; `file` is the handoff's `.md` relative to the folder when inside it). The command exits 0 when every handoff is ok and 1 when any has an error; a missing file argument is a clear `baton:` error, and an empty store prints `No handoffs to lint.` (exit 0). Lint is read-only: it never writes, imports or picks anything up. The id and file shown are masked (`maskSecrets`, home folders become `~`) and capped; handoff text (note, prompts, paths) is never printed. Pass `*.baton.json` bundles to `baton verify`, not lint.
+
+## Start a handoff note from a template
+
+A handoff note should tell the next agent what happened, what to check and what is left. `baton templates` lists three built-in handoff-note templates, and `baton template <name>` prints one to fill in — or writes it as a starter note file:
+
+```bash
+baton templates                          # bug-fix, review, release
+baton template bug-fix                   # print it: fill in the [bracketed] prompts
+baton template bug-fix --out note.md     # write a starter note (folders created; -f replaces)
+$EDITOR note.md                          # replace the [bracketed] prompts
+baton handoff note.md --to codex         # hand off with the note
+```
+
+```
+$ baton templates
+Handoff-note templates: baton template <name> [--out FILE]
+  bug-fix   Bug fix handoff — Hand off a fix that is finished or half done: what was broken, the cause, what changed, tests and what is left.
+  review    Review handoff — Hand off a change for review: what to look at, focus points, tests and what comes next.
+  release   Release handoff — Hand off a release to check, publish or roll back: what changed, checks run, rollback and what is next.
+Fill in the [bracketed] prompts, then: baton handoff note.md
+$ baton template bug-fix
+# Bug fix: [one line]
+
+## Summary
+[What was broken, what you changed, and where you stopped; one or two sentences the next agent can act on.]
+
+## Root cause
+[Why it happened; the failing test, error message or log line that showed it.]
+
+## Fix
+[Files changed and why the change is right; approaches you tried that did not work.]
+
+## Tests
+[Commands run and their result, e.g. `npm test` — 42 pass, 0 fail. Say what was not run.]
+
+## Next steps
+- [ ] [What the next agent should do first.]
+
+## Open questions
+- [Anything to ask the user rather than guess.]
+```
+
+The three templates are handoff notes (`kind: "handoff-note"`), each shaped so a filled-in note passes `baton lint` and its steps show in `baton todo`:
+
+- **`bug-fix`** — a fix that is finished or half done: `Summary`, `Root cause`, `Fix`, `Tests`, `Next steps`, `Open questions`.
+- **`review`** — a change for another agent or person to review: `Summary`, `What to review`, `Focus points`, `Tests`, `Next steps`, `Open questions`.
+- **`release`** — a release to check, publish or roll back: `Summary`, `What changed`, `Checks run`, `Publish and rollback`, `Next steps`, `Open questions`.
+
+Every template has `## Summary` (the summary `baton lint` asks for), a section that mentions tests (`## Tests`, or in `release` `## Checks run`), a `## Next steps` heading with `- [ ]` checkboxes (`baton todo` lists them), and `## Open questions`; delete the prompts and sections that do not apply and replace every `[...]` prompt with real text. Sections are the `##` headings of the template's body, in order.
+
+`baton template <name>` matches the name without case or surrounding spaces (`Bug-Fix` finds `bug-fix`). `--out FILE` writes the body to `FILE` (creating its folders) and prints where it went; an existing file is not replaced without `-f` / `--force` (`-f` without `--out` is refused, and so is `--out ''`). `--json` prints `{ templates: [{ name, kind, title, when, sections }], total }` for `baton templates` and the full template `{ name, kind, title, when, sections, body }` for `baton template`; with `--out FILE` it prints that object plus `file` (the absolute path written). An unknown name (or an empty one) exits 1 with the available names; the name shown back is masked (`maskSecrets`, home folders become `~`) and capped at 40 characters. Neither command reads a hub or a repository, and neither writes anything except `--out`.
+
+In MCP, `baton_template` takes an optional `name`: with no name it lists the templates (text plus `{ templates, total }`, each with `name`, `kind`, `title`, `when`, `sections`); with a name it returns that template's Markdown to fill in (`{ template }`, the same object as `baton template --json`). The name is optional and limited to 40 characters, the tool is read-only, and it works in remote mode too since it touches no files. An agent fills in the prompts and passes the note as `content` with `code_from` to `baton_publish`, or hands it off with `baton handoff note.md`.
 
 ## Clean up old handoffs and sessions
 
@@ -873,6 +926,7 @@ The hub's own web UI is the same gallery, opened by an invite link: browse and s
 | `baton_share` | Create or revoke a public read-only link for one version. |
 | `baton_delete` | Delete one version. |
 | `baton_space` | Who you are, who else is here, totals. |
+| `baton_template` | List the built-in handoff-note templates (`bug-fix`, `review`, `release`), or get one to fill in as a handoff note. Read-only; works with or without a hub. |
 | `baton_gallery` | Open the interactive gallery in the chat (MCP App). |
 
 Handoffs can be addressed to a user (`bob`), an agent (`codex`), a pair (`bob/codex`), a machine (`bob@bob-linux`), a full triple (`bob/codex@bob-linux`) or everyone (`*`).
@@ -998,6 +1052,18 @@ baton todo [--space S] [--all]
                            also lists completed steps; read-only, masked as in the brief
                            [--repo DIR] [--json: { handoffs: [{ id, name, state, ageDays, steps: [{ text,
                            done }] }], total, open }]
+baton templates [--json]   list the built-in handoff-note templates (name, title, what each is for):
+                           bug-fix, review, release; read-only, no hub or repository needed
+                           [--json: { templates: [{ name, kind, title, when, sections }], total }]
+baton template <name> [--out FILE] [-f] [--json]
+                           print one handoff-note template to fill in (bug-fix, review, release): a
+                           starter note whose [bracketed] prompts say what a good note contains, with
+                           Summary, Tests, Next steps and Open questions so the filled note passes
+                           `baton lint` and its steps show in `baton todo`; name ignores case and
+                           surrounding spaces. --out FILE writes it as a note file (folders created;
+                           -f replaces an existing file), then: baton handoff FILE. Read-only without
+                           --out; no hub or repository needed.
+                           [--json: { name, kind, title, when, sections, body } (plus file with --out)]
 baton send [name|id]       move a handoff kept in the repository to the hub once one is set up: same sender (--to WHO to readdress it),
                            addressee and brief; recorded in the repository as sent  [--repo DIR] [--version N]
 baton export-handoff [name] [--out FILE] [--version N] [--repo DIR] [--json]

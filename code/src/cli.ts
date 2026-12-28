@@ -40,6 +40,7 @@ import { renderLint, runLint } from './lint.js';
 import { renderBoard, runBoard } from './board.js';
 import { renderActivity, runActivity } from './activity.js';
 import { renderTodo, runTodo } from './todo.js';
+import { renderTemplateList, requireTemplate, templateSummaries } from './templates.js';
 import { renderSpaceStats, runHubSpaceStats, runLocalSpaceStats } from './space-stats.js';
 import { renderDoctor, runDoctor } from './doctor.js';
 import { joinSnippets, up } from './up.js';
@@ -114,6 +115,15 @@ const HELP = [
   '                         also lists completed steps; read-only, masked as in the brief',
   '                         [--space S] [--repo DIR] [--json] [--all]',
   '                         [--json: { handoffs: [{ id, name, state, ageDays, steps: [{ text, done }] }], total, open }]',
+  '  templates              list the built-in handoff-note templates (name, title, what each is for)',
+  '                         [--json: { templates: [{ name, kind, title, when, sections }], total }]',
+  '  template <name>        print one handoff-note template to fill in (bug-fix, review, release): a',
+  '                         starter note whose [bracketed] prompts say what a good note contains, with',
+  '                         Summary, Tests, Next steps and Open questions so the filled note passes',
+  '                         `baton lint` and its steps show in `baton todo`; --out FILE writes it as a',
+  '                         note file (creating folders; -f replaces an existing file), then:',
+  '                         baton handoff FILE. Read-only without --out; no hub or repository needed',
+  '                         [--out FILE] [-f, --force] [--json: { name, kind, title, when, sections, body }]',
   '  mcp-config             print the MCP client config snippet for this machine',
   '                         [--client claude-code|claude-desktop|codex|open-interpreter|cursor|vscode|gemini|opencode|copilot|cline|roo|kilo|zed|continue|goose|qwen|crush|kimi|codebuff|codewhale|freehand|forge|openhands|vibe|amazon-q|deepcode|mimocode|omp|pi|jcode|janus|reasonix|qoder|qodercn|droid|devin|dsh]',
   '                         [--agent NAME]',
@@ -1970,6 +1980,43 @@ async function main(): Promise<void> {
       const repo = path.resolve(values.repo ?? '.');
       const result = await runTodo(repo, { all: Boolean(values.all), space: values.space });
       show(result.report, renderTodo(result));
+      return;
+    }
+
+    case 'templates': {
+      // Read-only: the built-in handoff-note templates (no hub, repository or filesystem needed).
+      if (rest.length > 0) {
+        throw new Error('baton templates takes no arguments; to print one template run `baton template <name>`.');
+      }
+      const summaries = templateSummaries();
+      show({ templates: summaries, total: summaries.length }, renderTemplateList());
+      return;
+    }
+
+    case 'template': {
+      // Print one handoff-note template to fill in, or write it as a starter note file (--out FILE).
+      const wanted = rest[0];
+      if (!wanted) throw new Error('Which template: baton template <name> (baton templates lists them).');
+      if (rest.length > 1) throw new Error('baton template takes one name (baton templates lists them).');
+      const t = requireTemplate(wanted);
+      if (values.force && values.out === undefined) throw new Error('-f / --force goes with --out FILE.');
+      if (values.out === undefined) {
+        show(t, t.body.trimEnd());
+        return;
+      }
+      if (values.out === '') throw new Error('--out needs a file path, e.g. --out note.md.');
+      const file = path.resolve(values.out);
+      if (existsSync(file) && !values.force) throw new Error(`${file} already exists. Pass -f to replace it.`);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, t.body);
+      const bytes = Buffer.byteLength(t.body, 'utf8');
+      show(
+        { ...t, file },
+        [
+          `Wrote the ${t.name} template to ${file} (${bytes} bytes).`,
+          `Fill in the [bracketed] prompts, then hand it off: baton handoff ${file}`,
+        ].join('\n'),
+      );
       return;
     }
 
