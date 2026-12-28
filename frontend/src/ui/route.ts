@@ -11,6 +11,8 @@
  * Tokens never appear here. A deep link opens only for someone who already
  * holds access to the space.
  */
+import { QUICK_KINDS, QUICK_STATES, TAG_RE, type QuickState } from '../filter';
+import type { Kind } from '../types';
 import { DEFAULT_UI, uiQuery, type UiConfig } from './config';
 
 export type RouteView = 'all' | 'inbox';
@@ -26,9 +28,15 @@ export interface GalleryRoute {
   q?: string;
   /** Publisher filter (user, agent or machine name); omitted means everyone. */
   by?: string;
+  /** Quick filter: handoff status (a handoff waiting for pickup, or picked up). */
+  state?: QuickState;
+  /** Quick filter: artifact kind. */
+  kind?: Kind;
+  /** Quick filter: one tag (lowercase, as the hub stores it). */
+  tag?: string;
 }
 
-export const ROUTE_KEYS = ['view', 'q', 'by', 'artifact', 'compare'] as const;
+export const ROUTE_KEYS = ['view', 'q', 'by', 'state', 'kind', 'tag', 'artifact', 'compare'] as const;
 
 const ARTIFACT_ID = /^[A-Za-z0-9_-]{1,80}$/;
 const MAX_Q = 200;
@@ -60,6 +68,12 @@ export function parseRoute(search: string): GalleryRoute {
   if (q) route.q = q.slice(0, MAX_Q);
   const by = params.get('by')?.trim();
   if (by) route.by = by.slice(0, MAX_BY);
+  const state = params.get('state');
+  if (state && (QUICK_STATES as readonly string[]).includes(state)) route.state = state as QuickState;
+  const kind = params.get('kind');
+  if (kind && (QUICK_KINDS as readonly string[]).includes(kind)) route.kind = kind as Kind;
+  const tag = params.get('tag')?.trim().toLowerCase();
+  if (tag && TAG_RE.test(tag)) route.tag = tag;
   const artifact = params.get('artifact');
   if (isArtifactId(artifact)) {
     route.artifact = artifact;
@@ -76,6 +90,9 @@ export function routeQuery(route: GalleryRoute): string {
   if (route.view === 'inbox') params.set('view', 'inbox');
   if (route.q) params.set('q', route.q.slice(0, MAX_Q));
   if (route.by) params.set('by', route.by.slice(0, MAX_BY));
+  if (route.state && (QUICK_STATES as readonly string[]).includes(route.state)) params.set('state', route.state);
+  if (route.kind && (QUICK_KINDS as readonly string[]).includes(route.kind)) params.set('kind', route.kind);
+  if (route.tag && TAG_RE.test(route.tag)) params.set('tag', route.tag);
   if (route.artifact && isArtifactId(route.artifact)) {
     params.set('artifact', route.artifact);
     if (route.compare && Number.isInteger(route.compare) && route.compare > 0) params.set('compare', String(route.compare));

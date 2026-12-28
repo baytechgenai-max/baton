@@ -45,3 +45,16 @@ test('display choices come first and stay; route keys are replaced', () => {
   assert.equal(withRoute('?by=alice&artifact=art_1', { by: 'bob' }), 'by=bob');
   assert.equal(routeQuery({ q: 'x', by: 'codex' }), 'q=x&by=codex');
 });
+
+test('quick filters in the route: status, kind and tag are read, validated and round-trip', () => {
+  assert.deepEqual(parseRoute('?state=waiting&kind=diff&tag=Plan'), { state: 'waiting', kind: 'diff', tag: 'plan' });
+  assert.deepEqual(parseRoute('?state=picked-up&kind=markdown&tag=pr:142'), { state: 'picked-up', kind: 'markdown', tag: 'pr:142' });
+  assert.deepEqual(parseRoute('?state=open&kind=zip&tag=%20%20'), {}, 'unknown status or kind and a blank tag are dropped');
+  assert.deepEqual(parseRoute('?tag=not%20a%20tag'), {}, 'a tag with spaces is dropped');
+  assert.deepEqual(parseRoute(`?tag=${'x'.repeat(60)}`), {}, 'a tag over 40 chars is dropped');
+  const route = { q: 'x', by: 'codex', state: 'picked-up' as const, kind: 'diff' as const, tag: 'plan', view: 'inbox' as const };
+  assert.equal(routeQuery(route), 'view=inbox&q=x&by=codex&state=picked-up&kind=diff&tag=plan');
+  assert.deepEqual(parseRoute(routeQuery(route)), route);
+  assert.equal(withRoute('?theme=dark&state=waiting&kind=diff&tag=plan&artifact=art_1', { tag: 'auth' }), 'theme=dark&tag=auth');
+  assert.equal(withRoute('?state=waiting&tag=plan', {}), '');
+});

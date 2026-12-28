@@ -10,6 +10,7 @@
  *   header[data-role="header"] > h1.brand > [data-role="space"]; [data-role="stats"]
  *   [data-role="toolbar"] > [data-role="search"], [data-role="tab"][data-view]*,
  *     [data-role="filter-by"], [data-role="inbox-count"], [data-role="refresh"]
+ *   (props.quickFilters: the quick filter bar, ui/quick-filters)
  *   .panes[role="main"] > ul[data-role="list"][aria-label="Artifacts"],
  *     section[data-role="detail"][aria-label="Preview"]
  *   [data-role="status"]
@@ -23,6 +24,8 @@ export interface ShellProps {
   surface: SurfaceId;
   /** The view menu's element (layout, density, theme), placed in the toolbar. */
   viewMenu: HTMLElement;
+  /** The quick filter bar (ui/quick-filters), between the toolbar and the panes. */
+  quickFilters: HTMLElement;
   onSearch(value: string): void;
   onTab(view: ListView): void;
   onFilter(by: string): void;
@@ -81,6 +84,7 @@ export function galleryShell(props: ShellProps): Shell {
       stats,
     ),
     el('div', { class: 'tools', 'data-role': 'toolbar' }, search, tabs.all, tabs.inbox, filter, props.viewMenu, reload),
+    props.quickFilters,
     el('div', { class: 'panes', role: 'main' }, list, detail),
     status,
   );

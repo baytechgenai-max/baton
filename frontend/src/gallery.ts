@@ -1,5 +1,17 @@
 import { isExternalLink, type Env } from './data/env';
-import { authorMatches, filterValue, identityOptions, type IdentityOption } from './filter';
+import {
+  authorMatches,
+  filterValue,
+  identityOptions,
+  normalizeQuick,
+  quickFilterActive,
+  quickFilterGroups,
+  quickFilterKey,
+  quickFilterMatches,
+  type IdentityOption,
+  type QuickFilter,
+  type QuickState,
+} from './filter';
 import { DetailFlow, type DetailPorts } from './flows/detail';
 import { el, errorText } from './render';
 import { actionBar, type ActionBar } from './ui/action-bar';
@@ -13,11 +25,12 @@ import type { LastUpdatedLine, lastUpdatedLine } from './ui/last-updated';
 import { addressLabel, who } from './ui/identity';
 import { onListKey, rowButtons, syncTabStops } from './ui/list-keys';
 import { PRESETS, type SurfaceId, type SurfacePreset } from './ui/presets';
+import { quickFilterBar, quickSummary, type QuickFilterBar, type QuickFilterKind } from './ui/quick-filters';
 import { sameRoute, type GalleryRoute } from './ui/route';
 import { galleryShell, type ListView } from './ui/shell';
 import { capNote, filteredInboxTotal, shownNote, spaceStats } from './ui/space-stats';
 import { ViewMenu } from './ui/view-menu';
-import type { Artifact, Body, Identity, Snapshot, Source } from './types';
+import type { Artifact, Body, Identity, Kind, Snapshot, Source } from './types';
 
 // Kept as re-exports: entries and tests imported these from here before the
 // components were extracted.
@@ -84,6 +97,8 @@ export class Gallery {
   #q = '';
   /** Publisher filter: one user, agent or machine name (empty means everyone). */
   #by = '';
+  /** Quick filters over the list in hand: handoff status, kind and tag (narrowed here, not on the hub). */
+  #quick: QuickFilter = {};
   #identities = new Map<string, IdentityOption>();
   #filterSignature = '';
   #ticket = 0;
@@ -117,6 +132,7 @@ export class Gallery {
   readonly #preset: SurfacePreset;
   readonly #onUiChange?: (config: UiConfig) => void;
   readonly #viewMenu: ViewMenu;
+  readonly #quickBar: QuickFilterBar;
   readonly #source: Source;
   readonly #env: Env;
   readonly #shell: HTMLElement;
@@ -141,9 +157,14 @@ export class Gallery {
     this.#onUiChange = options.onUiChange;
     this.#onRouteChange = options.onRouteChange;
     this.#viewMenu = new ViewMenu(this.#ui, (next) => this.#setUi(next));
+    this.#quickBar = quickFilterBar({
+      onToggle: (filter, value) => this.#toggleQuick(filter, value),
+      onClear: () => this.#clearQuick(),
+    });
     const shell = galleryShell({
       surface: this.#preset.id,
       viewMenu: this.#viewMenu.element,
+      quickFilters: this.#quickBar.element,
       onSearch: (value) => {
         this.#q = value;
         this.#emitRoute();
@@ -184,9 +205,11 @@ export class Gallery {
       this.#searchInput.value = initial.q;
     }
     if (initial.by) this.#by = initial.by;
+    this.#quick = normalizeQuick({ state: initial.state, kind: initial.kind, tag: initial.tag });
     if (initial.view === 'inbox') this.#setView('inbox', false);
     if (initial.artifact) this.#pendingLink = initial;
-    this.#lastRoute = { ...initial };
+    // The quick part is stored as normalized, so a link in odd letter case is not re-emitted as a change.
+    this.#lastRoute = { ...initial, state: this.#quick.state, kind: this.#quick.kind, tag: this.#quick.tag };
     applyChrome(this.#shell, this.#ui);
     this.#env.applyTheme(this.#ui.theme);
     if (this.#preset.lastUpdated && options.lastUpdatedLine) {
@@ -273,6 +296,9 @@ export class Gallery {
     if (this.#view === 'inbox') route.view = 'inbox';
     if (this.#q) route.q = this.#q;
     if (this.#by) route.by = this.#by;
+    if (this.#quick.state) route.state = this.#quick.state;
+    if (this.#quick.kind) route.kind = this.#quick.kind;
+    if (this.#quick.tag) route.tag = this.#quick.tag;
     if (this.#selectedId) {
       route.artifact = this.#selectedId;
       if (this.#compareVersion !== undefined) route.compare = this.#compareVersion;
@@ -429,17 +455,61 @@ export class Gallery {
     if (emit) this.#emitRoute();
   }
 
+  /** Pick or unpick one quick filter chip; the list narrows in place (no server call) and the route follows. */
+  #toggleQuick(filter: QuickFilterKind, value: string): void {
+    const next: QuickFilter = { ...this.#quick };
+    if (filter === 'state') next.state = next.state === value ? undefined : (value as QuickState);
+    else if (filter === 'kind') next.kind = next.kind === value ? undefined : (value as Kind);
+    else next.tag = next.tag === value ? undefined : value;
+    const wasInBar = this.#quickBar.element.contains(document.activeElement);
+    this.#quick = normalizeQuick(next);
+    this.#emitRoute();
+    this.#render();
+    // The chip that was pressed can go away (a linked value with no matches): keep focus in the page.
+    if (wasInBar && !this.#quickBar.element.contains(document.activeElement) && !this.#quickBar.focusFirst()) this.#focusListOrSearch();
+  }
+
+  /** Clear every quick filter; keyboard focus moves to the first chip, or back to the list when the bar goes away. */
+  #clearQuick(): void {
+    const before = document.activeElement as HTMLElement | null;
+    const wasInBar = Boolean(before && this.#quickBar.element.contains(before));
+    const hadFocus = Boolean(before && this.#shell.contains(before));
+    this.#quick = {};
+    this.#emitRoute();
+    this.#render();
+    if (wasInBar && this.#quickBar.focusFirst()) return;
+    if (hadFocus) this.#focusListOrSearch();
+  }
+
+  /** Where keyboard focus goes when a control disappears: the open row, else the first row, else search. */
+  #focusListOrSearch(): void {
+    const rows = rowButtons(this.#listEl);
+    const row = rows.find((r) => r.getAttribute('data-artifact-id') === this.#selectedId) ?? rows[0];
+    (row ?? this.#searchInput).focus();
+  }
+
   #render(): void {
     const data = this.#data;
     if (!data) return;
     const s = data.space;
     this.#spaceEl.textContent = s.space.name;
-    // The hub narrows the main list by publisher; the inbox is small and filtered here.
-    const items = this.#view === 'inbox' ? data.inbox.filter((a) => authorMatches(a.author, this.#by)) : data.artifacts;
+    // The hub narrows the main list by publisher and search; the inbox and the quick filters
+    // (handoff status, kind, tag) are narrowed here, over the list in hand.
+    const base = this.#view === 'inbox' ? data.inbox.filter((a) => authorMatches(a.author, this.#by)) : data.artifacts;
+    const quickOn = quickFilterActive(this.#quick);
+    const items = quickOn ? base.filter((a) => quickFilterMatches(a, this.#quick)) : base;
     this.#renderFilter(data.artifacts, data.inbox);
+    this.#quickBar.render({ groups: quickFilterGroups(base, this.#quick), quick: this.#quick, total: base.length, shown: items.length });
     const env = this.#env;
-    // A publisher filter narrows the inbox here; it is not a cut, and a capped inbox does not tell how many match.
-    const cap = capNote(this.#view, items.length, filteredInboxTotal(this.#by, items.length, data.inbox.length, data.inboxTotal), data.listLimit);
+    // A filter narrows the inbox here; it is not a cut, and a capped inbox does not tell how many match.
+    const narrowed = Boolean(this.#by) || quickOn;
+    const cap = capNote(
+      this.#view,
+      items.length,
+      filteredInboxTotal(narrowed ? 'narrowed' : '', items.length, data.inbox.length, data.inboxTotal),
+      data.listLimit,
+      quickOn ? base.length : undefined,
+    );
     // Rebuild the stats line only when what it says changes. A refresh must not
     // wipe the open rename form, so the form is carried over to the new line, and
     // focus inside the line (the form's field, the edit or Copy button) is restored.
@@ -478,9 +548,10 @@ export class Gallery {
 
     // Refreshes are frequent during bursts; rebuild the rows only when the
     // visible list actually changed.
+    const quickKey = quickFilterKey(this.#quick);
     const signature = items.length
-      ? `${this.#view}|${this.#q}|${this.#by}|${items.map((a) => `${a.id}:${a.version}:${ackCount(a)}:${a.to ?? ''}`).join(',')}`
-      : `empty|${this.#view}|${this.#q}|${this.#by}`;
+      ? `${this.#view}|${this.#q}|${this.#by}|${quickKey}|${items.map((a) => `${a.id}:${a.version}:${ackCount(a)}:${a.to ?? ''}`).join(',')}`
+      : `empty|${this.#view}|${this.#q}|${this.#by}|${quickKey}`;
     if (signature === this.#listSignature) return;
     this.#listSignature = signature;
     if (items.length > 0) {
@@ -489,12 +560,15 @@ export class Gallery {
       this.#listEl.replaceChildren(...items.map((a) => artifactRow(a, { selected: a.id === this.#selectedId, onSelect: (picked) => this.#select(picked) })));
       syncTabStops(this.#listEl, focusedId || this.#selectedId);
       if (focusedId) {
+        // If a filter or a live change removed the focused row, land on the list's tab stop instead of <body>.
         const item = [...this.#listEl.children].find((li) => li.getAttribute('data-artifact-id') === focusedId);
-        item?.querySelector<HTMLElement>('[data-role="artifact-row"]')?.focus({ preventScroll: true });
+        const target =
+          item?.querySelector<HTMLElement>('[data-role="artifact-row"]') ?? this.#listEl.querySelector<HTMLElement>('[data-role="artifact-row"][tabindex="0"]');
+        target?.focus({ preventScroll: true });
       }
       return;
     }
-    const model = emptyListModel(this.#view, this.#q, this.#preset.emptyHint, this.#by);
+    const model = emptyListModel(this.#view, this.#q, this.#preset.emptyHint, this.#by, quickSummary(this.#quick));
     this.#listEl.replaceChildren(
       emptyState({
         ...model,
@@ -509,6 +583,8 @@ export class Gallery {
             this.#by = '';
             this.#emitRoute();
             void this.refresh();
+          } else if (id === 'clear-quick-filters') {
+            this.#clearQuick();
           }
         },
       }),

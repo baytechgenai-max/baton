@@ -639,3 +639,143 @@ test('list keys: modified keys are left to the browser; the focused row is the o
   assert.equal(await row('art_3').getAttribute('aria-current'), 'true');
   noProblems();
 });
+
+test('quick filters: status, kind and tag chips narrow the list, announce a count, link in the route and clear back', async () => {
+  const a1 = artifact(1, { name: 'plans/auth.md', tags: ['plan', 'auth'] });
+  const a2 = artifact(2, { name: 'review/session.diff', kind: 'diff', mime: 'text/x-diff', tags: ['review'], to: 'bob', author: BOB });
+  const a3 = artifact(3, { name: 'results/bench.csv', kind: 'csv', mime: 'text/csv', tags: ['bench'], to: 'bob', ack_count: 1 });
+  const a4 = artifact(4, { name: 'notes/todo.md', tags: ['plan'], author: BOB });
+  const items = () => page.locator('[data-role="artifact-item"]').evaluateAll((l) => l.map((x) => x.getAttribute('data-artifact-id')));
+  const chip = (filter, value) => page.locator(`[data-role="quick-filter"][data-filter="${filter}"][data-value="${value}"]`);
+  await mount({ snapshot: snapshot({ artifacts: [a4, a3, a2, a1] }) });
+
+  const bar = page.locator('[data-role="quick-filters"]');
+  const summary = page.locator('[data-role="filter-count"]');
+  assert.equal(await bar.isVisible(), true);
+  assert.equal(await bar.getAttribute('role'), 'group');
+  assert.equal(await bar.getAttribute('aria-label'), 'Quick filters');
+  assert.deepEqual(await bar.locator('[role="group"]').evaluateAll((g) => g.map((x) => x.getAttribute('aria-label'))), [
+    'Filter by status',
+    'Filter by kind',
+    'Filter by tag',
+  ]);
+  // Accessible names carry the label and count; the visible count is decorative for screen readers.
+  assert.equal(await chip('state', 'waiting').getAttribute('aria-label'), 'Waiting, 1 artifact');
+  assert.equal(await chip('state', 'picked-up').getAttribute('aria-label'), 'Picked up, 1 artifact');
+  assert.equal(await chip('kind', 'diff').getAttribute('aria-label'), 'DIFF, 1 artifact');
+  assert.equal(await chip('tag', 'plan').getAttribute('aria-label'), '#plan, 2 artifacts');
+  assert.deepEqual(await bar.locator('[data-role="quick-filter"]').evaluateAll((b) => b.map((x) => x.getAttribute('data-filter') + ':' + x.getAttribute('data-value'))), [
+    'state:waiting',
+    'state:picked-up',
+    'kind:markdown',
+    'kind:diff',
+    'kind:csv',
+    'tag:plan',
+    'tag:auth',
+    'tag:bench',
+    'tag:review',
+  ]);
+  assert.equal(await summary.textContent(), '', 'nothing is announced until a filter is picked');
+  assert.equal(await summary.getAttribute('aria-live'), 'polite');
+  assert.equal(await page.locator('[data-role="clear-quick-filters"]').isVisible(), false);
+
+  // Status: Waiting keeps only the handoff nobody picked up; focus stays on the chip.
+  await chip('state', 'waiting').click();
+  assert.deepEqual(await items(), ['art_2']);
+  assert.equal(await chip('state', 'waiting').getAttribute('aria-pressed'), 'true');
+  assert.equal(await chip('state', 'picked-up').getAttribute('aria-pressed'), 'false');
+  assert.equal(await summary.textContent(), 'Showing 1 of 4 · Waiting');
+  assert.deepEqual((await page.evaluate(() => window.dom.log.routes)).at(-1), { state: 'waiting' });
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-value')), 'waiting');
+  assert.equal(await page.locator('[data-role="clear-quick-filters"]').isVisible(), true);
+
+  // Picked up switches the one status filter rather than adding a second one.
+  await chip('state', 'picked-up').click();
+  assert.deepEqual(await items(), ['art_3']);
+  assert.equal(await chip('state', 'waiting').getAttribute('aria-pressed'), 'false');
+  assert.equal(await chip('state', 'picked-up').getAttribute('aria-pressed'), 'true');
+  assert.equal(await summary.textContent(), 'Showing 1 of 4 · Picked up');
+  assert.deepEqual((await page.evaluate(() => window.dom.log.routes)).at(-1), { state: 'picked-up' });
+
+  // Keyboard: Enter on the focused chip toggles it off in place.
+  await chip('state', 'picked-up').focus();
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await items(), ['art_4', 'art_3', 'art_2', 'art_1']);
+  assert.equal(await chip('state', 'picked-up').getAttribute('aria-pressed'), 'false');
+  assert.equal(await summary.textContent(), '');
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-value')), 'picked-up');
+  assert.deepEqual((await page.evaluate(() => window.dom.log.routes)).at(-1), {});
+
+  // Tag + kind combine with AND; no match names the filters and clears them in one click.
+  await chip('tag', 'plan').click();
+  assert.deepEqual(await items(), ['art_4', 'art_1']);
+  assert.equal(await summary.textContent(), 'Showing 2 of 4 · #plan');
+  await chip('kind', 'diff').click();
+  const empty = page.locator('[data-role="empty"][data-state="empty"]');
+  await empty.waitFor();
+  assert.match(await empty.textContent(), /^No artifacts match DIFF · #plan\./);
+  assert.equal(await summary.textContent(), 'Showing 0 of 4 · DIFF · #plan');
+  await empty.locator('[data-action="clear-quick-filters"]').click();
+  assert.deepEqual(await items(), ['art_4', 'art_3', 'art_2', 'art_1']);
+  assert.equal(await summary.textContent(), '');
+  assert.deepEqual((await page.evaluate(() => window.dom.log.routes)).at(-1), {});
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-role')), 'artifact-row', 'clearing from the empty state puts focus on a row');
+
+  // Combine a quick filter with the publisher filter and the search.
+  await page.locator('[data-role="filter-by"]').selectOption('bob');
+  await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 2);
+  await chip('tag', 'plan').click();
+  assert.deepEqual(await items(), ['art_4']);
+  assert.equal(await summary.textContent(), 'Showing 1 of 2 · #plan');
+  assert.deepEqual((await page.evaluate(() => window.dom.log.routes)).at(-1), { by: 'bob', tag: 'plan' });
+  await chip('kind', 'diff').click();
+  const emptyBob = page.locator('[data-role="empty"][data-state="empty"]');
+  await emptyBob.waitFor();
+  assert.match(await emptyBob.textContent(), /^No artifacts from bob match DIFF · #plan\./);
+  await emptyBob.locator('[data-action="clear-quick-filters"]').click();
+  assert.deepEqual(await items(), ['art_4', 'art_2'], 'clearing the quick filters keeps the publisher filter');
+  await page.locator('[data-role="filter-by"]').selectOption('');
+
+  // A live pickup updates the facet counts in place.
+  await page.evaluate((r) => window.dom.gallery.applyArtifact(r, 11), { ...a2, ack_count: 1, acks: [{ by: BOB, at: AT }] });
+  await page.waitForFunction(() => document.querySelector('[data-role="quick-filter"][data-filter="state"][data-value="waiting"]') === null);
+  assert.equal(await chip('state', 'picked-up').locator('.qf-count').textContent(), '2');
+  noProblems();
+});
+
+test('quick filters from a link: applied at open, a missing value still shows a chip to turn off, and a plain list hides the bar', async () => {
+  const a1 = artifact(1, { name: 'plans/auth.md', tags: ['plan', 'auth'] });
+  const a2 = artifact(2, { name: 'review/session.diff', kind: 'diff', mime: 'text/x-diff', tags: ['review'], to: 'bob' });
+  const items = () => page.locator('[data-role="artifact-item"]').evaluateAll((l) => l.map((x) => x.getAttribute('data-artifact-id')));
+  await mount({ snapshot: snapshot({ artifacts: [a2, a1] }), route: { state: 'waiting', kind: 'diff', tag: 'review' } });
+  assert.deepEqual(await items(), ['art_2']);
+  assert.equal(await page.locator('[data-role="quick-filter"][data-filter="state"][data-value="waiting"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('[data-role="quick-filter"][data-filter="kind"][data-value="diff"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('[data-role="quick-filter"][data-filter="tag"][data-value="review"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('[data-role="filter-count"]').textContent(), 'Showing 1 of 2 · Waiting · DIFF · #review');
+
+  // A value that is not in this space still gets a chip (count 0) so the filter can be turned off.
+  await mount({ snapshot: snapshot({ artifacts: [a2, a1] }), route: { tag: 'missing' } });
+  const missing = page.locator('[data-role="quick-filter"][data-filter="tag"][data-value="missing"]');
+  assert.equal(await missing.getAttribute('aria-pressed'), 'true');
+  assert.equal(await missing.locator('.qf-count').textContent(), '0');
+  assert.match(await page.locator('[data-role="empty"]').textContent(), /^No artifacts match #missing\./);
+  await missing.focus();
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await items(), ['art_2', 'art_1']);
+  assert.equal(await missing.count(), 0);
+  assert.match(await page.evaluate(() => document.activeElement?.getAttribute('data-role') ?? ''), /^quick-filter$|^artifact-row$/, 'focus is not lost when the active chip goes away');
+
+  // Nothing to filter by (one kind, no tags, no handoffs): the bar stays out of the way.
+  await mount({ snapshot: snapshot({ artifacts: [artifact(1), artifact(2)] }) });
+  assert.equal(await page.locator('[data-role="quick-filters"]').isVisible(), false);
+
+  // Long tags wrap and cut instead of widening the page, on desktop and a 390 px phone.
+  const longTag = artifact(3, { name: 'notes/long.md', tags: ['t'.repeat(120)], to: 'bob' });
+  await mount({ snapshot: snapshot({ artifacts: [longTag, artifact(2)] }) });
+  await page.setViewportSize({ width: 390, height: 760 });
+  assert.equal(await page.locator('[data-role="quick-filters"]').isVisible(), true);
+  const fits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1 && document.querySelector('[data-role="quick-filters"]').scrollWidth <= document.querySelector('[data-role="quick-filters"]').clientWidth + 1);
+  assert.equal(fits, true, 'the filter bar does not scroll sideways at 390 px');
+  noProblems();
+});
