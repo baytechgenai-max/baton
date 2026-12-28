@@ -143,17 +143,27 @@ export function renderHandoffMarkdown(exp: HandoffExport): string {
 
 /**
  * The export JSON as embedded in a readable document: the same pretty JSON, with `--` written as
- * `-\u002d` (valid JSON, reads back as `--`) so the payload can never contain `-->` and close the
- * comment it sits in. It parses to the same object as `serializeHandoffExport`.
+ * `-\u002d` and `<`, `>` and `&` as `\u003c`, `\u003e` and `\u0026` (each valid JSON that reads
+ * back unchanged). The marker lines are complete comments, so a renderer shows what sits between
+ * them as page text; escaping these keeps that text from forming a tag, a comment or an entity
+ * (a handoff whose content says `<script>` stays text there, as it is in the page above), and the
+ * payload can never hold `-->` or `<!--`. It parses to the same object as
+ * `serializeHandoffExport`; the checksum is over the object, not this spelling.
  */
 export function embedPayload(exp: HandoffExport): string {
-  return (JSON.stringify(exp, null, 2) + '\n').replace(/--/g, '-\\u002d').trimEnd();
+  return (JSON.stringify(exp, null, 2) + '\n')
+    .replace(/--/g, '-\\u002d')
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .trimEnd();
 }
 
 // ---------------------------------------------------------------------------------------------
 // Markdown to HTML (a small, linear, closed renderer: no raw HTML, no scripts)
 
 const HTML_EXTRA_STYLE = `
+main { overflow-wrap: anywhere; }
 .handoff-body blockquote { white-space: normal; }
 .handoff-body pre { margin: 0.5rem 0 0.9rem; padding: 0.6rem 0.75rem; background: #f6f6f6; border: 1px solid #e2e2e2; border-radius: 4px; overflow-x: auto; font-size: 0.88rem; line-height: 1.45; }
 .handoff-body pre code { background: none; padding: 0; font-size: inherit; }
@@ -500,6 +510,9 @@ function renderList(items: { ordered: boolean; depth: number; html: string }[]):
 const HTML_FOOTER =
   'Built from the same handoff export as `baton export-handoff`: the record and its markdown content, masked (secrets as ***, home folders as ~). Secrets are masked best effort.';
 
+/** The same footer for the page: the command in `<code>`, not literal Markdown backticks. */
+const HTML_FOOTER_MARKUP = HTML_FOOTER.replace(/`([^`]+)`/g, '<code>$1</code>');
+
 /**
  * The handoff export as one self-contained, print-friendly HTML page: inline CSS, no scripts, no
  * external requests, every string from the export escaped, the handoff content rendered from
@@ -535,11 +548,16 @@ export function renderHandoffHtml(exp: HandoffExport): string {
     `  <p>${importBody}</p>`,
     '</section>',
     '<footer>',
-    `  <p>${esc(HTML_FOOTER)}${exp.truncated ? ' Shortened to fit.' : ''}</p>`,
+    `  <p>${HTML_FOOTER_MARKUP}${exp.truncated ? ' Shortened to fit.' : ''}</p>`,
     '</footer>',
+    // The export JSON is for `baton import`, not for the reader: hidden, it does not show up on
+    // the page (or in its accessibility tree) and cannot widen it on a phone. The escaping in
+    // `embedPayload` is what keeps it inert to a renderer; `hidden` keeps it out of the page.
+    '<div class="export" hidden>',
     HANDOFF_DOC_BEGIN,
     embedPayload(exp),
     HANDOFF_DOC_END,
+    '</div>',
   ].join('\n');
 
   const page = htmlPage(title, contentHtml);

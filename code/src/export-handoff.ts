@@ -60,8 +60,10 @@ export const HANDOFF_EXPORT_LIMITS = {
  * Readable documents (`baton export-handoff --md` / `--html`). A document names its kind near the
  * top (`HANDOFF_DOC_MARKER` is an HTML comment in the Markdown, `HANDOFF_DOC_KIND` a meta tag in
  * the HTML) and ends with the export JSON itself between two marker comment lines. The JSON is
- * embedded with its `--` written as `-\u002d` (valid JSON that reads back as `--`, as the handoff
- * header does), so the embedded text can never hold a `-->` that would end a comment early.
+ * embedded with its `--` written as `-\u002d` and its `<`, `>` and `&` as `\u003c`, `\u003e` and
+ * `\u0026` (all valid JSON that reads back unchanged): the marker lines are complete comments, so
+ * what sits between them is page text to an HTML or Markdown renderer, and escaping those
+ * characters keeps another person's handoff from forming a tag, a comment or an entity there.
  */
 export const HANDOFF_DOC_MARKER = 'baton-handoff-document:v1';
 export const HANDOFF_DOC_KIND = 'baton-handoff-document';
@@ -319,7 +321,10 @@ export function parseHandoffExport(text: string): HandoffExport {
   let payloadBytes = 0;
   if (block) {
     json = block.payload;
-    payloadBytes = Buffer.byteLength(json, 'utf8');
+    // A readable document escapes `--`, `<`, `>` and `&` as six-character JSON escapes so the
+    // embedded text cannot form markup; measure it as the JSON export it stands for, so a legal
+    // export is not refused for the document's escaping.
+    payloadBytes = Buffer.byteLength(json.replace(/\\u00(?:2[de6]|3[ce])/gi, 'x'), 'utf8');
     if (payloadBytes > L.bytes) throw new Error(`The handoff export is too large (${payloadBytes} bytes; the limit is ${L.bytes} bytes).`);
   } else {
     const bytes = Buffer.byteLength(text, 'utf8');

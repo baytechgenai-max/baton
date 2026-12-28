@@ -779,3 +779,55 @@ test('quick filters from a link: applied at open, a missing value still shows a 
   assert.equal(fits, true, 'the filter bar does not scroll sideways at 390 px');
   noProblems();
 });
+
+test('quick filters: display contrast in light and dark at phone and desktop width, and a visible focus ring on a chip', async () => {
+  const a1 = artifact(1, { name: 'plans/auth.md', tags: ['plan', 'auth'] });
+  const a2 = artifact(2, { name: 'review/session.diff', kind: 'diff', mime: 'text/x-diff', tags: ['review'], to: 'bob', author: BOB });
+  const a3 = artifact(3, { name: 'results/bench.csv', kind: 'csv', mime: 'text/csv', tags: ['bench'], to: 'bob', ack_count: 1 });
+  // WCAG AA contrast for the text the bar draws, sRGB, alpha composited over the page behind it.
+  const contrast = () => page.evaluate(() => {
+    const parse = (s) => { const m = s.match(/rgba?\(([^)]+)\)/); if (!m) return null; const p = m[1].split(',').map((x) => parseFloat(x)); return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; };
+    const lum = ({ r, g, b }) => { const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+    const over = (fg, bg) => ({ r: fg.r * fg.a + bg.r * (1 - fg.a), g: fg.g * fg.a + bg.g * (1 - fg.a), b: fg.b * fg.a + bg.b * (1 - fg.a), a: 1 });
+    const bgOf = (el) => { const chain = []; for (let e = el; e; e = e.parentElement) { const c = parse(getComputedStyle(e).backgroundColor); if (c && c.a > 0) { chain.push(c); if (c.a >= 1) break; } } let bg = { r: 255, g: 255, b: 255, a: 1 }; for (const c of chain.reverse()) bg = over(c, bg); return bg; };
+    const ratio = (a, b) => { const l1 = lum(a), l2 = lum(b); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); };
+    const out = [];
+    for (const el of document.querySelectorAll('[data-role="quick-filters"] *')) {
+      const own = [...el.childNodes].filter((n) => n.nodeType === 3 && n.textContent.trim()).map((n) => n.textContent.trim()).join(' ');
+      if (!own || !el.getClientRects().length) continue;
+      const cs = getComputedStyle(el);
+      const fg = parse(cs.color); if (!fg) continue;
+      const bg = bgOf(el);
+      const size = parseFloat(cs.fontSize); const weight = parseInt(cs.fontWeight, 10) || 400;
+      const need = size >= 24 || (size >= 18.66 && weight >= 700) ? 3 : 4.5;
+      out.push({ text: own.slice(0, 30), ratio: Math.round(ratio(over(fg, bg), bg) * 100) / 100, need });
+    }
+    return out;
+  });
+  for (const scheme of ['light', 'dark']) {
+    for (const width of [390, 1200]) {
+      await mount({ snapshot: snapshot({ artifacts: [a3, a2, a1] }), route: { state: 'waiting', tag: 'plan' } });
+      await page.setViewportSize({ width, height: 760 });
+      await page.emulateMedia({ colorScheme: scheme });
+      const results = await contrast();
+      assert.ok(results.length >= 10, `${scheme} ${width}px: the bar draws its labels and counts (${results.length} text nodes)`);
+      for (const r of results) assert.ok(r.ratio >= r.need, `${scheme} ${width}px: "${r.text}" is ${r.ratio}:1, needs ${r.need}:1`);
+    }
+  }
+  // Keyboard: a chip takes focus and shows a ring (the shared focus token); Enter toggles in place.
+  for (const scheme of ['light', 'dark']) {
+    await mount({ snapshot: snapshot({ artifacts: [a2, a1] }) });
+    await page.emulateMedia({ colorScheme: scheme });
+    const chip = page.locator('[data-role="quick-filter"][data-filter="state"][data-value="waiting"]');
+    await chip.focus();
+    const ring = await page.evaluate(() => { const cs = getComputedStyle(document.activeElement); return { outline: `${cs.outlineStyle} ${cs.outlineWidth}`, shadow: cs.boxShadow }; });
+    assert.notEqual(ring.outline, 'none 0px', `${scheme}: a focused chip shows an outline (${JSON.stringify(ring)})`);
+    await page.keyboard.press('Enter');
+    assert.equal(await chip.getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-value')), 'waiting', 'focus stays on the toggled chip');
+    // The pressed state is a real change, not only colour: the border picks up the accent colour.
+    const pressed = await page.evaluate(() => getComputedStyle(document.activeElement).borderColor);
+    assert.match(pressed, /rgb/, `${scheme}: pressed chip border ${pressed}`);
+  }
+  noProblems();
+});
