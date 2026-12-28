@@ -12,9 +12,12 @@
  *   [data-role="kind"] [data-role="artifact-name"] [data-role="artifact-meta"]
  *   [data-role="artifact-message"] [data-role="badges"] [data-badge="to"|"picked-up"]
  */
+import { ackCount } from '../filter';
 import { el, humanSize, timeAgo } from '../render';
 import type { Artifact } from '../types';
 import { addressLabel } from './identity';
+
+export { ackCount };
 
 export const KIND_LABEL: Readonly<Record<string, string>> = {
   markdown: 'MD',
@@ -39,11 +42,6 @@ export interface ArtifactRowModel {
   meta: string;
   message: string;
   badges: RowBadge[];
-}
-
-/** Pickups: the records when present, else the listing's count, else none. */
-export function ackCount(a: { acks?: readonly unknown[]; ack_count?: number }): number {
-  return a.acks?.length ?? a.ack_count ?? 0;
 }
 
 /** Everything a row shows, as plain data. */

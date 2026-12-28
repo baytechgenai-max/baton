@@ -25,10 +25,13 @@ export function shownNote(shown: number, total?: number): string {
 
 /**
  * What the stats line says about a capped list: the inbox reports the real total,
- * the full list only that a full page means there may be more.
+ * the full list only that a full page means there may be more. When quick filters
+ * narrow a full page, `filteredBase` is how many artifacts the page held before
+ * them, and the note says so instead of hiding the cap.
  */
-export function capNote(view: 'all' | 'inbox', shown: number, inboxTotal?: number, listLimit?: number): string {
+export function capNote(view: 'all' | 'inbox', shown: number, inboxTotal?: number, listLimit?: number, filteredBase?: number): string {
   if (view === 'inbox') return shownNote(shown, inboxTotal);
+  if (filteredBase !== undefined) return listLimit && filteredBase >= listLimit ? `Showing the newest ${filteredBase} artifacts, narrowed by the filters.` : '';
   return listLimit && shown >= listLimit ? `Showing the newest ${shown} artifacts.` : '';
 }
 

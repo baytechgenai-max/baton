@@ -15,8 +15,8 @@
  */
 import { el } from '../render';
 
-/** The recovery an empty list offers: back to all artifacts, or clear the search. */
-export type EmptyActionId = 'browse-all' | 'clear-search' | 'clear-filter' | 'retry-connect';
+/** The recovery an empty list offers: back to all artifacts, clear the search, the publisher or the quick filters. */
+export type EmptyActionId = 'browse-all' | 'clear-search' | 'clear-filter' | 'clear-quick-filters' | 'retry-connect';
 
 export interface EmptyAction {
   id: EmptyActionId;
@@ -28,8 +28,17 @@ export interface EmptyListModel {
   action?: EmptyAction;
 }
 
-/** What an empty list says: the inbox, a filter and a search each name their own way out. */
-export function emptyListModel(view: 'all' | 'inbox', q: string, surfaceHint: string, by = ''): EmptyListModel {
+/**
+ * What an empty list says: the quick filters, the inbox, a publisher filter and
+ * a search each name their own way out. `quick` is the active quick filters as
+ * one phrase (ui/quick-filters `quickSummary`), empty when none are picked.
+ */
+export function emptyListModel(view: 'all' | 'inbox', q: string, surfaceHint: string, by = '', quick = ''): EmptyListModel {
+  if (quick) {
+    const what = view === 'inbox' ? 'open handoffs for you' : 'artifacts';
+    const from = by ? ` from ${by}` : '';
+    return { text: `No ${what}${from} match ${quick}${q ? ' and that search' : ''}.`, action: { id: 'clear-quick-filters', label: 'Clear filters' } };
+  }
   if (view === 'inbox' && by) return { text: `No open handoffs for you from ${by}.`, action: { id: 'clear-filter', label: 'Clear filter' } };
   if (view === 'inbox') return { text: 'No open handoffs for you.', action: { id: 'browse-all', label: 'Browse all artifacts' } };
   if (by) return { text: q ? `No artifacts from ${by} match that search.` : `No artifacts from ${by}.`, action: { id: 'clear-filter', label: 'Clear filter' } };

@@ -45,8 +45,9 @@ try {
     content: '# Auth plan\n\nMove **sessions** to `redis`.\n',
     to: 'bob',
     message: 'Can you take step 1?',
+    tags: ['plan'],
   });
-  await alice.publish({ name: 'results/bench.csv', content: 'scenario,p95_ms\nlogin,41\nrefresh,15\n' });
+  await alice.publish({ name: 'results/bench.csv', content: 'scenario,p95_ms\nlogin,41\nrefresh,15\n', tags: ['bench'] });
   await alice.publish({
     name: 'notes/evil.md',
     content: '# Hi\n\n<img src=x onerror="window.__pwned=1">\n\n<script>window.__pwned=2</script>\n\nSee [the runbook](https://example.com/runbook) or [this](javascript:window.__pwned=3).\n',
@@ -262,6 +263,25 @@ try {
   );
   await frame.waitForFunction(() => getComputedStyle(document.body).backgroundColor === 'rgb(16, 16, 20)');
 
+  // Quick filters work inside the frame too: status, kind and tag chips narrow the
+  // list in place without another baton_gallery call, and the count is announced.
+  const qchip = (filter, value) => frame.locator(`[data-role="quick-filter"][data-filter="${filter}"][data-value="${value}"]`);
+  await frame.locator('[data-role="quick-filters"]').waitFor();
+  assert.equal(await qchip('kind', 'csv').locator('.qf-count').textContent(), '1');
+  assert.equal(await qchip('tag', 'plan').locator('.qf-count').textContent(), '1');
+  assert.equal(await qchip('state', 'waiting').locator('.qf-count').textContent(), '1');
+  await qchip('kind', 'csv').click();
+  await frame.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 1);
+  assert.ok((await frame.locator('[data-role="artifact-item"]').textContent()).includes('results/bench.csv'));
+  assert.equal(await frame.locator('[data-role="filter-count"]').textContent(), 'Showing 1 of 3 · CSV');
+  await qchip('kind', 'csv').click();
+  await frame.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 3);
+  await qchip('tag', 'plan').click();
+  await frame.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 1);
+  assert.ok((await frame.locator('[data-role="artifact-item"]').textContent()).includes('plans/auth.md'));
+  await frame.locator('[data-role="clear-quick-filters"]').click();
+  await frame.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 3);
+
   // Selecting an artifact reads it through baton_fetch and tells the model what is on screen.
   await frame.locator('[data-role="artifact-row"]', { hasText: 'plans/auth.md' }).click();
   await frame.waitForSelector('[data-role="detail"] .md h3');
@@ -297,6 +317,15 @@ try {
   const acked = await alice.get(plan.artifact.id);
   assert.equal(acked.acks.length, 1);
   assert.deepEqual(acked.acks[0].by, { user: 'bob', agent: 'codex', machine: 'bob-linux' });
+
+  // The pickup moved the handoff from Waiting to Picked up in the chips.
+  await frame.waitForFunction(() => document.querySelector('[data-role="quick-filter"][data-filter="state"][data-value="picked-up"] .qf-count')?.textContent === '1');
+  assert.equal(await frame.locator('[data-role="quick-filter"][data-filter="state"][data-value="waiting"]').count(), 0, 'no handoff is waiting any more');
+  await frame.locator('[data-role="quick-filter"][data-filter="state"][data-value="picked-up"]').click();
+  await frame.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 1);
+  assert.ok((await frame.locator('[data-role="artifact-item"]').textContent()).includes('plans/auth.md'));
+  await frame.locator('[data-role="clear-quick-filters"]').click();
+  await frame.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 3);
 
   // CSV renders as a table; hostile markdown stays inert inside the frame too.
   await frame.locator('[data-role="artifact-row"]', { hasText: 'results/bench.csv' }).click();

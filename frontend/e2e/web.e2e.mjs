@@ -106,6 +106,50 @@ try {
   assert.equal(await diffRow.locator('[data-badge="to"]').textContent(), '→ web');
   assert.equal(await diffRow.locator('[data-role="kind"]').textContent(), 'DIFF');
 
+  // Quick filters: status, kind and tag chips narrow the list in place, with a live
+  // count, a shareable URL, and a clear path back to everything.
+  const chip = (filter, value) => page.locator(`[data-role="quick-filter"][data-filter="${filter}"][data-value="${value}"]`);
+  const summary = page.locator('[data-role="filter-count"]');
+  await page.locator('[data-role="quick-filters"]').waitFor();
+  assert.equal(await chip('state', 'waiting').locator('.qf-count').textContent(), '1');
+  assert.equal(await chip('tag', 'plan').locator('.qf-count').textContent(), '1');
+  assert.equal(await chip('kind', 'markdown').locator('.qf-count').textContent(), '3');
+  assert.equal(await summary.textContent(), '', 'no count is announced until a filter is picked');
+  await chip('tag', 'plan').click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 1);
+  assert.equal(await page.locator('[data-role="artifact-item"]').getAttribute('data-artifact-id'), plan.artifact.id);
+  assert.equal(await chip('tag', 'plan').getAttribute('aria-pressed'), 'true');
+  assert.equal(await summary.textContent(), 'Showing 1 of 5 · #plan');
+  assert.equal(new URL(page.url()).searchParams.get('tag'), 'plan');
+  await chip('kind', 'diff').click();
+  const qEmpty = page.locator('[data-role="empty"][data-state="empty"]');
+  await qEmpty.waitFor();
+  assert.match(await qEmpty.textContent(), /^No artifacts match DIFF · #plan\./);
+  assert.equal(new URL(page.url()).searchParams.get('kind'), 'diff');
+  // Clear from the empty state: everything is back, focus goes to a row, the URL is clean.
+  await qEmpty.locator('[data-action="clear-quick-filters"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 5);
+  assert.equal(new URL(page.url()).searchParams.get('tag'), null);
+  assert.equal(new URL(page.url()).searchParams.get('kind'), null);
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-role')), 'artifact-row');
+  // Status: the handoff to web is waiting; nothing is picked up yet.
+  await chip('state', 'waiting').click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 1);
+  assert.ok((await page.locator('[data-role="artifact-item"]').textContent()).includes('review/session.diff'));
+  assert.equal(await summary.textContent(), 'Showing 1 of 5 · Waiting');
+  assert.equal(new URL(page.url()).searchParams.get('state'), 'waiting');
+  await chip('state', 'waiting').click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 5);
+  // A link reproduces the filters, and a plain visit shows everything again.
+  await page.goto(`${hub.url}/?tag=plan&kind=markdown`);
+  await page.waitForSelector('[data-role="artifact-item"]');
+  assert.equal(await page.locator('[data-role="artifact-item"]').count(), 1);
+  assert.equal(await chip('tag', 'plan').getAttribute('aria-pressed'), 'true');
+  assert.equal(await chip('kind', 'markdown').getAttribute('aria-pressed'), 'true');
+  assert.equal(await summary.textContent(), 'Showing 1 of 5 · MD · #plan');
+  await page.goto(`${hub.url}/`);
+  await page.waitForFunction(() => document.querySelectorAll('[data-role="artifact-item"]').length === 5);
+
   // Rename this viewer, so a pickup it makes is attributed to a person.
   await page.locator('.who-edit').click();
   await page.locator('.who-input').fill('pat');
