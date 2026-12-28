@@ -384,7 +384,12 @@ export async function readHandoffExportFile(file: string): Promise<HandoffExport
   if (info.size > L.readableBytes) {
     throw new Error(`The handoff export is too large (${info.size} bytes; the limit is ${L.bytes} bytes, or ${L.readableBytes} bytes for a readable document): ${file}`);
   }
-  const text = await readFile(file, 'utf8');
+  let text: string;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch (err) {
+    throw new Error(`Could not read handoff export ${file}: ${err instanceof Error ? err.message : String(err)}`);
+  }
   // A plain JSON export holds to 2 MB; a readable document only holds its embedded payload to it.
   if (info.size > L.bytes && !text.includes(`\n${HANDOFF_DOC_BEGIN}`)) {
     throw new Error(`The handoff export is too large (${info.size} bytes; the limit is ${L.bytes} bytes): ${file}`);
@@ -505,7 +510,10 @@ async function writeAtomic(file: string, text: string): Promise<void> {
 /**
  * Add a validated handoff export to this repository's local handoff store
  * (`.git/baton/handoffs/`): `<id>.json` and `<id>.md`, written atomically. Returns `already` when
- * both files already hold exactly this export.
+ * both files already hold exactly this export. Both temporaries are written and complete before
+ * either is renamed into place; when the record cannot be renamed, the content file is put back
+ * (removed if it was new, its old bytes restored if it was there), so a failed import leaves the
+ * store as it was: no half-written handoff and no temporary.
  */
 export async function importHandoffExport(
   repoDir: string,
@@ -519,7 +527,30 @@ export async function importHandoffExport(
   const existingJson = await readFile(file, 'utf8').catch(() => undefined);
   const existingMd = await readFile(contentFile, 'utf8').catch(() => undefined);
   if (existingJson === json && existingMd === exp.content) return { dir, file, contentFile, already: true };
-  await writeAtomic(contentFile, exp.content);
-  await writeAtomic(file, json);
+  const tmpContent = `${contentFile}.${randomBytes(4).toString('hex')}.tmp`;
+  const tmpFile = `${file}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    await writeFile(tmpContent, exp.content);
+    await writeFile(tmpFile, json);
+  } catch (err) {
+    await unlink(tmpContent).catch(() => {});
+    await unlink(tmpFile).catch(() => {});
+    throw err;
+  }
+  try {
+    await replaceFile(tmpContent, contentFile);
+  } catch (err) {
+    await unlink(tmpContent).catch(() => {});
+    await unlink(tmpFile).catch(() => {});
+    throw err;
+  }
+  try {
+    await replaceFile(tmpFile, file);
+  } catch (err) {
+    await unlink(tmpFile).catch(() => {});
+    if (existingMd === undefined) await unlink(contentFile).catch(() => {});
+    else await writeAtomic(contentFile, existingMd).catch(() => {});
+    throw err;
+  }
   return { dir, file, contentFile, already: false };
 }

@@ -171,7 +171,17 @@ export async function findLocal(repoDir: string, ref?: string, version?: number)
     }
   }
   const dir = await localDir(repoDir);
-  return { handoff: hit, content: await readFile(path.join(dir, `${hit.id}.md`), 'utf8') };
+  const file = path.join(dir, `${hit.id}.md`);
+  let content: string;
+  try {
+    content = await readFile(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    // A record whose content file is gone (a crash between the two writes, or deleted by hand):
+    // name the handoff and the missing file, as `baton export-handoff` does.
+    throw new Error(`Handoff ${hit.name} v${hit.version} (${hit.id}) has no content file in this repository's store: ${file}`);
+  }
+  return { handoff: hit, content };
 }
 
 /** Record who picked the handoff up, then trim the history to the newest {@link KEEP} picked-up ones. */
