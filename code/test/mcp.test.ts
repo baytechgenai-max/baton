@@ -89,6 +89,7 @@ test('server exposes the Baton tools and the gallery app', async () => {
     'baton_resume',
     'baton_share',
     'baton_space',
+    'baton_template',
   ]);
   const gallery = tools.find((t) => t.name === 'baton_gallery') as any;
   const uri = gallery._meta.ui.resourceUri as string;

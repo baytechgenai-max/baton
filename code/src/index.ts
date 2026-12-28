@@ -50,6 +50,8 @@ export type { LintFinding, LintHandoff, LintOptions, LintRecordError, LintReport
 export { TODO_DAY_MS, TODO_LIMITS, buildTodo, noteNextSteps, renderTodo, runTodo } from './todo.js';
 export type { TodoHandoff, TodoInput, TodoListedHandoff, TodoListedStep, TodoOptions, TodoReport, TodoResult, TodoSource, TodoStep } from './todo.js';
 export { SPACE_STATS_LIMITS, buildSpaceStats, renderSpaceStats, runHubSpaceStats, runLocalSpaceStats, spaceFileType } from './space-stats.js';
+export { HANDOFF_TEMPLATES, TEMPLATE_KIND, TEMPLATE_LIMITS, TEMPLATE_NAMES, findTemplate, renderTemplateList, requireTemplate, shownTemplateName, templateSummaries } from './templates.js';
+export type { HandoffTemplate, HandoffTemplateName, HandoffTemplateSummary } from './templates.js';
 export type { SpaceAgentStats, SpaceFileTypeStats, SpacePublisherStats, SpaceStatsArtifact, SpaceStatsInput, SpaceStatsOptions, SpaceStatsReport, SpaceStatsSource, SpaceStatsTotals } from './space-stats.js';
 export { BUNDLE_SKIP_DIRS, BUNDLE_SUFFIX, findBundleFiles, inspectBundles, renderBundles } from './bundles.js';
 export type { BundleEntry, BundlesReport, InspectBundlesOptions } from './bundles.js';

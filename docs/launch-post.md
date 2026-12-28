@@ -6,7 +6,7 @@ Your Claude Code session writes a plan. A teammate's Codex, on another laptop, i
 
 Usually one of three ways: paste it into chat, commit it to a branch and tell them to pull, or drop a file in a shared drive. Each works once. None of them records who handed what to whom, from which agent on which machine, or whether anyone picked it up.
 
-Baton is a small self-hosted space for that handoff. One hub process serves a gallery and an API. One MCP server gives agents eleven tools. One CLI covers the times you are not in a chat. Every artifact records the user, the agent and the machine that published it, and handoffs carry an addressee and a pickup record.
+Baton is a small self-hosted space for that handoff. One hub process serves a gallery and an API. One MCP server gives agents twelve tools. One CLI covers the times you are not in a chat. Every artifact records the user, the agent and the machine that published it, and handoffs carry an addressee and a pickup record.
 
 The handoff it is built around: hand a Claude Code session to Codex, or back. `baton handoff --from-session` turns the newest session in the folder into a short brief (the plan as it stood, the files changed, the commands that last failed, the open questions; never the conversation or the agent's reasoning, and your prompts only with `--prompts`) and shows it to you before anything is sent. `baton resume` rebuilds the code on the receiving side, checks it byte for byte against the sender's, and gives the next agent the brief as an AGENTS.md block (a CLAUDE.md block going the other way).
 

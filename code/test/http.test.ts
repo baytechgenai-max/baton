@@ -78,7 +78,7 @@ test('two remote clients hand work to each other over HTTP', async () => {
   const bob = await connect(`${gateway.url}?user=bob&agent=chatgpt&machine=phone`, token);
 
   const { tools } = await alice.listTools();
-  assert.equal(tools.length, 11);
+  assert.equal(tools.length, 12);
   // The gateway builds a server per request; each must advertise the same versioned URI.
   const uri = (tools.find((t) => t.name === 'baton_gallery') as any)._meta.ui.resourceUri as string;
   assert.equal(((await bob.listTools()).tools.find((t) => t.name === 'baton_gallery') as any)._meta.ui.resourceUri, uri);
@@ -95,6 +95,11 @@ test('two remote clients hand work to each other over HTTP', async () => {
 
   const got = await call(bob, 'baton_fetch', { ref: 'notes/idea.md' });
   assert.ok(text(got).includes('ship remote mode'));
+
+  const template = await call(alice, 'baton_template', { name: 'bug-fix' });
+  assert.ok(!template.isError, text(template));
+  assert.ok(text(template).includes('## Next steps'));
+  assert.equal(template.structuredContent.template.name, 'bug-fix');
 
   await call(bob, 'baton_ack', { id: pub.structuredContent.artifact.id, note: 'nice' });
   const space = await call(alice, 'baton_space');

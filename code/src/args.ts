@@ -159,6 +159,8 @@ export const COMMAND_OPTIONS: Record<string, CommandOptionRule> = {
   'archive import': { allow: [] },
   pin: { allow: ['repo', 'space'] },
   unpin: { allow: ['repo', 'space'] },
+  templates: { allow: [], hint: { out: 'use `baton template <name> --out FILE` to write a starter note' } },
+  template: { allow: ['out', 'force'] },
 };
 
 /**
